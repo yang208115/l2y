@@ -1,0 +1,158 @@
+import type { z } from 'zod';
+import type {
+  AcpMessageRecordSchema,
+  AddWorkspaceInputSchema,
+  AgentEventSchema,
+  AgentHandoffSchema,
+  AgentHealthSchema,
+  AgentKindSchema,
+  AgyCapabilitiesSchema,
+  AgyModelOptionSchema,
+  AgyThoughtLevelOptionSchema,
+  ApprovalRequestSchema,
+  ApprovalStatusSchema,
+  ArtifactSchema,
+  ArtifactTypeSchema,
+  AskQuestionItemSchema,
+  AskQuestionPromptSchema,
+  ChatMessageSchema,
+  CreateMemoryInputSchema,
+  CreatePersonaInputSchema,
+  CreateRoomInputSchema,
+  CreateSkillInputSchema,
+  CreateMcpServerInputSchema,
+  CreateCustomAgentInputSchema,
+  CustomAgentSchema,
+  EditMessageInputSchema,
+  ImportMcpJsonInputSchema,
+  ImportSkillInputSchema,
+  McpApprovalModeSchema,
+  McpServerSchema,
+  McpServerTestResultSchema,
+  McpToolInfoSchema,
+  McpTransportSchema,
+  MemoryCategorySchema,
+  MemorySchema,
+  MemoryScopeSchema,
+  MemorySourceSchema,
+  MessageSegmentSchema,
+  PersonaSchema,
+  PlanStepSchema,
+  PlanStepStatusSchema,
+  ProviderKindSchema,
+  ProviderModelOptionSchema,
+  ProviderConnectionTestResultSchema,
+  ProviderSettingsSchema,
+  ProviderSettingsStatusSchema,
+  SettingValueSourceSchema,
+  ReasoningEffortSchema,
+  UpdateProviderSettingsInputSchema,
+  ResolveApprovalInputSchema,
+  RoomSchema,
+  RoomStreamEventSchema,
+  ScannedSkillPreviewSchema,
+  SenderTypeSchema,
+  SendMessageInputSchema,
+  SkillSchema,
+  SkillScopeSchema,
+  SkillSourceSchema,
+  StreamingDraftSchema,
+  StreamingToolCallSchema,
+  TaskSchema,
+  TaskStatusSchema,
+  ToolCategorySchema,
+  ToolMetadataSchema,
+  ToolScopeSchema,
+  UpdateAgyConfigInputSchema,
+  UpdateCustomAgentInputSchema,
+  UpdateMcpServerInputSchema,
+  UpdateMemoryInputSchema,
+  UpdatePersonaInputSchema,
+  UpdateRoomInputSchema,
+  UpdateSkillInputSchema,
+  WorkspaceSchema,
+} from './schemas.js';
+
+export type AgentKind = z.infer<typeof AgentKindSchema>;
+export type AgentHandoff = z.infer<typeof AgentHandoffSchema>;
+export type ProviderKind = z.infer<typeof ProviderKindSchema>;
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+export type SenderType = z.infer<typeof SenderTypeSchema>;
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+export type ArtifactType = z.infer<typeof ArtifactTypeSchema>;
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+export type Persona = z.infer<typeof PersonaSchema>;
+export type CreatePersonaInput = z.input<typeof CreatePersonaInputSchema>;
+export type UpdatePersonaInput = z.infer<typeof UpdatePersonaInputSchema>;
+
+export type SkillScope = z.infer<typeof SkillScopeSchema>;
+export type SkillSource = z.infer<typeof SkillSourceSchema>;
+export type Skill = z.infer<typeof SkillSchema>;
+export type CreateSkillInput = z.input<typeof CreateSkillInputSchema>;
+export type UpdateSkillInput = z.infer<typeof UpdateSkillInputSchema>;
+export type ImportSkillInput = z.input<typeof ImportSkillInputSchema>;
+export type ScannedSkillPreview = z.infer<typeof ScannedSkillPreviewSchema>;
+
+export type McpTransport = z.infer<typeof McpTransportSchema>;
+export type McpApprovalMode = z.infer<typeof McpApprovalModeSchema>;
+export type McpToolInfo = z.infer<typeof McpToolInfoSchema>;
+export type McpServer = z.infer<typeof McpServerSchema>;
+export type CreateMcpServerInput = z.input<typeof CreateMcpServerInputSchema>;
+export type UpdateMcpServerInput = z.infer<typeof UpdateMcpServerInputSchema>;
+export type McpServerTestResult = z.infer<typeof McpServerTestResultSchema>;
+export type ImportMcpJsonInput = z.input<typeof ImportMcpJsonInputSchema>;
+
+export type CustomAgent = z.infer<typeof CustomAgentSchema>;
+export type CreateCustomAgentInput = z.input<typeof CreateCustomAgentInputSchema>;
+export type UpdateCustomAgentInput = z.infer<typeof UpdateCustomAgentInputSchema>;
+
+export type ToolScope = z.infer<typeof ToolScopeSchema>;
+export type ToolCategory = z.infer<typeof ToolCategorySchema>;
+export type ToolMetadata = z.infer<typeof ToolMetadataSchema>;
+
+export type MemoryScope = z.infer<typeof MemoryScopeSchema>;
+export type MemoryCategory = z.infer<typeof MemoryCategorySchema>;
+export type MemorySource = z.infer<typeof MemorySourceSchema>;
+export type Memory = z.infer<typeof MemorySchema>;
+export type CreateMemoryInput = z.input<typeof CreateMemoryInputSchema>;
+export type UpdateMemoryInput = z.infer<typeof UpdateMemoryInputSchema>;
+
+export type ProviderModelOption = z.infer<typeof ProviderModelOptionSchema>;
+export type ProviderConnectionTestResult = z.infer<typeof ProviderConnectionTestResultSchema>;
+
+export type SettingValueSource = z.infer<typeof SettingValueSourceSchema>;
+export type ProviderSettings = z.infer<typeof ProviderSettingsSchema>;
+export type ProviderSettingsStatus = z.infer<typeof ProviderSettingsStatusSchema>;
+export type UpdateProviderSettingsInput = z.infer<typeof UpdateProviderSettingsInputSchema>;
+
+export type Room = z.infer<typeof RoomSchema>;
+export type CreateRoomInput = z.input<typeof CreateRoomInputSchema>;
+export type UpdateRoomInput = z.infer<typeof UpdateRoomInputSchema>;
+export type Workspace = z.infer<typeof WorkspaceSchema>;
+export type AddWorkspaceInput = z.infer<typeof AddWorkspaceInputSchema>;
+
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+export type MessageSegment = z.infer<typeof MessageSegmentSchema>;
+export type PlanStepStatus = z.infer<typeof PlanStepStatusSchema>;
+export type PlanStep = z.infer<typeof PlanStepSchema>;
+export type StreamingToolCall = z.infer<typeof StreamingToolCallSchema>;
+export type AskQuestionItem = z.infer<typeof AskQuestionItemSchema>;
+export type AskQuestionPrompt = z.infer<typeof AskQuestionPromptSchema>;
+export type AcpMessageRecord = z.infer<typeof AcpMessageRecordSchema>;
+export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
+export type EditMessageInput = z.infer<typeof EditMessageInputSchema>;
+
+export type StreamingDraft = z.infer<typeof StreamingDraftSchema>;
+export type Task = z.infer<typeof TaskSchema>;
+export type Artifact = z.infer<typeof ArtifactSchema>;
+export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
+export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;
+
+export type AgentHealth = z.infer<typeof AgentHealthSchema>;
+export type AgyThoughtLevelOption = z.infer<typeof AgyThoughtLevelOptionSchema>;
+export type AgyModelOption = z.infer<typeof AgyModelOptionSchema>;
+export type AgyCapabilities = z.infer<typeof AgyCapabilitiesSchema>;
+export type UpdateAgyConfigInput = z.infer<typeof UpdateAgyConfigInputSchema>;
+export type AgentEvent = z.infer<typeof AgentEventSchema>;
+export type RoomStreamEvent = z.infer<typeof RoomStreamEventSchema>;

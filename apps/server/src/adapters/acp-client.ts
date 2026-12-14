@@ -1,0 +1,650 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import {
+  truncateToolOutput,
+  type AgyModelOption,
+  type AgyThoughtLevelOption,
+  type AskQuestionItem,
+  type AskQuestionPrompt,
+  type PlanStep,
+  type PlanStepStatus,
+} from '@l2y/shared';
+import { firstString, object, readJsonLines, stderrTail, terminate, type JsonObject } from './process.js';
+import type { AdapterRunContext } from './types.js';
+
+export const DEFAULT_ACP_PROGRESS_PROMPT =
+  'During multi-step tasks, communicate brief visible progress updates alongside your tool calls: before your first substantial tool action write one concise sentence explaining what you are about to inspect or do, and after meaningful findings, status checks, or phase transitions write one or two concise sentences stating what you observed (such as key log milestones) and what comes next. When update_steps is available, keep the checklist updated during long-running commands or builds. Match the user\'s language, keep updates brief without narrating every trivial call, and continue executing immediately after each update.';
+
+export interface AcpOptions {
+  mode?: string;
+  sandbox?: boolean;
+  model?: string;
+  thoughtLevel?: string;
+  systemPromptAppend?: string | false;
+  getConfig?: () => { model?: string; thoughtLevel?: string };
+  onRawMessage?: (
+    message: JsonObject,
+    meta: { sessionId?: string; method?: string; sessionUpdate?: string },
+  ) => void;
+  spawn?: (command: string, args: string[], options: { cwd: string; stdio: 'pipe' }) => ChildProcessWithoutNullStreams;
+}
+
+export interface AcpProbeResult {
+  defaultModel?: string;
+  defaultThoughtLevel?: string;
+  models: AgyModelOption[];
+}
+
+class RpcError extends Error {}
+
+interface PendingCall {
+  resolve: (result: JsonObject) => void;
+  reject: (error: Error) => void;
+  timer?: NodeJS.Timeout;
+}
+
+type RpcId = number | string;
+
+function optionId(options: JsonObject[], approved: boolean): string {
+  const kinds = approved ? ['allow_once', 'allow'] : ['reject_once', 'deny_once', 'reject', 'deny'];
+  for (const kind of kinds) {
+    const option = options.find((item) => item.kind === kind);
+    if (option) return firstString(option.optionId);
+  }
+  // A single Web approval must never grant persistent access.
+  const fallback = options.find((item) => !item.kind && kinds.includes(firstString(item.optionId)));
+  return firstString(fallback?.optionId);
+}
+
+const DEFAULT_THOUGHT_LABELS: Record<string, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra',
+  max: 'Max',
+};
+const CANONICAL_THOUGHT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+function extractAcpModels(sessionResult: JsonObject): AcpProbeResult {
+  const configList = Array.isArray(sessionResult.configOptions)
+    ? sessionResult.configOptions.map(object)
+    : [];
+  const modelConfig = configList.find((item) => item.id === 'model' || item.category === 'model');
+  const thoughtConfig = configList.find(
+    (item) => item.id === 'thought_level' || item.category === 'thought_level',
+  );
+
+  const rawModelsObj = object(sessionResult.models);
+  const availableModels = Array.isArray(rawModelsObj.availableModels)
+    ? rawModelsObj.availableModels.map(object)
+    : [];
+  const availableIds = new Set(
+    availableModels.map((item) => firstString(item.modelId)).filter(Boolean),
+  );
+
+  const thoughtLabels: Record<string, string> = { ...DEFAULT_THOUGHT_LABELS };
+  const currentThoughtOptions: AgyThoughtLevelOption[] = [];
+  if (thoughtConfig && Array.isArray(thoughtConfig.options)) {
+    for (const rawOpt of thoughtConfig.options) {
+      const opt = object(rawOpt);
+      const value = firstString(opt.value);
+      const name = firstString(opt.name, thoughtLabels[value], value);
+      if (value) {
+        thoughtLabels[value] = name;
+        currentThoughtOptions.push({ value, name });
+      }
+    }
+  }
+
+  const defaultModel = firstString(modelConfig?.currentValue) || undefined;
+  const defaultThoughtLevel = firstString(thoughtConfig?.currentValue) || undefined;
+
+  if (modelConfig && Array.isArray(modelConfig.options) && modelConfig.options.length > 0) {
+    const models: AgyModelOption[] = [];
+    for (const rawOpt of modelConfig.options) {
+      const opt = object(rawOpt);
+      const value = firstString(opt.value);
+      const name = firstString(opt.name, value);
+      if (!value) continue;
+
+      let thoughtLevels: AgyThoughtLevelOption[];
+      if (value === defaultModel && currentThoughtOptions.length > 0) {
+        thoughtLevels = currentThoughtOptions;
+      } else {
+        const inferred = CANONICAL_THOUGHT_ORDER.filter((level) =>
+          availableIds.has(`${value}-${level}`),
+        );
+        thoughtLevels = inferred.map((level) => ({
+          value: level,
+          name: thoughtLabels[level] ?? level,
+        }));
+      }
+      models.push({ value, name, thoughtLevels });
+    }
+    return { defaultModel, defaultThoughtLevel, models };
+  }
+
+  const fallbackModels: AgyModelOption[] = availableModels
+    .map((item): AgyModelOption | null => {
+      const value = firstString(item.modelId);
+      const name = firstString(item.name, value);
+      return value ? { value, name, thoughtLevels: [] } : null;
+    })
+    .filter((item): item is AgyModelOption => item !== null);
+
+  return {
+    defaultModel: firstString(rawModelsObj.currentModelId) || fallbackModels[0]?.value,
+    defaultThoughtLevel,
+    models: fallbackModels,
+  };
+}
+
+function supportedThoughtValues(configOptions: JsonObject[] | undefined): Set<string> | undefined {
+  if (!configOptions) return undefined;
+  const thoughtConfig = configOptions.find(
+    (item) => item.id === 'thought_level' || item.category === 'thought_level',
+  );
+  if (!thoughtConfig || !Array.isArray(thoughtConfig.options)) return undefined;
+  return new Set(
+    thoughtConfig.options.map((raw) => firstString(object(raw).value)).filter(Boolean),
+  );
+}
+
+function extractAskQuestions(update: JsonObject, fallbackId: string): AskQuestionPrompt | null {
+  const raw = object(update.rawInput ?? update.args);
+  let rawQuestions: unknown = raw.questions;
+  if (typeof rawQuestions === 'string') {
+    try {
+      rawQuestions = JSON.parse(rawQuestions);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(rawQuestions)) return null;
+
+  const questions: AskQuestionItem[] = [];
+  for (const entry of rawQuestions) {
+    const item = object(entry);
+    const question = firstString(item.question).trim();
+    const options = Array.isArray(item.options)
+      ? item.options
+          .filter((opt): opt is string => typeof opt === 'string')
+          .map((opt) => opt.trim())
+          .filter(Boolean)
+      : [];
+    if (!question || options.length === 0) continue;
+    questions.push({
+      question,
+      options,
+      isMultiSelect: Boolean(item.is_multi_select ?? item.isMultiSelect),
+    });
+  }
+
+  if (questions.length === 0) return null;
+  return {
+    toolCallId: fallbackId || 'ask_question',
+    questions,
+  };
+}
+
+const VALID_STEP_STATUSES = new Set<PlanStepStatus>(['pending', 'in_progress', 'done', 'skipped', 'failed']);
+
+function extractPlanSteps(update: JsonObject): PlanStep[] | null {
+  const raw = object(update.rawInput ?? update.args);
+  let rawSteps: unknown = raw.steps;
+  if (typeof rawSteps === 'string') {
+    try {
+      rawSteps = JSON.parse(rawSteps);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(rawSteps)) return null;
+
+  const steps: PlanStep[] = [];
+  for (const entry of rawSteps) {
+    const item = object(entry);
+    const title = firstString(item.title).trim();
+    const status = firstString(item.status) as PlanStepStatus;
+    if (!title || !VALID_STEP_STATUSES.has(status)) continue;
+    steps.push({ title, status });
+  }
+  return steps.length > 0 ? steps : null;
+}
+
+function formatDiffPreview(item: JsonObject): string {
+  const filePath = firstString(item.path, 'file');
+  const oldLines = typeof item.oldText === 'string' && item.oldText ? item.oldText.split(/\r?\n/) : [];
+  const newLines = typeof item.newText === 'string' && item.newText ? item.newText.split(/\r?\n/) : [];
+  const diffLines: string[] = [`--- ${filePath}`];
+  const maxLines = 20;
+  let count = 0;
+
+  for (const line of oldLines) {
+    if (count >= maxLines) break;
+    diffLines.push(`- ${line}`);
+    count++;
+  }
+  for (const line of newLines) {
+    if (count >= maxLines) break;
+    diffLines.push(`+ ${line}`);
+    count++;
+  }
+  const omitted = oldLines.length + newLines.length - count;
+  if (omitted > 0) {
+    diffLines.push(`... (${omitted} more lines)`);
+  }
+  return diffLines.join('\n');
+}
+
+function extractToolOutput(update: JsonObject): string {
+  if (typeof update.rawOutput === 'string' && update.rawOutput.trim()) {
+    return update.rawOutput;
+  }
+  if (update.rawOutput && typeof update.rawOutput === 'object' && !Array.isArray(update.rawOutput)) {
+    const raw = update.rawOutput as JsonObject;
+    const direct = firstString(raw.output, raw.text, raw.result, raw.message, raw.error);
+    if (direct) return direct;
+    const stdout = typeof raw.stdout === 'string' ? raw.stdout : '';
+    const stderr = typeof raw.stderr === 'string' ? raw.stderr : '';
+    const combined = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join('\n');
+    if (combined) return combined;
+  }
+  if (Array.isArray(update.content)) {
+    const parts: string[] = [];
+    for (const rawItem of update.content) {
+      const item = object(rawItem);
+      if (item.type === 'content') {
+        const inner = object(item.content);
+        if (inner.type === 'text' && typeof inner.text === 'string' && inner.text.trim()) {
+          parts.push(inner.text);
+        }
+      } else if (item.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
+        parts.push(item.text);
+      } else if (item.type === 'diff') {
+        parts.push(formatDiffPreview(item));
+      }
+    }
+    if (parts.length > 0) return parts.join('\n');
+  }
+  return '';
+}
+
+export async function probeAcpModels(cwd: string, options: AcpOptions = {}): Promise<AcpProbeResult> {
+  const client = new AcpClient(
+    {
+      task: {
+        id: 'probe',
+        roomId: 'probe',
+        agent: 'agy',
+        workspacePath: cwd,
+        prompt: '',
+        inputArtifactIds: [],
+        status: 'running',
+        round: 0,
+        outputArtifactIds: [],
+        startedAt: Date.now(),
+      },
+      emit: () => {},
+      requestApproval: async () => false,
+      signal: new AbortController().signal,
+    },
+    options,
+  );
+  return client.probe(cwd);
+}
+
+export class AcpClient {
+  private readonly child: ChildProcessWithoutNullStreams;
+  private readonly diagnostics: () => string;
+  private readonly pending = new Map<number, PendingCall>();
+  private readonly permissions = new Set<RpcId>();
+  private readonly tools = new Map<string, string>();
+  private readonly emittedQuestions = new Set<string>();
+  private nextId = 1;
+  private closing?: Promise<void>;
+  private cancelled = false;
+  private sessionId = '';
+  private reply = '';
+  private mode = 'default';
+  private sessionConfigOptions?: JsonObject[];
+  private supportsSystemPromptAppend = false;
+
+  constructor(
+    private readonly ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal'>,
+    private readonly options: AcpOptions = {},
+  ) {
+    const args = ['acp', '--stdio'];
+    if (options.sandbox) args.push('--sandbox');
+    this.child = (options.spawn ?? spawn)('agy', args, { cwd: ctx.task.workspacePath, stdio: 'pipe' });
+    this.diagnostics = stderrTail(this.child.stderr);
+    const fail = (error: Error) => { void this.close(error); };
+    this.child.on('error', fail);
+    this.child.stdin.on('error', fail);
+    this.child.stderr.on('error', fail);
+    readJsonLines(this.child.stdout, (message) => this.dispatch(message), fail);
+    this.child.stdout.once('end', () => {
+      if (this.pending.size) fail(new Error('Unexpected EOF on agy acp stdout'));
+    });
+    this.child.once('close', (code, signal) => fail(new Error(`agy acp exited (${signal ?? code})`)));
+  }
+
+  private send(message: JsonObject): void {
+    if (!this.closing && this.child.stdin.writable) {
+      this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+    }
+  }
+
+  private call(method: string, params: JsonObject): Promise<JsonObject> {
+    if (this.closing || !this.child.stdin.writable) throw new Error('ACP connection closed');
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = method === 'session/prompt' ? undefined : setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`ACP ${method} timed out`));
+      }, 35_000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.send({ id, method, params });
+    });
+  }
+
+  private async openSession(): Promise<string> {
+    const { workspacePath: cwd, externalSessionId } = this.ctx.task;
+    const appendPrompt = this.options.systemPromptAppend === false
+      ? undefined
+      : (this.options.systemPromptAppend ?? DEFAULT_ACP_PROGRESS_PROMPT).trim() || undefined;
+    const params: JsonObject = {
+      cwd,
+      mcpServers: [],
+      ...(this.supportsSystemPromptAppend && appendPrompt
+        ? { _meta: { antigravity: { systemPrompt: { append: appendPrompt } } } }
+        : {}),
+    };
+    if (externalSessionId) {
+      for (const method of ['session/resume', 'session/load']) {
+        try {
+          const result = await this.call(method, { ...params, sessionId: externalSessionId });
+          if (Array.isArray(result.configOptions)) {
+            this.sessionConfigOptions = result.configOptions.map(object);
+          }
+          return firstString(result.sessionId, externalSessionId);
+        } catch (error) {
+          // Only a server rejection is recoverable on the same connection.
+          if (!(error instanceof RpcError)) throw error;
+        }
+      }
+    }
+    const session = await this.call('session/new', params);
+    const id = firstString(session.sessionId);
+    if (!id) throw new Error('ACP session/new returned no sessionId');
+    if (Array.isArray(session.configOptions)) {
+      this.sessionConfigOptions = session.configOptions.map(object);
+    }
+    return id;
+  }
+
+  async probe(cwd: string): Promise<AcpProbeResult> {
+    try {
+      await this.call('initialize', {
+        protocolVersion: 1,
+        clientInfo: { name: 'l2y', version: '0.1.0' },
+      });
+      const session = await this.call('session/new', { cwd, mcpServers: [] });
+      const sid = firstString(session.sessionId);
+      if (sid) {
+        await this.call('session/close', { sessionId: sid }).catch(() => {});
+      }
+      return extractAcpModels(session);
+    } catch (error) {
+      const detail = this.diagnostics();
+      if (!detail) throw error;
+      throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
+    } finally {
+      await this.close();
+    }
+  }
+
+  async run(text: string): Promise<string | undefined> {
+    try {
+      const initResult = await this.call('initialize', {
+        protocolVersion: 1,
+        clientInfo: { name: 'l2y', version: '0.1.0' },
+      });
+      const agyMeta = object(object(object(initResult.agentCapabilities)._meta).antigravity);
+      this.supportsSystemPromptAppend = object(agyMeta.systemPrompt).append === true;
+      this.sessionId = await this.openSession();
+      const sessionId = this.sessionId;
+      this.ctx.emit({ type: 'session_bound', externalSessionId: sessionId });
+      // agy resets the mode on resume, even if the session used this mode before.
+      this.mode = this.options.mode || 'accept-edits';
+      await this.call('session/set_mode', { sessionId, modeId: this.mode });
+
+      const config = this.options.getConfig?.() ?? {
+        model: this.options.model,
+        thoughtLevel: this.options.thoughtLevel,
+      };
+      if (config.model) {
+        const res = await this.call('session/set_config_option', {
+          sessionId,
+          configId: 'model',
+          value: config.model,
+        });
+        if (Array.isArray(res.configOptions)) {
+          this.sessionConfigOptions = res.configOptions.map(object);
+        }
+      }
+      if (config.thoughtLevel) {
+        const supported = supportedThoughtValues(this.sessionConfigOptions);
+        if (!supported || supported.has(config.thoughtLevel)) {
+          await this.call('session/set_config_option', {
+            sessionId,
+            configId: 'thought_level',
+            value: config.thoughtLevel,
+          });
+        }
+      }
+
+      const result = await this.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+      if (result.stopReason === 'cancelled') throw new Error('ACP turn cancelled');
+      return this.reply;
+    } catch (error) {
+      if (this.cancelled) return undefined;
+      const detail = this.diagnostics();
+      if (!detail) throw error;
+      throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
+    } finally {
+      await this.close();
+    }
+  }
+
+  private dispatch(message: JsonObject): void {
+    if (this.closing || message.jsonrpc !== '2.0') return;
+    const { id, method } = message;
+    const params = object(message.params);
+    const methodName = typeof method === 'string' ? method : undefined;
+    const sessionUpdate = methodName === 'session/update'
+      ? firstString(object(params.update).sessionUpdate) || undefined
+      : undefined;
+    const sid = this.sessionId
+      || firstString(params.sessionId, object(message.result).sessionId)
+      || undefined;
+    try {
+      this.options.onRawMessage?.(message, {
+        sessionId: sid,
+        method: methodName,
+        sessionUpdate,
+      });
+    } catch {
+      // Raw ACP persistence must never interrupt live streaming.
+    }
+    if (typeof method === 'string') {
+      if (typeof id === 'string' || typeof id === 'number') {
+        if (method === 'session/request_permission') {
+          // Keep dispatching other RPCs while the browser waits for a decision.
+          void this.permission(id, params);
+        } else {
+          this.send({ id, error: { code: -32601, message: 'Method not found' } });
+        }
+      } else if (method === 'session/update' && this.sessionId &&
+        (!params.sessionId || this.sessionId === params.sessionId)) {
+        this.update(object(params.update));
+      }
+      return;
+    }
+
+    if (typeof id !== 'number') return;
+    const call = this.pending.get(id);
+    if (!call) return;
+    clearTimeout(call.timer);
+    this.pending.delete(id);
+    if (message.error) {
+      const { code, message: reason } = object(message.error);
+      call.reject(new RpcError(`ACP RPC error ${code}: ${reason}`));
+    } else if ('result' in message) {
+      call.resolve(object(message.result));
+    } else {
+      call.reject(new Error('Invalid ACP response'));
+    }
+  }
+
+  private update(update: JsonObject): void {
+    const toolCallId = firstString(update.toolCallId);
+    const toolName = firstString(update.name, this.tools.get(toolCallId), update.title, update.kind, 'tool');
+    switch (update.sessionUpdate) {
+      case 'current_mode_update':
+        this.mode = firstString(update.currentModeId, this.mode);
+        break;
+      case 'agent_thought_chunk': {
+        const { text } = object(update.content);
+        if (typeof text === 'string' && text) {
+          this.ctx.emit({ type: 'reasoning_delta', delta: text });
+        }
+        break;
+      }
+      case 'agent_message_chunk': {
+        const { text } = object(update.content);
+        if (typeof text === 'string' && text) {
+          this.reply += text;
+          this.ctx.emit({ type: 'text_delta', delta: text });
+        }
+        break;
+      }
+      case 'tool_call': {
+        const rawName = firstString(update.name);
+        if (toolName === 'ask_question' || rawName === 'ask_question') {
+          const prompt = extractAskQuestions(update, toolCallId);
+          if (prompt && !this.emittedQuestions.has(prompt.toolCallId)) {
+            this.emittedQuestions.add(prompt.toolCallId);
+            this.ctx.emit({ type: 'questions_asked', prompt });
+          }
+          break;
+        }
+        if (toolName === 'update_steps' || rawName === 'update_steps') {
+          const steps = extractPlanSteps(update);
+          if (steps) this.ctx.emit({ type: 'steps_updated', steps });
+          break;
+        }
+        if (toolName === 'update_focus' || rawName === 'update_focus') {
+          const focus = firstString(object(update.rawInput ?? update.args).focus);
+          if (focus) this.ctx.emit({ type: 'status', status: 'running', detail: focus });
+          break;
+        }
+        this.tools.set(toolCallId, toolName);
+        this.ctx.emit({ type: 'tool_start', toolCallId, toolName, input: update.rawInput ?? update.args ?? {} });
+        break;
+      }
+      case 'tool_call_update': {
+        const rawName = firstString(update.name);
+        if (toolName === 'ask_question' || rawName === 'ask_question') {
+          const prompt = extractAskQuestions(update, toolCallId);
+          if (prompt && !this.emittedQuestions.has(prompt.toolCallId)) {
+            this.emittedQuestions.add(prompt.toolCallId);
+            this.ctx.emit({ type: 'questions_asked', prompt });
+          }
+          break;
+        }
+        if (toolName === 'update_steps' || rawName === 'update_steps') {
+          const steps = extractPlanSteps(update);
+          if (steps) this.ctx.emit({ type: 'steps_updated', steps });
+          break;
+        }
+        if (toolName === 'update_focus' || rawName === 'update_focus') {
+          const focus = firstString(object(update.rawInput ?? update.args).focus);
+          if (focus) this.ctx.emit({ type: 'status', status: 'running', detail: focus });
+          break;
+        }
+        const status = firstString(update.status);
+        if (!['completed', 'failed', 'finished'].includes(status)) {
+          const liveOutput = extractToolOutput(update);
+          if (liveOutput) {
+            this.ctx.emit({
+              type: 'tool_output',
+              toolCallId,
+              toolName,
+              output: truncateToolOutput(liveOutput),
+              mode: 'replace',
+            });
+          }
+          return;
+        }
+        this.tools.delete(toolCallId);
+        const extracted = extractToolOutput(update);
+        this.ctx.emit({
+          type: 'tool_end',
+          toolCallId,
+          toolName,
+          isError: status === 'failed',
+          outputSummary: truncateToolOutput(extracted || firstString(update.title, status)),
+        });
+      }
+    }
+  }
+
+  private async permission(id: RpcId, params: JsonObject): Promise<void> {
+    const { task, signal } = this.ctx;
+    const tool = object(params.toolCall);
+    const args = object(tool.args ?? tool.rawInput);
+    const location = Array.isArray(tool.locations) ? object(tool.locations[0]).path : undefined;
+    const options = Array.isArray(params.options) ? params.options.map(object) : [];
+    const toolName = firstString(tool.name, tool.kind, tool.title, 'tool');
+    this.permissions.add(id);
+    let selected = '';
+    try {
+      if (!signal.aborted && this.sessionId && (!params.sessionId || params.sessionId === this.sessionId)) {
+        const approved = await this.ctx.requestApproval({
+          roomId: task.roomId, taskId: task.id, agent: 'agy', toolName,
+          description: firstString(args.CommandLine, args.command, args.cmd, args.Path, args.path,
+            args.TargetFile, args.file_path, location, tool.title, toolName),
+          payload: { toolCall: tool, options, mode: this.mode },
+        });
+        if (!signal.aborted) selected = optionId(options, approved);
+      }
+    } catch {
+      // A failed approval must still release the peer's pending RPC.
+    }
+    this.replyPermission(id, selected);
+  }
+
+  private replyPermission(id: RpcId, selected?: string): void {
+    if (!this.permissions.delete(id)) return;
+    const outcome = selected ? { outcome: 'selected', optionId: selected } : { outcome: 'cancelled' };
+    this.send({ id, result: { outcome } });
+  }
+
+  cancel(): Promise<void> {
+    this.cancelled = true;
+    if (this.sessionId) this.send({ method: 'session/cancel', params: { sessionId: this.sessionId } });
+    return this.close(new Error('ACP turn cancelled'));
+  }
+
+  close(error = new Error('ACP connection closed')): Promise<void> {
+    if (this.closing) return this.closing;
+    for (const id of this.permissions) this.replyPermission(id);
+    for (const call of this.pending.values()) {
+      clearTimeout(call.timer);
+      call.reject(error);
+    }
+    this.pending.clear();
+    this.closing = terminate(this.child);
+    return this.closing;
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "l2y",
+  "private": true,
+  "packageManager": "pnpm@11.5.2",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @l2y/server --filter @l2y/web dev",
+    "dev:stable": "pnpm --parallel --filter @l2y/server --filter @l2y/web dev:stable",
+    "dev:server": "pnpm --filter @l2y/server dev",
+    "dev:server:stable": "pnpm --filter @l2y/server dev:stable",
+    "dev:web": "pnpm --filter @l2y/web dev",
+    "build": "pnpm --filter @l2y/shared build && pnpm --filter @l2y/server build && pnpm --filter @l2y/web build",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

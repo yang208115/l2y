@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #2e261f; stroke: #524538; stroke-width: 1.5; }
+      .glyph-two { stroke: #e6b280; }
+    }
+  </style>
+  <rect class="tile" x="2" y="2" width="60" height="60" rx="17" fill="#2b241d" stroke="#3f352b" stroke-width="1.2" />
+  <path class="glyph-side" d="M 12.5 19.5 V 38.2 C 12.5 40.6 14 42 16.2 42" fill="none" stroke="#faf7f2" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path class="glyph-two" d="M 23.2 25.5 C 23.2 21.8 25.8 19.8 29.2 19.8 C 32.6 19.8 35.1 22.1 35.1 25.4 C 35.1 28.8 32.4 31.4 28.5 35.1 L 22.6 42 H 35.6" fill="none" stroke="#dfa06b" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path class="glyph-side" d="M 42.0 25.8 L 46.5 39.2 M 52.0 25.8 L 45.8 44.6 C 45.0 47.0 43.5 48.0 41.5 48.0" fill="none" stroke="#faf7f2" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

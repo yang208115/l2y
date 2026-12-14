@@ -1,0 +1,120 @@
+import { useState } from 'react';
+import type { ApprovalRequest } from '@l2y/shared';
+import { Check, CheckCheck, ShieldAlert, Terminal, X } from 'lucide-react';
+
+function diffLineClass(line: string): string {
+  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) {
+    return 'diff-line meta';
+  }
+  if (line.startsWith('@@')) return 'diff-line hunk';
+  if (line.startsWith('+')) return 'diff-line add';
+  if (line.startsWith('-')) return 'diff-line del';
+  return 'diff-line';
+}
+
+function ApprovalPayloadPreview({ item }: { item: ApprovalRequest }) {
+  const diff = typeof item.payload.diff === 'string' && item.payload.diff.trim() ? item.payload.diff : undefined;
+  if (diff) {
+    return (
+      <div className="approval-diff" aria-label="变更差异预览">
+        {diff.split('\n').map((line, idx) => (
+          <div key={idx} className={diffLineClass(line)}>
+            {line || ' '}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (item.toolName === 'run_command' && typeof item.payload.command === 'string') {
+    const cwd = typeof item.payload.cwd === 'string' ? item.payload.cwd : '.';
+    const timeoutMs = typeof item.payload.timeoutMs === 'number' ? item.payload.timeoutMs : undefined;
+    return (
+      <div className="approval-cmd">
+        <div className="approval-cmd-meta">
+          <Terminal size={12} />
+          <span>cwd: {cwd}</span>
+          {timeoutMs !== undefined && <span>· timeout {Math.round(timeoutMs / 1000)}s</span>}
+        </div>
+        <pre className="preview">$ {item.payload.command}</pre>
+      </div>
+    );
+  }
+
+  return <pre className="preview">{JSON.stringify(item.payload, null, 2)}</pre>;
+}
+
+export function ApprovalBanner({
+  approvals,
+  onResolve,
+  onAutoApprove,
+}: {
+  approvals: ApprovalRequest[];
+  onResolve: (id: string, approved: boolean) => void;
+  onAutoApprove?: () => Promise<void> | void;
+}) {
+  const [enablingAuto, setEnablingAuto] = useState(false);
+
+  if (!approvals.length) return null;
+
+  async function handleAutoApprove() {
+    if (!onAutoApprove || enablingAuto) return;
+    setEnablingAuto(true);
+    try {
+      await onAutoApprove();
+    } finally {
+      setEnablingAuto(false);
+    }
+  }
+
+  return (
+    <div className="approval-dock" role="region" aria-label="待审批的工具调用">
+      <div className="approval-stack">
+        {approvals.map((item) => (
+          <section key={item.id} className="approval-card">
+            <div className="approval-card-head">
+              <ShieldAlert size={16} />
+              <span>需要审批</span>
+              <span className="agent-tag" data-agent={item.agent}>
+                @{item.agent}
+              </span>
+              <code className="approval-tool">{item.toolName}</code>
+            </div>
+            {item.description && (
+              <p className="text-[13px] text-[var(--ink-secondary)]">{item.description}</p>
+            )}
+            <ApprovalPayloadPreview item={item} />
+            <div className="actions">
+              {onAutoApprove && (
+                <button
+                  type="button"
+                  className="btn-auto-approve"
+                  disabled={enablingAuto}
+                  title="批准当前全部待审批，并在本会话内自动放行后续工具调用（可随时关闭）"
+                  onClick={() => void handleAutoApprove()}
+                >
+                  <CheckCheck size={14} />
+                  <span>
+                    {enablingAuto
+                      ? '开启中...'
+                      : approvals.length > 1
+                        ? `批准全部 (${approvals.length}) 并自动放行`
+                        : '本会话自动批准'}
+                  </span>
+                </button>
+              )}
+              <button type="button" className="btn-secondary" onClick={() => onResolve(item.id, false)}>
+                <X size={14} />
+                <span>拒绝</span>
+              </button>
+              <button type="button" className="btn-primary" onClick={() => onResolve(item.id, true)}>
+                <Check size={14} />
+                <span>批准</span>
+              </button>
+            </div>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}

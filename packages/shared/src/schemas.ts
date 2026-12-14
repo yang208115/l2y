@@ -1,0 +1,854 @@
+import { z } from 'zod';
+
+export const AgentKindSchema = z.enum(['personal', 'codex', 'agy']);
+
+export const ProviderKindSchema = z.enum([
+  'openai',
+  'anthropic',
+  'google',
+  'openai-compatible',
+  'chatgpt-oauth',
+]);
+
+export const ReasoningEffortSchema = z.enum([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+]);
+
+export const SenderTypeSchema = z.enum([
+  'user',
+  'personal',
+  'codex',
+  'agy',
+  'system',
+]);
+
+export const TaskStatusSchema = z.enum([
+  'queued',
+  'running',
+  'waiting_approval',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+
+export const ArtifactTypeSchema = z.enum([
+  'git_diff',
+  'command_log',
+  'file_snapshot',
+  'structured_json',
+  'markdown_report',
+  'uploaded_file',
+  'generated_image',
+]);
+
+export const MAX_UPLOAD_FILES_PER_REQUEST = 10;
+export const MAX_UPLOAD_FILE_BYTES = 15 * 1024 * 1024;
+export const MAX_UPLOAD_TOTAL_BYTES = 40 * 1024 * 1024;
+
+export const ApprovalStatusSchema = z.enum([
+  'pending',
+  'approved',
+  'denied',
+  'timeout',
+]);
+
+export const DEFAULT_PERSONAL_TOOLS = [
+  'read_file',
+  'list_dir',
+  'find_files',
+  'search_text',
+  'git_status_diff',
+  'edit_file',
+  'write_file',
+  'run_command',
+  'ask_question',
+  'remember',
+  'recall_memory',
+  'forget_memory',
+  'use_skill',
+  'delegate_agent',
+  'web_search',
+  'web_fetch',
+  'generate_image',
+] as const;
+
+export const DEFAULT_PERSONAL_MAX_STEPS = 20;
+export const MIN_PERSONAL_MAX_STEPS = 1;
+export const MAX_PERSONAL_MAX_STEPS = 50;
+
+export const PersonaSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(64),
+  avatar: z.string().max(128).optional(),
+  systemPrompt: z.string(),
+  provider: ProviderKindSchema,
+  model: z.string().min(1),
+  baseUrl: z.string().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).optional(),
+  enabledTools: z.array(z.string()),
+  enabledSkills: z.array(z.string()).optional(),
+  enabledMcpServerIds: z.array(z.string()).optional(),
+  enabledAgentIds: z.array(z.string()).optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const CreatePersonaInputSchema = z.object({
+  name: z.string().trim().min(1).max(64),
+  avatar: z.string().trim().max(128).optional(),
+  systemPrompt: z.string().default(''),
+  provider: ProviderKindSchema.default('openai-compatible'),
+  model: z.string().trim().min(1).default('gpt-4o-mini'),
+  baseUrl: z.string().trim().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).optional(),
+  enabledTools: z
+    .array(z.string())
+    .default([...DEFAULT_PERSONAL_TOOLS]),
+  enabledSkills: z.array(z.string()).optional(),
+  enabledMcpServerIds: z.array(z.string()).optional(),
+  enabledAgentIds: z.array(z.string()).optional(),
+});
+
+export const UpdatePersonaInputSchema = z.object({
+  name: z.string().trim().min(1).max(64).optional(),
+  avatar: z.string().trim().max(128).optional(),
+  systemPrompt: z.string().optional(),
+  provider: ProviderKindSchema.optional(),
+  model: z.string().trim().min(1).optional(),
+  baseUrl: z.string().trim().optional(),
+  reasoningEffort: z.union([ReasoningEffortSchema, z.literal('')]).optional(),
+  temperature: z.number().min(0).max(2).nullable().optional(),
+  maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).nullable().optional(),
+  enabledTools: z.array(z.string()).optional(),
+  enabledSkills: z.array(z.string()).nullable().optional(),
+  enabledMcpServerIds: z.array(z.string()).nullable().optional(),
+  enabledAgentIds: z.array(z.string()).nullable().optional(),
+});
+
+export const RoomSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1).max(120),
+  workspacePath: z.string().default(''),
+  defaultPersonaId: z.string().min(1),
+  participants: z.array(AgentKindSchema).min(1),
+  autoApprove: z.boolean().default(false),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const CreateRoomInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).default('New session'),
+  workspacePath: z.string().trim().optional(),
+  defaultPersonaId: z.string().trim().min(1).optional(),
+  participants: z.array(AgentKindSchema).min(1).default(['personal', 'codex', 'agy']),
+  autoApprove: z.boolean().optional(),
+});
+
+export const UpdateRoomInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  workspacePath: z.string().trim().optional(),
+  defaultPersonaId: z.string().trim().min(1).optional(),
+  participants: z.array(AgentKindSchema).min(1).optional(),
+  autoApprove: z.boolean().optional(),
+});
+
+export const WorkspaceSchema = z.object({
+  path: z.string().min(1),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const AddWorkspaceInputSchema = z.object({
+  path: z.string().trim().min(1),
+});
+
+export const DEFAULT_MAX_HANDOFFS = 3;
+export const MIN_MAX_HANDOFFS = 0;
+export const MAX_MAX_HANDOFFS = 20;
+
+export const ProviderSettingsSchema = z.object({
+  openaiApiKey: z.string().trim().optional(),
+  openaiBaseUrl: z.string().trim().optional(),
+  anthropicApiKey: z.string().trim().optional(),
+  googleApiKey: z.string().trim().optional(),
+});
+
+export const UpdateProviderSettingsInputSchema = ProviderSettingsSchema.extend({
+  maxHandoffs: z.number().int().min(MIN_MAX_HANDOFFS).max(MAX_MAX_HANDOFFS).optional(),
+}).strict();
+
+export const SettingValueSourceSchema = z.enum(['local', 'env', 'none']);
+
+export const ProviderSettingsStatusSchema = z.object({
+  openaiBaseUrl: z.string(),
+  hasOpenaiApiKey: z.boolean(),
+  openaiApiKeyHint: z.string(),
+  hasAnthropicApiKey: z.boolean(),
+  anthropicApiKeyHint: z.string(),
+  hasGoogleApiKey: z.boolean(),
+  googleApiKeyHint: z.string(),
+  maxHandoffs: z.number().int().min(MIN_MAX_HANDOFFS).max(MAX_MAX_HANDOFFS),
+  openaiApiKeySource: SettingValueSourceSchema.optional(),
+  openaiBaseUrlSource: SettingValueSourceSchema.optional(),
+  anthropicApiKeySource: SettingValueSourceSchema.optional(),
+  googleApiKeySource: SettingValueSourceSchema.optional(),
+});
+
+const ToolCallSchema = z.object({
+  toolCallId: z.string(),
+  toolName: z.string(),
+  status: z.enum(['completed', 'error']),
+  inputSummary: z.string().optional(),
+  outputSummary: z.string().optional(),
+});
+
+export const StreamingToolCallSchema = ToolCallSchema.extend({
+  status: z.enum(['running', 'completed', 'error']),
+  startedAt: z.number().optional(),
+  finishedAt: z.number().optional(),
+});
+
+export const PlanStepStatusSchema = z.enum(['pending', 'in_progress', 'done', 'skipped', 'failed']);
+
+export const PlanStepSchema = z.object({
+  title: z.string().min(1),
+  status: PlanStepStatusSchema,
+});
+
+export const MessageSegmentSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('reasoning'),
+    content: z.string(),
+    durationMs: z.number().nonnegative(),
+    startedAt: z.number().optional(),
+  }),
+  z.object({
+    type: z.literal('text'),
+    content: z.string(),
+  }),
+  z.object({
+    type: z.literal('tools'),
+    calls: z.array(StreamingToolCallSchema),
+  }),
+]);
+
+export const ToolScopeSchema = z.enum(['always', 'workspace']);
+export const ToolCategorySchema = z.enum([
+  'workspace_read',
+  'workspace_write',
+  'memory',
+  'interaction',
+  'skills',
+  'agents',
+  'web',
+  'media',
+]);
+
+export const ToolMetadataSchema = z.object({
+  name: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().min(1),
+  scope: ToolScopeSchema,
+  category: ToolCategorySchema,
+  requiresApproval: z.boolean(),
+});
+
+export const MemoryScopeSchema = z.enum(['global', 'workspace']);
+export const MemoryCategorySchema = z.enum(['preference', 'fact', 'project', 'instruction', 'note']);
+export const MemorySourceSchema = z.enum(['agent', 'user']);
+
+export const MemorySchema = z.object({
+  id: z.string().min(1),
+  scope: MemoryScopeSchema,
+  workspacePath: z.string().default(''),
+  category: MemoryCategorySchema.default('note'),
+  key: z.string().max(120).optional(),
+  content: z.string().min(1).max(2000),
+  pinned: z.boolean().default(false),
+  source: MemorySourceSchema.default('user'),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const CreateMemoryInputSchema = z.object({
+  scope: MemoryScopeSchema.default('global'),
+  workspacePath: z.string().trim().optional(),
+  category: MemoryCategorySchema.default('note'),
+  key: z.string().trim().max(120).optional(),
+  content: z.string().trim().min(1).max(2000),
+  pinned: z.boolean().default(false),
+});
+
+export const UpdateMemoryInputSchema = z.object({
+  scope: MemoryScopeSchema.optional(),
+  workspacePath: z.string().trim().optional(),
+  category: MemoryCategorySchema.optional(),
+  key: z.string().trim().max(120).nullable().optional(),
+  content: z.string().trim().min(1).max(2000).optional(),
+  pinned: z.boolean().optional(),
+});
+
+export const ProviderModelOptionSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  provider: ProviderKindSchema,
+});
+
+export const ProviderConnectionTestResultSchema = z.object({
+  ok: z.boolean(),
+  provider: ProviderKindSchema,
+  source: z.enum(['live', 'preset']),
+  models: z.array(ProviderModelOptionSchema),
+  latencyMs: z.number().int().nonnegative(),
+  error: z.string().optional(),
+  warning: z.string().optional(),
+});
+
+export const AskQuestionItemSchema = z.object({
+  question: z.string().min(1),
+  options: z.array(z.string().min(1)).min(1),
+  isMultiSelect: z.boolean().default(false),
+});
+
+export const AskQuestionPromptSchema = z.object({
+  toolCallId: z.string().min(1),
+  questions: z.array(AskQuestionItemSchema).min(1),
+});
+
+export const AcpMessageRecordSchema = z.object({
+  id: z.number().int().positive(),
+  roomId: z.string().optional(),
+  taskId: z.string().optional(),
+  externalSessionId: z.string().optional(),
+  direction: z.enum(['in', 'out']),
+  method: z.string().optional(),
+  sessionUpdate: z.string().optional(),
+  payload: z.unknown(),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const StreamingDraftSchema = z.object({
+  taskId: z.string(),
+  agent: AgentKindSchema,
+  startedAt: z.number(),
+  status: TaskStatusSchema.optional(),
+  content: z.string(),
+  reasoning: z.string(),
+  reasoningStart: z.number().optional(),
+  reasoningDurationMs: z.number(),
+  statusDetail: z.string().optional(),
+  toolCalls: z.array(StreamingToolCallSchema),
+  segments: z.array(MessageSegmentSchema).optional(),
+  steps: z.array(PlanStepSchema).optional(),
+  questions: AskQuestionPromptSchema.optional(),
+});
+
+export const ChatMessageSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  senderType: SenderTypeSchema,
+  senderName: z.string().min(1),
+  targetAgent: AgentKindSchema.optional(),
+  content: z.string(),
+  reasoning: z.string().optional(),
+  reasoningDurationMs: z.number().int().nonnegative().optional(),
+  toolCalls: z.array(ToolCallSchema).optional(),
+  segments: z.array(MessageSegmentSchema).optional(),
+  questions: AskQuestionPromptSchema.optional(),
+  taskId: z.string().optional(),
+  artifactIds: z.array(z.string()),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const SendMessageInputSchema = z
+  .object({
+    content: z.string().trim().default(''),
+    targetAgent: AgentKindSchema.optional(),
+    customAgentId: z.string().trim().min(1).optional(),
+    inputArtifactIds: z.array(z.string()).default([]),
+  })
+  .refine((val) => val.content.length > 0 || val.inputArtifactIds.length > 0, {
+    message: 'Message content or at least one attachment is required.',
+  });
+
+export const EditMessageInputSchema = z.object({
+  content: z.string().trim().default(''),
+  targetAgent: AgentKindSchema.optional(),
+  customAgentId: z.string().trim().min(1).optional(),
+});
+
+export const AgentHandoffSchema = z.object({
+  sourceTaskId: z.string().min(1),
+  sourceMessageId: z.string().min(1),
+  sourceAgent: AgentKindSchema,
+  targetAgent: AgentKindSchema,
+  instruction: z.string().min(1),
+  contextMessageIds: z.array(z.string()).default([]),
+  artifactIds: z.array(z.string()).default([]),
+  depth: z.number().int().positive(),
+});
+
+export const TaskSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  agent: AgentKindSchema,
+  customAgentId: z.string().optional(),
+  workspacePath: z.string().default(''),
+  prompt: z.string(),
+  inputArtifactIds: z.array(z.string()),
+  externalSessionId: z.string().optional(),
+  handoff: AgentHandoffSchema.optional(),
+  status: TaskStatusSchema,
+  round: z.number().int().nonnegative(),
+  summary: z.string().optional(),
+  error: z.string().optional(),
+  outputArtifactIds: z.array(z.string()),
+  startedAt: z.number().int().nonnegative(),
+  finishedAt: z.number().int().nonnegative().optional(),
+});
+
+export const ArtifactSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  taskId: z.string().min(1),
+  producer: z.enum(['user', 'personal', 'codex', 'agy', 'system']),
+  type: ArtifactTypeSchema,
+  mimeType: z.string().optional(),
+  title: z.string().min(1),
+  summary: z.string(),
+  filePath: z.string().min(1),
+  byteSize: z.number().int().nonnegative(),
+  createdAt: z.number().int().nonnegative(),
+});
+
+export const ApprovalRequestSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  taskId: z.string().min(1),
+  agent: AgentKindSchema,
+  toolName: z.string().min(1),
+  description: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  status: ApprovalStatusSchema,
+  createdAt: z.number().int().nonnegative(),
+  resolvedAt: z.number().int().nonnegative().optional(),
+});
+
+export const ResolveApprovalInputSchema = z.object({
+  approved: z.boolean(),
+});
+
+export const AgentHealthSchema = z.object({
+  kind: AgentKindSchema,
+  ok: z.boolean(),
+  version: z.string().optional(),
+  detail: z.string().optional(),
+});
+
+export const AgyThoughtLevelOptionSchema = z.object({
+  value: z.string().min(1),
+  name: z.string().min(1),
+});
+
+export const AgyModelOptionSchema = z.object({
+  value: z.string().min(1),
+  name: z.string().min(1),
+  thoughtLevels: z.array(AgyThoughtLevelOptionSchema),
+});
+
+export const AgyCapabilitiesSchema = z.object({
+  available: z.boolean(),
+  defaultModel: z.string().optional(),
+  defaultThoughtLevel: z.string().optional(),
+  selectedModel: z.string().optional(),
+  selectedThoughtLevel: z.string().optional(),
+  models: z.array(AgyModelOptionSchema),
+  error: z.string().optional(),
+});
+
+export const UpdateAgyConfigInputSchema = z.strictObject({
+  model: z.string().trim().optional(),
+  thoughtLevel: z.string().trim().optional(),
+});
+
+export const AgentEventSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('reasoning_delta'), delta: z.string() }),
+  z.object({
+    type: z.literal('text_delta'),
+    delta: z.string(),
+  }),
+  z.object({
+    type: z.literal('tool_start'),
+    toolCallId: z.string(),
+    toolName: z.string(),
+    input: z.unknown(),
+  }),
+  z.object({
+    type: z.literal('tool_output'),
+    toolCallId: z.string(),
+    toolName: z.string(),
+    output: z.string(),
+    mode: z.enum(['append', 'replace']).optional(),
+  }),
+  z.object({
+    type: z.literal('tool_end'),
+    toolCallId: z.string(),
+    toolName: z.string(),
+    outputSummary: z.string(),
+    isError: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal('steps_updated'),
+    steps: z.array(PlanStepSchema),
+  }),
+  z.object({
+    type: z.literal('questions_asked'),
+    prompt: AskQuestionPromptSchema,
+  }),
+  z.object({
+    type: z.literal('status'),
+    status: TaskStatusSchema,
+    detail: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('session_bound'),
+    externalSessionId: z.string(),
+  }),
+  z.object({
+    type: z.literal('artifact_created'),
+    artifact: ArtifactSchema,
+  }),
+  z.object({
+    type: z.literal('completed'),
+    finalText: z.string(),
+  }),
+  z.object({
+    type: z.literal('failed'),
+    error: z.string(),
+  }),
+]);
+
+export const RoomStreamEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('connected'),
+    roomId: z.string(),
+    timestamp: z.number().int(),
+    draft: StreamingDraftSchema.optional(),
+  }),
+  z.object({ type: z.literal('room_updated'), room: RoomSchema }),
+  z.object({
+    type: z.literal('message_created'),
+    message: ChatMessageSchema,
+  }),
+  z.object({
+    type: z.literal('messages_truncated'),
+    roomId: z.string(),
+    removedIds: z.array(z.string()),
+  }),
+  z.object({
+    type: z.literal('task_updated'),
+    task: TaskSchema,
+  }),
+  z.object({
+    type: z.literal('agent_event'),
+    roomId: z.string(),
+    taskId: z.string(),
+    agent: AgentKindSchema,
+    event: AgentEventSchema,
+  }),
+  z.object({
+    type: z.literal('approval_requested'),
+    approval: ApprovalRequestSchema,
+  }),
+  z.object({
+    type: z.literal('approval_resolved'),
+    approval: ApprovalRequestSchema,
+  }),
+  z.object({
+    type: z.literal('artifact_created'),
+    artifact: ArtifactSchema,
+  }),
+]);
+
+// --- Skills ---
+
+export const SkillScopeSchema = z.enum(['global', 'workspace']);
+export const SkillSourceSchema = z.enum(['db', 'filesystem']);
+export const SkillSlugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Skill slug must start with alphanumeric and contain only a-z, 0-9, -, _ (max 64 chars)');
+
+export const SkillSchema = z.object({
+  id: z.string().min(1),
+  slug: SkillSlugSchema,
+  name: z.string().min(1).max(80),
+  description: z.string().max(400),
+  content: z.string().min(1).max(64_000),
+  scope: SkillScopeSchema,
+  workspacePath: z.string().default(''),
+  tags: z.array(z.string()).default([]),
+  enabled: z.boolean().default(true),
+  source: SkillSourceSchema.default('db'),
+  filePath: z.string().optional(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const CreateSkillInputSchema = z.object({
+  slug: SkillSlugSchema,
+  name: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(400).default(''),
+  content: z.string().trim().min(1).max(64_000),
+  scope: SkillScopeSchema.default('global'),
+  workspacePath: z.string().trim().optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+  enabled: z.boolean().default(true),
+});
+
+export const UpdateSkillInputSchema = z.object({
+  slug: SkillSlugSchema.optional(),
+  name: z.string().trim().min(1).max(80).optional(),
+  description: z.string().trim().max(400).optional(),
+  content: z.string().trim().min(1).max(64_000).optional(),
+  scope: SkillScopeSchema.optional(),
+  workspacePath: z.string().trim().optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  enabled: z.boolean().optional(),
+});
+
+export const ImportSkillInputSchema = z
+  .object({
+    markdown: z.string().trim().min(1).max(80_000).optional(),
+    filePath: z.string().trim().min(1).optional(),
+    slug: SkillSlugSchema.optional(),
+    scope: SkillScopeSchema.default('global'),
+    workspacePath: z.string().trim().optional(),
+    enabled: z.boolean().default(true),
+    overwrite: z.boolean().default(true),
+  })
+  .refine((val) => Boolean(val.markdown || val.filePath), {
+    message: 'Either markdown or filePath is required.',
+  });
+
+export const ScannedSkillPreviewSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  tags: z.array(z.string()),
+  filePath: z.string(),
+  content: z.string(),
+});
+
+// --- MCP Servers ---
+
+export const McpTransportSchema = z.enum(['stdio', 'http', 'sse']);
+export const McpApprovalModeSchema = z.enum(['always', 'write_only', 'never']);
+export const McpServerSlugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, 'MCP slug must start with alphanumeric and contain only a-z, 0-9, -, _ (max 48 chars)');
+
+export const McpToolInfoSchema = z.object({
+  name: z.string(),
+  exposedName: z.string().optional(),
+  description: z.string().optional(),
+  inputSchema: z.record(z.string(), z.unknown()).optional(),
+  readOnlyHint: z.boolean().optional(),
+  destructiveHint: z.boolean().optional(),
+});
+
+export const McpServerSchema = z.object({
+  id: z.string().min(1),
+  slug: McpServerSlugSchema,
+  name: z.string().min(1).max(80),
+  description: z.string().max(400).default(''),
+  transport: McpTransportSchema,
+  command: z.string().optional(),
+  args: z.array(z.string()).default([]),
+  env: z.record(z.string(), z.string()).default({}),
+  cwd: z.string().optional(),
+  url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).default({}),
+  enabled: z.boolean().default(true),
+  approvalMode: McpApprovalModeSchema.default('always'),
+  timeoutMs: z.number().int().min(1000).max(300_000).default(30_000),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+function validateMcpServerFields(
+  val: { transport?: 'stdio' | 'http' | 'sse'; command?: string | null; url?: string | null },
+  ctx: z.RefinementCtx,
+): void {
+  if (val.transport === 'stdio' && !val.command?.trim()) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['command'],
+      message: 'stdio transport requires a non-empty command.',
+    });
+  }
+  if ((val.transport === 'http' || val.transport === 'sse')) {
+    const rawUrl = val.url?.trim();
+    if (!rawUrl) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['url'],
+        message: `${val.transport} transport requires a url.`,
+      });
+    } else {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['url'],
+            message: 'MCP URL must use http:// or https://.',
+          });
+        }
+      } catch {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['url'],
+          message: 'Invalid MCP URL.',
+        });
+      }
+    }
+  }
+}
+
+export const CreateMcpServerInputSchema = z
+  .object({
+    slug: McpServerSlugSchema,
+    name: z.string().trim().min(1).max(80),
+    description: z.string().trim().max(400).default(''),
+    transport: McpTransportSchema.default('stdio'),
+    command: z.string().trim().optional(),
+    args: z.array(z.string()).default([]),
+    env: z.record(z.string(), z.string()).default({}),
+    cwd: z.string().trim().optional(),
+    url: z.string().trim().optional(),
+    headers: z.record(z.string(), z.string()).default({}),
+    enabled: z.boolean().default(true),
+    approvalMode: McpApprovalModeSchema.default('always'),
+    timeoutMs: z.number().int().min(1000).max(300_000).default(30_000),
+  })
+  .superRefine((val, ctx) => validateMcpServerFields(val, ctx));
+
+export const UpdateMcpServerInputSchema = z
+  .object({
+    slug: McpServerSlugSchema.optional(),
+    name: z.string().trim().min(1).max(80).optional(),
+    description: z.string().trim().max(400).optional(),
+    transport: McpTransportSchema.optional(),
+    command: z.string().trim().nullable().optional(),
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    cwd: z.string().trim().nullable().optional(),
+    url: z.string().trim().nullable().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    enabled: z.boolean().optional(),
+    approvalMode: McpApprovalModeSchema.optional(),
+    timeoutMs: z.number().int().min(1000).max(300_000).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.transport) {
+      validateMcpServerFields(val, ctx);
+    }
+  });
+
+export const McpServerTestResultSchema = z.object({
+  ok: z.boolean(),
+  serverId: z.string(),
+  serverSlug: z.string(),
+  tools: z.array(McpToolInfoSchema),
+  latencyMs: z.number().nonnegative(),
+  error: z.string().optional(),
+});
+
+export const ImportMcpJsonInputSchema = z.object({
+  json: z.string().trim().min(1).max(200_000),
+  approvalMode: McpApprovalModeSchema.default('always'),
+  overwrite: z.boolean().default(true),
+});
+
+// --- Custom Agents ---
+
+export const RESERVED_AGENT_SLUGS = new Set(['personal', 'codex', 'agy']);
+
+export const CustomAgentSlugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,47}$/, 'Agent slug must start with alphanumeric and contain only a-z, 0-9, -, _ (max 48 chars)')
+  .refine((slug) => !RESERVED_AGENT_SLUGS.has(slug), {
+    message: 'Slug cannot be a built-in agent name (personal, codex, agy).',
+  });
+
+export const CustomAgentSchema = z.object({
+  id: z.string().min(1),
+  slug: CustomAgentSlugSchema,
+  name: z.string().min(1).max(64),
+  avatar: z.string().max(128).optional(),
+  description: z.string().max(400).default(''),
+  systemPrompt: z.string(),
+  provider: ProviderKindSchema.optional(),
+  model: z.string().min(1).optional(),
+  baseUrl: z.string().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).optional(),
+  enabledTools: z.array(z.string()).default([]),
+  enabledSkills: z.array(z.string()).optional(),
+  enabledMcpServerIds: z.array(z.string()).optional(),
+  enabled: z.boolean().default(true),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const CreateCustomAgentInputSchema = z.object({
+  slug: CustomAgentSlugSchema,
+  name: z.string().trim().min(1).max(64),
+  avatar: z.string().trim().max(128).optional(),
+  description: z.string().trim().max(400).default(''),
+  systemPrompt: z.string().default(''),
+  provider: ProviderKindSchema.optional(),
+  model: z.string().trim().min(1).optional(),
+  baseUrl: z.string().trim().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).optional(),
+  enabledTools: z.array(z.string()).default(['read_file', 'list_dir', 'find_files', 'search_text', 'git_status_diff', 'recall_memory']),
+  enabledSkills: z.array(z.string()).optional(),
+  enabledMcpServerIds: z.array(z.string()).optional(),
+  enabled: z.boolean().default(true),
+});
+
+export const UpdateCustomAgentInputSchema = z.object({
+  slug: CustomAgentSlugSchema.optional(),
+  name: z.string().trim().min(1).max(64).optional(),
+  avatar: z.string().trim().max(128).nullable().optional(),
+  description: z.string().trim().max(400).optional(),
+  systemPrompt: z.string().optional(),
+  provider: ProviderKindSchema.nullable().optional(),
+  model: z.string().trim().min(1).nullable().optional(),
+  baseUrl: z.string().trim().nullable().optional(),
+  reasoningEffort: z.union([ReasoningEffortSchema, z.literal('')]).nullable().optional(),
+  temperature: z.number().min(0).max(2).nullable().optional(),
+  maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).nullable().optional(),
+  enabledTools: z.array(z.string()).optional(),
+  enabledSkills: z.array(z.string()).nullable().optional(),
+  enabledMcpServerIds: z.array(z.string()).nullable().optional(),
+  enabled: z.boolean().optional(),
+});

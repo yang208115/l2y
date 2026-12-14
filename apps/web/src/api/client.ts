@@ -1,0 +1,731 @@
+import type {
+  AgentHealth,
+  AgyCapabilities,
+  ApprovalRequest,
+  Artifact,
+  ChatMessage,
+  CreateCustomAgentInput,
+  CreateMcpServerInput,
+  CreateMemoryInput,
+  CreatePersonaInput,
+  CreateRoomInput,
+  CreateSkillInput,
+  CustomAgent,
+  EditMessageInput,
+  ImportMcpJsonInput,
+  ImportSkillInput,
+  McpServer,
+  McpServerTestResult,
+  Memory,
+  MemoryScope,
+  Persona,
+  ProviderConnectionTestResult,
+  ProviderKind,
+  ProviderModelOption,
+  ProviderSettingsStatus,
+  ScannedSkillPreview,
+  Skill,
+  SkillScope,
+  UpdateAgyConfigInput,
+  UpdateCustomAgentInput,
+  UpdateMcpServerInput,
+  UpdateMemoryInput,
+  UpdateProviderSettingsInput,
+  Room,
+  RoomStreamEvent,
+  SendMessageInput,
+  SiwcAuthStatus,
+  SiwcLoginInput,
+  SiwcLoginStart,
+  SiwcLogoutResult,
+  SiwcModel,
+  SiwcUsageResponse,
+  Task,
+  ToolMetadata,
+  UpdatePersonaInput,
+  UpdateRoomInput,
+  UpdateSkillInput,
+  Workspace,
+} from '@l2y/shared';
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const message = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
+    const error = new Error(message) as Error & { code?: string };
+    if (typeof data.code === 'string') error.code = data.code;
+    throw error;
+  }
+  return data as T;
+}
+
+const SIWC_CACHE_STORAGE_KEY = 'l2y.siwc.cache.v1';
+
+interface SiwcClientCacheState {
+  status: SiwcAuthStatus | null;
+  modelsByProfile: Record<string, SiwcModel[]>;
+  usageByProfile: Record<string, SiwcUsageResponse>;
+}
+
+let siwcClientCache: SiwcClientCacheState | null = null;
+
+function emptySiwcClientCache(): SiwcClientCacheState {
+  return {
+    status: null,
+    modelsByProfile: {},
+    usageByProfile: {},
+  };
+}
+
+function readSiwcClientCache(): SiwcClientCacheState {
+  if (siwcClientCache) return siwcClientCache;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage.getItem(SIWC_CACHE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<SiwcClientCacheState> | null;
+        if (parsed && typeof parsed === 'object') {
+          siwcClientCache = {
+            status: parsed.status && typeof parsed.status === 'object' ? parsed.status : null,
+            modelsByProfile:
+              parsed.modelsByProfile && typeof parsed.modelsByProfile === 'object'
+                ? parsed.modelsByProfile
+                : {},
+            usageByProfile:
+              parsed.usageByProfile && typeof parsed.usageByProfile === 'object'
+                ? parsed.usageByProfile
+                : {},
+          };
+          return siwcClientCache;
+        }
+      }
+    } catch {
+      /* Ignore storage access/parse failures. */
+    }
+  }
+  siwcClientCache = emptySiwcClientCache();
+  return siwcClientCache;
+}
+
+function writeSiwcClientCache(next: SiwcClientCacheState): void {
+  siwcClientCache = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(SIWC_CACHE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* Ignore storage quota/security failures. */
+    }
+  }
+}
+
+function resolveSiwcCacheKey(profileId?: string | null): string {
+  const explicit = profileId?.trim();
+  if (explicit) return explicit;
+  return readSiwcClientCache().status?.activeProfileId ?? 'active';
+}
+
+export function getCachedSiwcStatus(): SiwcAuthStatus | null {
+  return readSiwcClientCache().status;
+}
+
+export function getCachedSiwcModels(profileId?: string | null): SiwcModel[] {
+  const cache = readSiwcClientCache();
+  const key = resolveSiwcCacheKey(profileId);
+  return cache.modelsByProfile[key] ?? [];
+}
+
+export function getCachedSiwcUsage(profileId?: string | null): SiwcUsageResponse | null {
+  const cache = readSiwcClientCache();
+  const key = resolveSiwcCacheKey(profileId);
+  return cache.usageByProfile[key] ?? null;
+}
+
+export function clearCachedSiwcData(profileId?: string | null): void {
+  const trimmed = profileId?.trim();
+  if (!trimmed) {
+    writeSiwcClientCache(emptySiwcClientCache());
+    return;
+  }
+  const prev = readSiwcClientCache();
+  const nextModels = { ...prev.modelsByProfile };
+  const nextUsage = { ...prev.usageByProfile };
+  delete nextModels[trimmed];
+  delete nextUsage[trimmed];
+  if (prev.status?.activeProfileId === trimmed) {
+    delete nextModels.active;
+    delete nextUsage.active;
+  }
+  writeSiwcClientCache({
+    ...prev,
+    modelsByProfile: nextModels,
+    usageByProfile: nextUsage,
+  });
+}
+
+export async function listWorkspaces(): Promise<Workspace[]> {
+  const res = await requestJson<{ workspaces: Workspace[] }>('/api/workspaces');
+  return res.workspaces;
+}
+
+export async function addWorkspace(path: string): Promise<Workspace> {
+  const res = await requestJson<{ workspace: Workspace }>('/api/workspaces', {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  });
+  return res.workspace;
+}
+
+export async function removeWorkspace(path: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/workspaces?path=${encodeURIComponent(path)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function listRooms(): Promise<Room[]> {
+  const res = await requestJson<{ rooms: Room[] }>('/api/rooms');
+  return res.rooms;
+}
+
+export async function createRoom(input: CreateRoomInput): Promise<Room> {
+  const res = await requestJson<{ room: Room }>('/api/rooms', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.room;
+}
+
+export async function updateRoom(roomId: string, input: UpdateRoomInput): Promise<Room> {
+  const res = await requestJson<{ room: Room }>(`/api/rooms/${roomId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+  return res.room;
+}
+
+export async function deleteRoom(roomId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/rooms/${roomId}`, { method: 'DELETE' });
+}
+
+export async function listMessages(roomId: string): Promise<ChatMessage[]> {
+  const res = await requestJson<{ messages: ChatMessage[] }>(`/api/rooms/${roomId}/messages`);
+  return res.messages;
+}
+
+export async function sendMessage(
+  roomId: string,
+  input: SendMessageInput,
+): Promise<{ userMessage: ChatMessage; task: Task }> {
+  return requestJson<{ userMessage: ChatMessage; task: Task }>(`/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function rollbackMessage(
+  roomId: string,
+  messageId: string,
+): Promise<{ message: ChatMessage; removedIds: string[] }> {
+  return requestJson<{ message: ChatMessage; removedIds: string[] }>(
+    `/api/rooms/${roomId}/messages/${messageId}/rollback`,
+    { method: 'POST' },
+  );
+}
+
+export async function editAndResendMessage(
+  roomId: string,
+  messageId: string,
+  input: EditMessageInput,
+): Promise<{ removedIds: string[]; userMessage: ChatMessage; task: Task }> {
+  return requestJson<{ removedIds: string[]; userMessage: ChatMessage; task: Task }>(
+    `/api/rooms/${roomId}/messages/${messageId}/edit`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function cancelTask(roomId: string, taskId: string): Promise<Task> {
+  const res = await requestJson<{ task: Task }>(`/api/rooms/${roomId}/tasks/${taskId}/cancel`, {
+    method: 'POST',
+  });
+  return res.task;
+}
+
+export async function listArtifacts(roomId: string): Promise<Artifact[]> {
+  const res = await requestJson<{ artifacts: Artifact[] }>(`/api/rooms/${roomId}/artifacts`);
+  return res.artifacts;
+}
+
+export async function getArtifactContent(
+  artifactId: string,
+): Promise<{ artifact: Artifact; content: string; isBinary?: boolean }> {
+  return requestJson<{ artifact: Artifact; content: string; isBinary?: boolean }>(
+    `/api/artifacts/${artifactId}/content`,
+  );
+}
+
+export async function uploadRoomFiles(roomId: string, files: File[]): Promise<Artifact[]> {
+  const formData = new FormData();
+  for (const file of files) {
+    formData.append('files', file, file.name);
+  }
+  const res = await fetch(`/api/rooms/${roomId}/uploads`, {
+    method: 'POST',
+    body: formData,
+  });
+  const data = (await res.json().catch(() => ({}))) as { artifacts?: Artifact[]; error?: string };
+  if (!res.ok) {
+    const message = typeof data.error === 'string' ? data.error : `Upload failed (${res.status})`;
+    throw new Error(message);
+  }
+  return data.artifacts ?? [];
+}
+
+export function listPersonas() {
+  return requestJson<{ personas: Persona[]; defaultPersonaId: string }>('/api/personas');
+}
+
+export function setDefaultPersona(id: string) {
+  return requestJson<{ defaultPersonaId: string }>(`/api/personas/${id}/default`, { method: 'POST' });
+}
+
+export function getSettings() {
+  return requestJson<ProviderSettingsStatus>('/api/settings');
+}
+
+export function updateSettings(input: UpdateProviderSettingsInput) {
+  return requestJson<ProviderSettingsStatus>('/api/settings', {
+    method: 'PATCH', body: JSON.stringify(input),
+  });
+}
+
+export async function getSiwcStatus(): Promise<SiwcAuthStatus> {
+  const next = await requestJson<SiwcAuthStatus>('/api/siwc/status');
+  const prev = readSiwcClientCache();
+  if (!next.connected) {
+    writeSiwcClientCache({ status: next, modelsByProfile: {}, usageByProfile: {} });
+  } else {
+    writeSiwcClientCache({ ...prev, status: next });
+  }
+  return next;
+}
+
+export function startSiwcLogin(input: SiwcLoginInput = {}): Promise<SiwcLoginStart> {
+  return requestJson<SiwcLoginStart>('/api/siwc/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function completeSiwcLogin(callbackInput: string): Promise<SiwcAuthStatus> {
+  const next = await requestJson<SiwcAuthStatus>('/api/siwc/login/complete', {
+    method: 'POST',
+    body: JSON.stringify({ callbackInput }),
+  });
+  writeSiwcClientCache({
+    status: next,
+    modelsByProfile: {},
+    usageByProfile: {},
+  });
+  return next;
+}
+
+export async function getSiwcUsage(
+  options: { profileId?: string; force?: boolean } = {},
+): Promise<SiwcUsageResponse> {
+  const params = new URLSearchParams();
+  if (options.profileId) params.set('profileId', options.profileId);
+  if (options.force) params.set('force', '1');
+  const query = params.toString();
+  const res = await requestJson<SiwcUsageResponse>(`/api/siwc/usage${query ? `?${query}` : ''}`);
+  const prev = readSiwcClientCache();
+  const nextUsage = {
+    ...prev.usageByProfile,
+    [res.profileId]: res,
+    ...(options.profileId && prev.status?.activeProfileId !== res.profileId ? {} : { active: res }),
+  };
+  writeSiwcClientCache({
+    ...prev,
+    usageByProfile: nextUsage,
+  });
+  return res;
+}
+
+export function cancelSiwcLogin(): Promise<SiwcAuthStatus> {
+  return requestJson<SiwcAuthStatus>('/api/siwc/login/cancel', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function logoutSiwc(profileId?: string): Promise<SiwcLogoutResult> {
+  const result = await requestJson<SiwcLogoutResult>('/api/siwc/logout', {
+    method: 'POST',
+    body: JSON.stringify(profileId ? { profileId } : {}),
+  });
+  const targetKey = profileId?.trim() || readSiwcClientCache().status?.activeProfileId;
+  if (targetKey) clearCachedSiwcData(targetKey);
+  const prev = readSiwcClientCache();
+  if (!result.status.connected) {
+    writeSiwcClientCache({ status: result.status, modelsByProfile: {}, usageByProfile: {} });
+  } else {
+    writeSiwcClientCache({ ...prev, status: result.status });
+  }
+  return result;
+}
+
+export async function listSiwcModels(
+  profileId?: string,
+  options: { force?: boolean } = {},
+): Promise<SiwcModel[]> {
+  const params = new URLSearchParams();
+  if (profileId) params.set('profileId', profileId);
+  if (options.force) params.set('force', '1');
+  const query = params.toString();
+  const res = await requestJson<{ models: SiwcModel[] }>(
+    `/api/siwc/models${query ? `?${query}` : ''}`,
+  );
+  if (res.models.length > 0) {
+    const prev = readSiwcClientCache();
+    const key = resolveSiwcCacheKey(profileId);
+    const nextModels = {
+      ...prev.modelsByProfile,
+      [key]: res.models,
+      ...(profileId ? {} : { active: res.models }),
+    };
+    writeSiwcClientCache({
+      ...prev,
+      modelsByProfile: nextModels,
+    });
+  }
+  return res.models;
+}
+
+export async function selectSiwcProfile(profileId: string): Promise<SiwcAuthStatus> {
+  const next = await requestJson<SiwcAuthStatus>('/api/siwc/profiles/select', {
+    method: 'POST',
+    body: JSON.stringify({ profileId }),
+  });
+  const prev = readSiwcClientCache();
+  writeSiwcClientCache({
+    ...prev,
+    status: next,
+  });
+  return next;
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  isGit: boolean;
+}
+
+export interface DirectoryListing {
+  current: string;
+  parent: string | null;
+  home: string;
+  canPickNative: boolean;
+  directories: DirectoryEntry[];
+}
+
+export interface PickDirectoryResult {
+  cancelled: boolean;
+  path: string | null;
+}
+
+export function listDirectories(dirPath?: string, showHidden = false): Promise<DirectoryListing> {
+  const params = new URLSearchParams();
+  if (dirPath) params.set('path', dirPath);
+  if (showHidden) params.set('showHidden', '1');
+  const query = params.toString();
+  return requestJson<DirectoryListing>(`/api/fs/directories${query ? `?${query}` : ''}`);
+}
+
+export function pickDirectory(initialPath?: string): Promise<PickDirectoryResult> {
+  return requestJson<PickDirectoryResult>('/api/fs/pick-directory', {
+    method: 'POST',
+    body: JSON.stringify(initialPath ? { initialPath } : {}),
+  });
+}
+
+export async function createPersona(input: CreatePersonaInput): Promise<Persona> {
+  const res = await requestJson<{ persona: Persona }>('/api/personas', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.persona;
+}
+
+export async function updatePersona(
+  personaId: string,
+  input: UpdatePersonaInput,
+): Promise<Persona> {
+  const res = await requestJson<{ persona: Persona }>(`/api/personas/${personaId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+  return res.persona;
+}
+
+export async function deletePersona(
+  personaId: string,
+): Promise<{ ok: boolean; fallbackPersonaId: string }> {
+  return requestJson<{ ok: boolean; fallbackPersonaId: string }>(`/api/personas/${personaId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function getAgentsHealth() {
+  return requestJson<{
+    agents: AgentHealth[];
+    tools: string[];
+    toolDefinitions?: ToolMetadata[];
+    codexHook: unknown;
+  }>('/api/agents/health');
+}
+
+export function getPersonalModels(options: {
+  provider: ProviderKind;
+  baseUrl?: string;
+}): Promise<{ source: 'live' | 'preset'; models: ProviderModelOption[]; warning?: string }> {
+  const params = new URLSearchParams();
+  params.set('provider', options.provider);
+  if (options.baseUrl?.trim()) params.set('baseUrl', options.baseUrl.trim());
+  return requestJson<{ source: 'live' | 'preset'; models: ProviderModelOption[]; warning?: string }>(
+    `/api/agents/personal/models?${params.toString()}`,
+  );
+}
+
+export function testPersonalProvider(options: {
+  provider: ProviderKind;
+  baseUrl?: string;
+}): Promise<ProviderConnectionTestResult> {
+  const params = new URLSearchParams();
+  params.set('provider', options.provider);
+  if (options.baseUrl?.trim()) params.set('baseUrl', options.baseUrl.trim());
+  return requestJson<ProviderConnectionTestResult>(
+    `/api/agents/personal/test?${params.toString()}`,
+  );
+}
+
+export async function listMemories(params?: {
+  scope?: MemoryScope;
+  workspacePath?: string;
+  query?: string;
+  limit?: number;
+}): Promise<Memory[]> {
+  const qs = new URLSearchParams();
+  if (params?.scope) qs.set('scope', params.scope);
+  if (params?.workspacePath !== undefined) qs.set('workspacePath', params.workspacePath);
+  if (params?.query?.trim()) qs.set('query', params.query.trim());
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await requestJson<{ memories: Memory[] }>(`/api/memories${suffix}`);
+  return res.memories;
+}
+
+export async function createMemory(
+  input: CreateMemoryInput,
+): Promise<{ memory: Memory; updated: boolean }> {
+  return requestJson<{ memory: Memory; updated: boolean }>('/api/memories', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateMemory(id: string, input: UpdateMemoryInput): Promise<Memory> {
+  const res = await requestJson<{ memory: Memory }>(`/api/memories/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+  return res.memory;
+}
+
+export async function deleteMemory(id: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/memories/${id}`, { method: 'DELETE' });
+}
+
+// --- Skills ---
+
+export async function listSkills(params?: {
+  scope?: SkillScope;
+  workspacePath?: string;
+  query?: string;
+  includeFilesystem?: boolean;
+}): Promise<Skill[]> {
+  const qs = new URLSearchParams();
+  if (params?.scope) qs.set('scope', params.scope);
+  if (params?.workspacePath?.trim()) qs.set('workspacePath', params.workspacePath.trim());
+  if (params?.query?.trim()) qs.set('query', params.query.trim());
+  if (params?.includeFilesystem === false) qs.set('includeFilesystem', '0');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await requestJson<{ skills: Skill[] }>(`/api/skills${suffix}`);
+  return res.skills;
+}
+
+export async function scanSkillsDirectory(dir?: string): Promise<{ dir: string; skills: ScannedSkillPreview[] }> {
+  const qs = dir?.trim() ? `?dir=${encodeURIComponent(dir.trim())}` : '';
+  return requestJson<{ dir: string; skills: ScannedSkillPreview[] }>(`/api/skills/scan${qs}`);
+}
+
+export async function createSkill(input: CreateSkillInput): Promise<Skill> {
+  const res = await requestJson<{ skill: Skill }>('/api/skills', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.skill;
+}
+
+export async function importSkill(input: ImportSkillInput): Promise<{ skill: Skill; updated: boolean }> {
+  return requestJson<{ skill: Skill; updated: boolean }>('/api/skills/import', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateSkill(id: string, input: UpdateSkillInput): Promise<Skill> {
+  const res = await requestJson<{ skill: Skill }>(`/api/skills/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+  return res.skill;
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/skills/${id}`, { method: 'DELETE' });
+}
+
+// --- MCP Servers ---
+
+export async function listMcpServers(): Promise<McpServer[]> {
+  const res = await requestJson<{ servers: McpServer[] }>('/api/mcp');
+  return res.servers;
+}
+
+export async function createMcpServer(input: CreateMcpServerInput): Promise<McpServer> {
+  const res = await requestJson<{ server: McpServer }>('/api/mcp', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.server;
+}
+
+export async function importMcpJson(
+  input: ImportMcpJsonInput,
+): Promise<{ imported: McpServer[]; errors: string[] }> {
+  return requestJson<{ imported: McpServer[]; errors: string[] }>('/api/mcp/import-json', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateMcpServer(id: string, input: UpdateMcpServerInput): Promise<McpServer> {
+  const res = await requestJson<{ server: McpServer }>(`/api/mcp/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+  return res.server;
+}
+
+export async function deleteMcpServer(id: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/mcp/${id}`, { method: 'DELETE' });
+}
+
+export async function testMcpServer(id: string, workspacePath?: string): Promise<McpServerTestResult> {
+  const qs = workspacePath?.trim() ? `?workspacePath=${encodeURIComponent(workspacePath.trim())}` : '';
+  return requestJson<McpServerTestResult>(`/api/mcp/${id}/test${qs}`, {
+    method: 'POST',
+  });
+}
+
+// --- Custom Agents ---
+
+export async function listCustomAgents(): Promise<CustomAgent[]> {
+  const res = await requestJson<{ agents: CustomAgent[] }>('/api/custom-agents');
+  return res.agents;
+}
+
+export async function createCustomAgent(input: CreateCustomAgentInput): Promise<CustomAgent> {
+  const res = await requestJson<{ agent: CustomAgent }>('/api/custom-agents', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.agent;
+}
+
+export async function updateCustomAgent(id: string, input: UpdateCustomAgentInput): Promise<CustomAgent> {
+  const res = await requestJson<{ agent: CustomAgent }>(`/api/custom-agents/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+  return res.agent;
+}
+
+export async function deleteCustomAgent(id: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/custom-agents/${id}`, { method: 'DELETE' });
+}
+
+export function getAgyModels(options: { refresh?: boolean; cwd?: string } = {}): Promise<AgyCapabilities> {
+  const params = new URLSearchParams();
+  if (options.refresh) params.set('refresh', '1');
+  if (options.cwd) params.set('cwd', options.cwd);
+  const query = params.toString();
+  return requestJson<AgyCapabilities>(`/api/agents/agy/models${query ? `?${query}` : ''}`);
+}
+
+export function updateAgyConfig(input: UpdateAgyConfigInput): Promise<AgyCapabilities> {
+  return requestJson<AgyCapabilities>('/api/agents/agy/config', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listPendingApprovals(roomId?: string): Promise<ApprovalRequest[]> {
+  const query = roomId ? `?roomId=${encodeURIComponent(roomId)}` : '';
+  const res = await requestJson<{ approvals: ApprovalRequest[] }>(`/api/approvals/pending${query}`);
+  return res.approvals;
+}
+
+export async function resolveApproval(
+  approvalId: string,
+  approved: boolean,
+): Promise<ApprovalRequest> {
+  const res = await requestJson<{ approval: ApprovalRequest }>(
+    `/api/approvals/${approvalId}/resolve`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ approved }),
+    },
+  );
+  return res.approval;
+}
+
+export function subscribeRoomEvents(
+  roomId: string,
+  onEvent: (event: RoomStreamEvent) => void,
+  onError?: (err: Event) => void,
+): () => void {
+  const source = new EventSource(`/api/rooms/${roomId}/events`);
+  source.addEventListener('room_event', (raw) => {
+    try {
+      const parsed = JSON.parse((raw as MessageEvent).data) as RoomStreamEvent;
+      onEvent(parsed);
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  });
+  if (onError) {
+    source.onerror = onError;
+  }
+  return () => {
+    source.close();
+  };
+}

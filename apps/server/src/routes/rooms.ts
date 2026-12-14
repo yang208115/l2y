@@ -1,0 +1,305 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import {
+  CreateRoomInputSchema,
+  EditMessageInputSchema,
+  MAX_UPLOAD_FILES_PER_REQUEST,
+  MAX_UPLOAD_FILE_BYTES,
+  MAX_UPLOAD_TOTAL_BYTES,
+  SendMessageInputSchema,
+  UpdateRoomInputSchema,
+  type Artifact,
+} from '@l2y/shared';
+import { inferMimeType, type ArtifactStore } from '../core/artifacts.js';
+import type { RoomEventBus } from '../core/events.js';
+import type { RoomHub } from '../core/hub.js';
+import type { Repositories } from '../db/repos.js';
+import { resolveWorkspacePath } from './workspaces.js';
+
+function isUploadedFile(value: unknown): value is File {
+  return (
+    typeof value === 'object'
+    && value !== null
+    && typeof (value as File).arrayBuffer === 'function'
+    && typeof (value as File).name === 'string'
+  );
+}
+
+export function createRoomRoutes(
+  repos: Repositories,
+  bus: RoomEventBus,
+  hub: RoomHub,
+  artifacts?: ArtifactStore,
+): Hono {
+  const app = new Hono();
+
+  app.get('/', (c) => {
+    return c.json({ rooms: repos.rooms.list() });
+  });
+
+  app.post('/', async (c) => {
+    const body = await c.req.json();
+    const parsed = CreateRoomInputSchema.parse(body);
+    const resolvedWorkspace = parsed.workspacePath ? resolveWorkspacePath(parsed.workspacePath) : '';
+    if (resolvedWorkspace && !fs.statSync(resolvedWorkspace, { throwIfNoEntry: false })?.isDirectory()) {
+      return c.json({ error: `Workspace directory does not exist: ${resolvedWorkspace}` }, 400);
+    }
+
+    const fallbackPersonaId = repos.settings.get('defaultPersonaId') ?? 'default-personal';
+    const created = repos.rooms.create(
+      { ...parsed, workspacePath: resolvedWorkspace },
+      fallbackPersonaId,
+    );
+    return c.json({ room: created }, 201);
+  });
+
+  app.get('/:id', (c) => {
+    const room = repos.rooms.getById(c.req.param('id'));
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+    return c.json({ room });
+  });
+
+  app.patch('/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await c.req.json();
+    const parsed = UpdateRoomInputSchema.parse(body);
+
+    let nextWorkspacePath = parsed.workspacePath;
+    if (nextWorkspacePath !== undefined && hub.isRoomBusy(id)) {
+      return c.json({ error: 'Stop the active task before changing the folder.' }, 409);
+    }
+    if (nextWorkspacePath) {
+      nextWorkspacePath = resolveWorkspacePath(nextWorkspacePath);
+      if (!fs.statSync(nextWorkspacePath, { throwIfNoEntry: false })?.isDirectory()) {
+        return c.json({ error: `Workspace directory does not exist: ${nextWorkspacePath}` }, 400);
+      }
+    }
+
+    const updated = repos.rooms.update(id, {
+      ...parsed,
+      workspacePath: nextWorkspacePath,
+    });
+    if (!updated) return c.json({ error: 'Room not found' }, 404);
+    bus.emit(id, { type: 'room_updated', room: updated });
+    if (parsed.autoApprove === true) {
+      hub.approveAllForRoom(id);
+    }
+    return c.json({ room: updated });
+  });
+
+  app.delete('/:id', (c) => {
+    if (hub.isRoomBusy(c.req.param('id'))) {
+      return c.json({ error: 'Stop the active task before deleting the session.' }, 409);
+    }
+    const deleted = repos.rooms.delete(c.req.param('id'));
+    if (!deleted) return c.json({ error: 'Room not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  app.get('/:id/messages', (c) => {
+    const room = repos.rooms.getById(c.req.param('id'));
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+    return c.json({ messages: repos.messages.listByRoom(room.id) });
+  });
+
+  app.post('/:id/messages', async (c) => {
+    const roomId = c.req.param('id');
+    const body = await c.req.json();
+    const parsed = SendMessageInputSchema.parse(body);
+    try {
+      const result = hub.dispatchMessage(roomId, parsed);
+      return c.json(result, 201);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const status = msg.includes('not found') ? 404 : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.post('/:id/messages/:messageId/rollback', (c) => {
+    const roomId = c.req.param('id');
+    const messageId = c.req.param('messageId');
+    try {
+      const result = hub.rollbackMessage(roomId, messageId);
+      return c.json(result, 200);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const status = msg.includes('not found')
+        ? 404
+        : msg.includes('Stop the active task')
+          ? 409
+          : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.post('/:id/messages/:messageId/edit', async (c) => {
+    const roomId = c.req.param('id');
+    const messageId = c.req.param('messageId');
+    const body = await c.req.json();
+    const parsed = EditMessageInputSchema.parse(body);
+    try {
+      const result = hub.editAndResendMessage(roomId, messageId, parsed);
+      return c.json(result, 201);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const status = msg.includes('not found')
+        ? 404
+        : msg.includes('Stop the active task')
+          ? 409
+          : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.get('/:id/tasks', (c) => {
+    const room = repos.rooms.getById(c.req.param('id'));
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+    return c.json({ tasks: repos.tasks.listByRoom(room.id) });
+  });
+
+  app.post('/:id/tasks/:taskId/cancel', async (c) => {
+    const task = repos.tasks.getById(c.req.param('taskId'));
+    if (!task || task.roomId !== c.req.param('id')) return c.json({ error: 'Task not found' }, 404);
+    const updated = await hub.cancelTask(task.id);
+    if (!updated) return c.json({ error: 'Task not found' }, 404);
+    return c.json({ task: updated });
+  });
+
+  app.get('/:id/artifacts', (c) => {
+    const room = repos.rooms.getById(c.req.param('id'));
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+    return c.json({ artifacts: repos.artifacts.listByRoom(room.id) });
+  });
+
+  app.post('/:id/uploads', async (c) => {
+    const room = repos.rooms.getById(c.req.param('id'));
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+    if (!artifacts) return c.json({ error: 'Artifact store is unavailable' }, 503);
+
+    const formData = await c.req.formData().catch(() => null);
+    if (!formData) return c.json({ error: 'Expected multipart/form-data upload' }, 400);
+
+    const files: File[] = [];
+    for (const [, entry] of formData.entries()) {
+      if (isUploadedFile(entry)) files.push(entry);
+    }
+
+    if (files.length === 0) {
+      return c.json({ error: 'No files provided' }, 400);
+    }
+    if (files.length > MAX_UPLOAD_FILES_PER_REQUEST) {
+      return c.json({ error: `Too many files (max ${MAX_UPLOAD_FILES_PER_REQUEST})` }, 400);
+    }
+
+    let totalBytes = 0;
+    for (const file of files) {
+      if (file.size > MAX_UPLOAD_FILE_BYTES) {
+        return c.json(
+          { error: `File "${file.name}" exceeds ${Math.round(MAX_UPLOAD_FILE_BYTES / (1024 * 1024))} MiB limit` },
+          413,
+        );
+      }
+      totalBytes += file.size;
+      if (totalBytes > MAX_UPLOAD_TOTAL_BYTES) {
+        return c.json(
+          { error: `Total upload exceeds ${Math.round(MAX_UPLOAD_TOTAL_BYTES / (1024 * 1024))} MiB limit` },
+          413,
+        );
+      }
+    }
+
+    const saved: Artifact[] = [];
+    let actualTotal = 0;
+    for (const file of files) {
+      const safeName = path.basename(file.name).replace(/[\r\n\0]/g, '').trim().slice(0, 160) || 'pasted-file';
+      const mimeType = inferMimeType(safeName, file.type);
+      const data = Buffer.from(await file.arrayBuffer());
+      if (data.length > MAX_UPLOAD_FILE_BYTES) {
+        return c.json({ error: `File "${safeName}" exceeds maximum size limit` }, 413);
+      }
+      actualTotal += data.length;
+      if (actualTotal > MAX_UPLOAD_TOTAL_BYTES) {
+        return c.json({ error: 'Total upload exceeds maximum size limit' }, 413);
+      }
+      saved.push(
+        artifacts.saveBuffer({
+          roomId: room.id,
+          taskId: 'user-upload',
+          producer: 'user',
+          type: 'uploaded_file',
+          title: safeName,
+          summary: `${mimeType} · ${data.length} B`,
+          mimeType,
+          originalFilename: safeName,
+          data,
+        }),
+      );
+    }
+
+    return c.json({ artifacts: saved }, 201);
+  });
+
+  app.get('/:id/acp-messages', (c) => {
+    const room = repos.rooms.getById(c.req.param('id'));
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+    const taskId = c.req.query('taskId')?.trim() || undefined;
+    const rawLimit = Number(c.req.query('limit'));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 2000) : 500;
+    return c.json({ messages: repos.acpMessages.listByRoom(room.id, { taskId, limit }) });
+  });
+
+  app.get('/:id/events', (c) => {
+    const roomId = c.req.param('id');
+    const room = repos.rooms.getById(roomId);
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+
+    return streamSSE(c, async (stream) => {
+      let closed = false;
+      const sendEvent = (eventName: string, payload: unknown): void => {
+        if (closed) return;
+        void stream
+          .writeSSE({
+            event: eventName,
+            data: JSON.stringify(payload),
+          })
+          .catch(() => {
+            closed = true;
+          });
+      };
+
+      sendEvent('room_event', {
+        type: 'connected',
+        roomId,
+        timestamp: Date.now(),
+        draft: hub.getDraft(roomId),
+      });
+
+      sendEvent('room_event', { type: 'room_updated', room });
+
+      const unsubscribe = bus.subscribe(roomId, (event) => {
+        sendEvent('room_event', event);
+      });
+
+      const heartbeat = setInterval(() => {
+        if (closed) return;
+        void stream.writeSSE({ event: 'ping', data: '{}' }).catch(() => {
+          closed = true;
+        });
+      }, 20000);
+
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => {
+          closed = true;
+          clearInterval(heartbeat);
+          unsubscribe();
+          resolve();
+        });
+      });
+    });
+  });
+
+  return app;
+}

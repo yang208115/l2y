@@ -1,0 +1,451 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Room } from '@l2y/shared';
+import {
+  ArrowUp,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  FolderSearch,
+  GitBranch,
+  Home,
+  PanelLeftOpen,
+  PanelRight,
+  Pencil,
+  Shield,
+  ShieldCheck,
+} from 'lucide-react';
+import { listDirectories, pickDirectory, type DirectoryListing } from '../api/client.js';
+import { folderName } from '../format.js';
+import { Modal } from './Modal.js';
+
+interface Props {
+  room?: Room;
+  workspacePath: string;
+  autoApprove: boolean;
+  collapsed: boolean;
+  onExpand: () => void;
+  onBind: () => void;
+  onRename: (title: string) => Promise<void>;
+  onToggleAutoApprove: (next: boolean) => Promise<void> | void;
+  onOpenArtifacts: () => void;
+  onOpenCollaborators: () => void;
+  artifactCount: number;
+}
+
+export function WorkspaceBar({
+  room,
+  workspacePath,
+  autoApprove,
+  collapsed,
+  onExpand,
+  onBind,
+  onRename,
+  onToggleAutoApprove,
+  onOpenArtifacts,
+  onOpenCollaborators,
+  artifactCount,
+}: Props) {
+  const path = workspacePath;
+  const participants = room?.participants?.length ? room.participants : (['personal', 'codex', 'agy'] as const);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [togglingAuto, setTogglingAuto] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setEditing(false);
+  }, [room?.id]);
+
+  useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [editing]);
+
+  async function commitRename() {
+    if (!room || saving) return;
+    const next = draft.trim();
+    setEditing(false);
+    if (!next || next === room.title) return;
+    setSaving(true);
+    try {
+      await onRename(next);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <header className="topbar">
+      {collapsed && (
+        <button
+          type="button"
+          className="icon-btn"
+          title="展开侧边栏"
+          aria-label="展开侧边栏"
+          onClick={onExpand}
+        >
+          <PanelLeftOpen size={17} />
+        </button>
+      )}
+
+      {editing && room ? (
+        <input
+          ref={inputRef}
+          className="session-title-input"
+          aria-label="会话标题"
+          maxLength={120}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => void commitRename()}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void commitRename();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setEditing(false);
+            }
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          className="session-title-btn"
+          disabled={!room || saving}
+          title={room ? '重命名会话' : path ? '新会话' : '新对话'}
+          onClick={() => {
+            if (!room) return;
+            setDraft(room.title);
+            setEditing(true);
+          }}
+        >
+          <span className="truncate">{room?.title ?? (path ? '新会话' : '新对话')}</span>
+          {room && <Pencil size={12} className="edit-hint" />}
+        </button>
+      )}
+
+      <button
+        type="button"
+        className={path ? 'workspace-chip bound' : 'workspace-chip unbound'}
+        onClick={onBind}
+        title={path || '绑定本地工作区文件夹'}
+      >
+        {path ? (
+          <>
+            <FolderOpen size={14} />
+            <span className="truncate">{folderName(path)}</span>
+          </>
+        ) : (
+          <>
+            <FolderPlus size={14} />
+            <span>绑定工作区</span>
+          </>
+        )}
+      </button>
+
+      {path && (
+        <button
+          type="button"
+          className="collab-cluster"
+          title="查看协作者状态"
+          onClick={onOpenCollaborators}
+        >
+          <span className="collab-dots" aria-hidden="true">
+            {participants.map((kind) => (
+              <span key={kind} className="collab-dot" data-agent={kind} />
+            ))}
+          </span>
+          <span className="collab-label">{participants.length} 位协作者</span>
+        </button>
+      )}
+
+      {path && (
+        <button
+          type="button"
+          className="auto-approve-chip"
+          aria-pressed={autoApprove}
+          disabled={togglingAuto}
+          title={
+            autoApprove
+              ? '本会话已开启自动批准（所有工具调用自动放行），点击关闭'
+              : '开启本会话自动批准（所有工具调用将自动放行）'
+          }
+          onClick={() => {
+            if (togglingAuto) return;
+            setTogglingAuto(true);
+            void Promise.resolve(onToggleAutoApprove(!autoApprove)).finally(() => {
+              setTogglingAuto(false);
+            });
+          }}
+        >
+          {autoApprove ? <ShieldCheck size={14} /> : <Shield size={14} />}
+          <span className="auto-approve-label">{autoApprove ? '自动批准中' : '自动批准'}</span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        className={artifactCount ? 'artifacts-btn has-items' : 'artifacts-btn'}
+        title="产物与协作者"
+        onClick={onOpenArtifacts}
+      >
+        <PanelRight size={15} />
+        <span className="hidden sm:inline">产物</span>
+        {artifactCount > 0 && <span className="count-badge">{artifactCount}</span>}
+      </button>
+    </header>
+  );
+}
+
+export function WorkspaceModal({
+  mode,
+  workspacePath,
+  recentWorkspaces = [],
+  onSave,
+  onClose,
+}: {
+  mode: 'workspace' | 'bind';
+  workspacePath: string;
+  recentWorkspaces?: string[];
+  onSave: (path: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const isAddMode = mode === 'workspace';
+  const bound = !isAddMode ? workspacePath : '';
+  const [path, setPath] = useState(bound || '');
+  const [listing, setListing] = useState<DirectoryListing | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
+  const [loadingDirs, setLoadingDirs] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [browseError, setBrowseError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const browseTo = useCallback(async (targetPath?: string, hidden = showHidden, syncInput = false) => {
+    setLoadingDirs(true);
+    setBrowseError('');
+    try {
+      const next = await listDirectories(targetPath, hidden);
+      setListing(next);
+      if (syncInput) {
+        setPath(next.current);
+      }
+    } catch (err) {
+      setBrowseError(err instanceof Error ? err.message : '无法读取本地目录');
+    } finally {
+      setLoadingDirs(false);
+    }
+  }, [showHidden]);
+
+  useEffect(() => {
+    void browseTo(bound || undefined, false, false);
+    // Load initial directory listing only on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function handlePickNative() {
+    if (picking || busy) return;
+    setPicking(true);
+    setError('');
+    setBrowseError('');
+    try {
+      const res = await pickDirectory(path.trim() || listing?.current);
+      if (!res.cancelled && res.path) {
+        setPath(res.path);
+        void browseTo(res.path, showHidden, false);
+      }
+    } catch (err) {
+      setBrowseError(err instanceof Error ? err.message : '打开系统目录选择器失败');
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function save(value: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await onSave(value);
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={isAddMode ? '添加工作区' : bound ? '切换工作区目录' : '绑定工作区目录'}
+      subtitle={
+        isAddMode
+          ? '添加本地项目目录到侧边栏工作区，可随时在该目录下发起多个协同会话。'
+          : '绑定本地目录后即可使用文件工具，并与 @codex、@agy 协同工作。'
+      }
+      onClose={onClose}
+    >
+      <form
+        className="fields"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(path.trim());
+        }}
+      >
+        <div className="fields">
+          <label htmlFor="workspace-path-input">本地目录路径</label>
+          <div className="flex items-center gap-2">
+            <input
+              id="workspace-path-input"
+              className="!mt-0 flex-1"
+              autoFocus
+              required
+              placeholder={listing ? `${listing.home}/...` : '/home/me/project'}
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+            />
+            {listing?.canPickNative && (
+              <button
+                type="button"
+                className="btn-secondary shrink-0"
+                disabled={busy || picking}
+                onClick={() => void handlePickNative()}
+              >
+                <FolderSearch size={14} />
+                <span>{picking ? '选择中...' : '选择文件夹'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {recentWorkspaces.length > 0 && (
+          <div className="recent-ws-list" role="group" aria-label="最近使用的工作区">
+            <span className="text-[11.5px] text-[var(--ink-muted)]">最近：</span>
+            {recentWorkspaces.map((ws) => (
+              <button
+                key={ws}
+                type="button"
+                className="recent-ws-chip"
+                data-active={path.trim() === ws}
+                title={ws}
+                onClick={() => {
+                  setPath(ws);
+                  void browseTo(ws, showHidden, false);
+                }}
+              >
+                <FolderOpen size={12} />
+                <span className="truncate">{folderName(ws)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="dir-browser" aria-label="浏览本地目录">
+          <div className="dir-browser-bar">
+            <button
+              type="button"
+              className="icon-btn"
+              title="回到主目录"
+              aria-label="回到主目录"
+              disabled={loadingDirs || !listing}
+              onClick={() => void browseTo(listing?.home, showHidden, true)}
+            >
+              <Home size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="上一级目录"
+              aria-label="上一级目录"
+              disabled={loadingDirs || !listing?.parent}
+              onClick={() => listing?.parent && void browseTo(listing.parent, showHidden, true)}
+            >
+              <ArrowUp size={14} />
+            </button>
+            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--ink-secondary)]" title={listing?.current}>
+              {listing?.current || '正在加载目录...'}
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              title={showHidden ? '隐藏点目录' : '显示隐藏目录'}
+              aria-label={showHidden ? '隐藏点目录' : '显示隐藏目录'}
+              aria-pressed={showHidden}
+              disabled={loadingDirs}
+              onClick={() => {
+                const next = !showHidden;
+                setShowHidden(next);
+                void browseTo(listing?.current, next, false);
+              }}
+            >
+              {showHidden ? <Eye size={14} /> : <EyeOff size={14} />}
+            </button>
+          </div>
+
+          {browseError && (
+            <p role="alert" className="px-3 py-2 text-[12px]">
+              {browseError}
+            </p>
+          )}
+
+          <div className="dir-list">
+            {listing && listing.directories.length === 0 ? (
+              <div className="px-3 py-4 text-center text-[12px] text-[var(--ink-muted)]">
+                此目录下没有子文件夹，可直接绑定当前目录
+              </div>
+            ) : (
+              listing?.directories.map((dir) => (
+                <button
+                  key={dir.path}
+                  type="button"
+                  className="dir-row"
+                  data-selected={path.trim() === dir.path}
+                  disabled={loadingDirs}
+                  onClick={() => void browseTo(dir.path, showHidden, true)}
+                >
+                  <Folder size={14} className="shrink-0 text-[var(--accent-ink)]" />
+                  <span className="min-w-0 flex-1 truncate">{dir.name}</span>
+                  {dir.isGit && (
+                    <span className="dir-git-badge" title="Git 仓库">
+                      <GitBranch size={11} />
+                      <span>git</span>
+                    </span>
+                  )}
+                  <ChevronRight size={13} className="shrink-0 text-[var(--ink-muted)]" />
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+
+        <p className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+          该目录下的只读操作会自动执行；写入文件和执行终端命令需要经过你的明确批准。
+        </p>
+        {error && <p role="alert">{error}</p>}
+        <div className="actions">
+          {bound && (
+            <button
+              className="btn-danger-ghost mr-auto"
+              type="button"
+              disabled={busy}
+              onClick={() => void save('')}
+            >
+              解除绑定
+            </button>
+          )}
+          <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>
+            取消
+          </button>
+          <button type="submit" className="btn-primary" disabled={busy || !path.trim()}>
+            {isAddMode ? '添加工作区' : bound ? '保存路径' : '绑定目录'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

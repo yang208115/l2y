@@ -1,0 +1,180 @@
+import path from 'node:path';
+import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { ZodError } from 'zod';
+import { AgyAcpAdapter } from './adapters/agy-acp.js';
+import { CodexAdapter } from './adapters/codex.js';
+import { PersonalAgentAdapter } from './adapters/personal.js';
+import { AdapterRegistry } from './adapters/types.js';
+import { loadConfig } from './config.js';
+import { ApprovalGate } from './core/approvals.js';
+import { ArtifactStore } from './core/artifacts.js';
+import { RoomEventBus } from './core/events.js';
+import { RoomHub } from './core/hub.js';
+import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
+import { createRepositories } from './db/repos.js';
+import { initDatabase } from './db/sqlite.js';
+import { createAgentRoutes } from './routes/agents.js';
+import { createApprovalRoutes } from './routes/approvals.js';
+import { createArtifactRoutes } from './routes/artifacts.js';
+import { createCustomAgentRoutes } from './routes/custom-agents.js';
+import { createFsRoutes } from './routes/fs.js';
+import { createHookRoutes } from './routes/hooks.js';
+import { createMcpRoutes } from './routes/mcp.js';
+import { createMemoryRoutes } from './routes/memories.js';
+import { createPersonaRoutes } from './routes/personas.js';
+import { createSettingsRoutes } from './routes/settings.js';
+import { createRoomRoutes } from './routes/rooms.js';
+import { createSiwcRoutes } from './routes/siwc.js';
+import { createSkillRoutes } from './routes/skills.js';
+import { createWorkspaceRoutes } from './routes/workspaces.js';
+import { McpManager } from './mcp/manager.js';
+import {
+  isLoopbackHost,
+  SiwcAuthManager,
+  SiwcCredentialStore,
+  SiwcModelsService,
+  SiwcUsageService,
+} from './siwc/index.js';
+
+const config = loadConfig();
+const db = initDatabase(config);
+const repos = createRepositories(db);
+const bus = new RoomEventBus();
+const instanceLock = new InstanceLock(`${config.dbPath}.instance.lock`);
+const lockAcquire = instanceLock.acquire();
+if (lockAcquire.acquired) {
+  const recovery = recoverInterruptedState({ db, repos, bus, instanceLock });
+  if (recovery.recoveredTasks.length > 0 || recovery.resolvedApprovals.length > 0) {
+    console.log(
+      `[l2y-server] recovered ${recovery.recoveredTasks.length} interrupted task(s) and ${recovery.resolvedApprovals.length} pending approval(s)`,
+    );
+  }
+} else {
+  console.warn(
+    `[l2y-server] skipped startup recovery: database lock is held by active PID ${lockAcquire.activePid ?? 'unknown'}`,
+  );
+}
+const approvals = new ApprovalGate(repos.approvals, bus);
+const artifacts = new ArtifactStore(config, repos.artifacts, bus);
+const siwc = new SiwcAuthManager({
+  store: new SiwcCredentialStore({ directory: config.dataDir }),
+  available: isLoopbackHost(config.host),
+  agentNameHint: 'l2y',
+});
+await siwc.init();
+const siwcUsage = new SiwcUsageService(siwc);
+const siwcModels = new SiwcModelsService(siwc, {
+  cacheFilePath: path.join(config.dataDir, 'siwc-models-cache.json'),
+});
+
+const mcpManager = new McpManager();
+
+const agyAdapter = new AgyAcpAdapter({
+  mode: process.env.L2Y_AGY_MODE,
+  sandbox: process.env.L2Y_AGY_SANDBOX === '1',
+  settings: repos.settings,
+  acpMessages: repos.acpMessages,
+});
+const adapters = new AdapterRegistry();
+adapters.register(
+  new PersonalAgentAdapter({
+    settings: repos.settings,
+    memories: repos.memories,
+    skills: repos.skills,
+    mcpServers: repos.mcpServers,
+    mcpManager,
+    customAgents: repos.customAgents,
+    artifactsRepo: repos.artifacts,
+    dataDir: config.dataDir,
+    siwc,
+  }),
+);
+adapters.register(new CodexAdapter());
+adapters.register(agyAdapter);
+
+const host = config.host === '0.0.0.0' ? '127.0.0.1' : config.host === '::' ? '::1' : config.host;
+const callbackUrl = `http://${host.includes(':') ? '[' + host + ']' : host}:${config.port}/internal/hooks/codex`;
+const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl);
+
+const app = new Hono();
+
+app.use(
+  '*',
+  cors({
+    origin: ['http://127.0.0.1:5173', 'http://localhost:5173'],
+    allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'x-l2y-token'],
+  }),
+);
+
+app.onError((err, c) => {
+  if (err instanceof ZodError) {
+    return c.json(
+      {
+        error: 'Validation failed',
+        issues: err.issues,
+      },
+      400,
+    );
+  }
+  const message = err instanceof Error ? err.message : 'Internal server error';
+  return c.json({ error: message }, 500);
+});
+
+app.get('/api/health', (c) => {
+  return c.json({
+    ok: true,
+    name: 'l2y-server',
+    dataDir: config.dataDir,
+    timestamp: Date.now(),
+  });
+});
+
+app.route('/api/settings', createSettingsRoutes(repos.settings));
+app.route('/api/personas', createPersonaRoutes(repos.personas, repos.settings));
+app.route('/api/memories', createMemoryRoutes(repos.memories));
+app.route(
+  '/api/skills',
+  createSkillRoutes(repos.skills, {
+    dataDir: config.dataDir,
+    allowLocalFilesystem: isLoopbackHost(config.host),
+  }),
+);
+app.route('/api/mcp', createMcpRoutes(repos.mcpServers, mcpManager));
+app.route('/api/custom-agents', createCustomAgentRoutes(repos.customAgents));
+app.route('/api/workspaces', createWorkspaceRoutes(repos));
+app.route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts));
+app.route('/api/approvals', createApprovalRoutes(repos.approvals, approvals));
+app.route('/api/artifacts', createArtifactRoutes(repos.artifacts, artifacts));
+app.route('/api/agents', createAgentRoutes(adapters, agyAdapter, repos.settings, siwc, siwcModels));
+app.route('/api/siwc', createSiwcRoutes(siwc, siwcUsage, siwcModels));
+app.route('/api/fs', createFsRoutes({ available: isLoopbackHost(config.host) }));
+app.route('/internal/hooks', createHookRoutes(hub));
+
+const server = serve(
+  {
+    fetch: app.fetch,
+    hostname: config.host,
+    port: config.port,
+  },
+  (info) => {
+    console.log(`[l2y-server] listening on http://${info.address}:${info.port}`);
+  },
+);
+
+const shutdown = (signal: string): void => {
+  console.log(`[l2y-server] received ${signal}, shutting down...`);
+  void mcpManager.closeAll();
+  void siwc.close();
+  instanceLock.release();
+  server.close(() => {
+    db.close();
+    process.exit(0);
+  });
+};
+
+process.once('exit', () => instanceLock.release());
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

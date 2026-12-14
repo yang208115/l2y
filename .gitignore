@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.l2y/
+.env
+.env.local
+*.log
+.DS_Store
+ignore/

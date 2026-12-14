@@ -1,0 +1,1459 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { ChatMessage, Room, RoomStreamEvent } from '@l2y/shared';
+import { MockLanguageModelV4 } from 'ai/test';
+import Database from 'better-sqlite3';
+import { Hono } from 'hono';
+import { PersonalAgentAdapter } from '../adapters/personal.js';
+import {
+  collectIncrementalRoomHistory,
+  parseHandoffDirective,
+} from '../adapters/prompt-builder.js';
+import { fixture } from '../adapters/test-support.js';
+import { AdapterRegistry } from '../adapters/types.js';
+import { createRepositories } from '../db/repos.js';
+import { initDatabase } from '../db/sqlite.js';
+import { createArtifactRoutes } from '../routes/artifacts.js';
+import { createMemoryRoutes } from '../routes/memories.js';
+import { createPersonaRoutes } from '../routes/personas.js';
+import { createRoomRoutes } from '../routes/rooms.js';
+import { createSettingsRoutes } from '../routes/settings.js';
+import { createWorkspaceRoutes } from '../routes/workspaces.js';
+import { ApprovalGate } from './approvals.js';
+import { ArtifactStore } from './artifacts.js';
+import { RoomEventBus } from './events.js';
+import { RoomHub } from './hub.js';
+
+function setup(t: TestContext) {
+  const { workspacePath, ctx } = fixture(t, 'personal');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-session-data-'));
+  const artifactsDir = path.join(dataDir, 'artifacts');
+  fs.mkdirSync(artifactsDir, { recursive: true });
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const config = {
+    dataDir, artifactsDir, dbPath: ':memory:',
+    host: '127.0.0.1', port: 4321, defaultModel: 'test', defaultProvider: 'openai' as const,
+  };
+  const db = initDatabase(config);
+  t.after(() => db.close());
+  const repos = createRepositories(db);
+  const bus = new RoomEventBus();
+  const adapters = new AdapterRegistry();
+  const store = new ArtifactStore(config, repos.artifacts, bus);
+  const hub = new RoomHub(repos, bus, new ApprovalGate(repos.approvals, bus), store, adapters);
+  const app = new Hono()
+    .route('/api/workspaces', createWorkspaceRoutes(repos))
+    .route('/api/personas', createPersonaRoutes(repos.personas, repos.settings))
+    .route('/api/memories', createMemoryRoutes(repos.memories))
+    .route('/api/artifacts', createArtifactRoutes(repos.artifacts, store))
+    .route('/api/rooms', createRoomRoutes(repos, bus, hub, store))
+    .route('/api/settings', createSettingsRoutes(repos.settings));
+  const request = (url: string, body: object, method = 'POST') => app.request('/api/' + url, {
+    method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
+  });
+  return { repos, bus, hub, adapters, store, app, request, workspacePath, config, ctx };
+}
+
+test('migrating an old messages table preserves rows across restarts', (t) => {
+  const { config, workspacePath } = setup(t);
+  config.dbPath = path.join(workspacePath, 'legacy.db');
+  const legacy = new Database(config.dbPath);
+  legacy.exec(`CREATE TABLE messages (
+    id TEXT, room_id TEXT, sender_type TEXT, sender_name TEXT, target_agent TEXT,
+    content TEXT, task_id TEXT, artifact_ids_json TEXT, created_at INTEGER
+  );
+  INSERT INTO messages VALUES ('1','r','user','u',NULL,'hello',NULL,'[]',1)`);
+  legacy.close();
+  for (let i = 0; i < 2; i++) {
+    const db = initDatabase(config);
+    const { messages } = createRepositories(db);
+    const [first] = messages.listByRoom('r');
+    assert.equal(first.content, 'hello');
+    assert.equal(first.reasoning, undefined);
+    assert.equal(first.segments, undefined);
+    db.close();
+  }
+});
+
+test('migrating an old personas table adds reasoning_effort and PersonaRepo updates or clears it', (t) => {
+  const { config, workspacePath } = setup(t);
+  config.dbPath = path.join(workspacePath, 'legacy-personas.db');
+  const legacy = new Database(config.dbPath);
+  legacy.exec(`CREATE TABLE personas (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT, system_prompt TEXT NOT NULL,
+    provider TEXT NOT NULL, model TEXT NOT NULL, base_url TEXT, enabled_tools_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  INSERT INTO personas VALUES ('p1','Legacy',NULL,'hi','openai','gpt-5',NULL,'[]',1,1)`);
+  legacy.close();
+
+  const db = initDatabase(config);
+  const { personas } = createRepositories(db);
+  assert.equal(personas.getById('p1')?.reasoningEffort, undefined);
+  assert.equal(personas.getById('p1')?.temperature, undefined);
+  assert.equal(personas.getById('p1')?.maxSteps, undefined);
+  // Custom personas with empty tools must remain untouched by default-personal tool migration.
+  assert.deepEqual(personas.getById('p1')?.enabledTools, []);
+
+  const created = personas.create({
+    name: 'Deep',
+    systemPrompt: '',
+    provider: 'chatgpt-oauth',
+    model: 'gpt-5',
+    reasoningEffort: 'high',
+    temperature: 0.4,
+    maxSteps: 30,
+    enabledTools: [],
+  });
+  assert.equal(created.reasoningEffort, 'high');
+  assert.equal(created.temperature, 0.4);
+  assert.equal(created.maxSteps, 30);
+
+  const updated = personas.update(created.id, { reasoningEffort: 'low', temperature: 0.9, maxSteps: 15 });
+  assert.equal(updated?.reasoningEffort, 'low');
+  assert.equal(updated?.temperature, 0.9);
+  assert.equal(updated?.maxSteps, 15);
+
+  const cleared = personas.update(created.id, { reasoningEffort: '', temperature: null, maxSteps: null });
+  assert.equal(cleared?.reasoningEffort, undefined);
+  assert.equal(cleared?.temperature, undefined);
+  assert.equal(cleared?.maxSteps, undefined);
+  db.close();
+});
+
+test('pure chat enables only non-workspace tools when unbound, skips snapshots, and respects empty enabledTools', async (t) => {
+  const { request, repos, adapters, store, bus, hub } = setup(t);
+  const snapshot = t.mock.method(store, 'snapshotWorkspace');
+  const { room }: { room: Room } = await (await request('rooms', {})).json();
+  assert.equal(room.title, 'New session');
+  assert.equal(room.workspacePath, '');
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (event) => events.push(event));
+  const seenToolSets: Array<string[] | undefined> = [];
+  adapters.register(new PersonalAgentAdapter({
+    memories: repos.memories,
+    resolveModel: () => new MockLanguageModelV4(),
+    streamText: ({ tools }) => {
+      seenToolSets.push(tools ? Object.keys(tools).sort() : undefined);
+      return { fullStream: (async function* () {
+        yield { type: 'reasoning-delta', text: 'Consider ', id: 'r' };
+        await delay(10);
+        yield { type: 'reasoning-delta', text: 'this', id: 'r' };
+        yield { type: 'text-delta', text: 'Answer', id: 'a' };
+      })() };
+    },
+  }));
+  const input = { content: '  First\n    prompt with a very long title 👋 ', inputArtifactIds: [] };
+  const { task } = hub.dispatchMessage(room.id, input);
+  assert.equal(task.workspacePath, '');
+  assert.throws(() => hub.dispatchMessage(room.id, input), /active task/);
+  const second = repos.rooms.create({ title: '新对话' }, 'default-personal');
+  hub.dispatchMessage(second.id, input);
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id) && !hub.isRoomBusy(second.id)));
+  assert.deepEqual(seenToolSets[0], ['ask_question', 'forget_memory', 'recall_memory', 'remember']);
+  assert.equal(snapshot.mock.callCount(), 0);
+  assert.equal(repos.rooms.getById(room.id)?.title, 'First prompt with a very lon');
+  assert.equal(repos.rooms.getById(second.id)?.title, repos.rooms.getById(room.id)?.title);
+  assert.ok(events.some((e) => e.type === 'room_updated'));
+  assert.deepEqual(events.flatMap((e) => e.type === 'agent_event' ? [e.event.type] : []),
+    ['reasoning_delta', 'reasoning_delta', 'text_delta', 'completed']);
+  const answer = repos.messages.listByRoom(room.id).at(-1)!;
+  assert.equal(answer.content, 'Answer');
+  assert.equal(answer.reasoning, 'Consider this');
+  assert.ok(answer.reasoningDurationMs! > 0);
+  repos.rooms.update(room.id, { title: 'New session' });
+  hub.dispatchMessage(room.id, { ...input, content: 'Second' });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  assert.equal(repos.rooms.getById(room.id)?.title, 'New session');
+
+  // Empty enabledTools passes tools: undefined
+  const quietPersona = repos.personas.create({
+    name: 'NoTools',
+    systemPrompt: 'pure chat',
+    provider: 'openai',
+    model: 'test',
+    enabledTools: [],
+  });
+  const quietRoom = repos.rooms.create({ title: 'Quiet', defaultPersonaId: quietPersona.id }, 'default-personal');
+  hub.dispatchMessage(quietRoom.id, { content: 'hi', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(quietRoom.id)));
+  assert.equal(seenToolSets.at(-1), undefined);
+});
+
+test('binding enables collaborators, saves tool outcomes and supports explicit unbinding', async (t) => {
+  const { request, repos, adapters, workspacePath, hub } = setup(t);
+  const room = repos.rooms.create({}, 'default-personal');
+  const url = 'rooms/' + room.id;
+  for (const agent of ['codex', 'agy']) {
+    const res = await request(url + '/messages', { content: '@' + agent + ' help' });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /Bind a local project workspace/);
+  }
+  assert.equal(repos.messages.listByRoom(room.id).length, 0);
+  const patch = (body: object) => request(url, body, 'PATCH');
+  assert.equal((await patch({ workspacePath: workspacePath + '/missing' })).status, 400);
+  assert.equal((await patch({ workspacePath })).status, 200);
+  assert.equal((await (await patch({ title: 'Project' })).json()).room.workspacePath, workspacePath);
+  adapters.register({
+    kind: 'agy', healthCheck: async () => ({ kind: 'agy', ok: true }), cancel: async () => {},
+    run: async ({ emit }) => {
+      for (const id of ['one', 'two']) {
+        emit({ type: 'tool_start', toolName: 'read', toolCallId: id, input: {} });
+        emit({ type: 'tool_end', toolName: 'read', toolCallId: id, isError: id === 'two', outputSummary: id });
+      }
+      emit({ type: 'completed', finalText: 'Done' });
+    },
+  });
+  hub.dispatchMessage(room.id, { content: '@agy help', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  assert.equal(repos.rooms.getById(room.id)?.title, 'Project');
+  assert.deepEqual(repos.messages.listByRoom(room.id).at(-1)?.toolCalls, [
+    { toolCallId: 'one', toolName: 'read', status: 'completed', outputSummary: 'one' },
+    { toolCallId: 'two', toolName: 'read', status: 'error', outputSummary: 'two' },
+  ]);
+  assert.equal((await (await patch({ workspacePath: '' })).json()).room.workspacePath, '');
+});
+
+test('settings mask secrets and apply individual changes to health and runs without restarting', async (t) => {
+  const { repos, app, request, ctx } = setup(t);
+  const names = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'];
+  for (const name of names) {
+    const old = process.env[name];
+    delete process.env[name];
+    t.after(() => {
+      if (old === undefined) delete process.env[name];
+      else process.env[name] = old;
+    });
+  }
+  const patch = (data: object) => request('settings', data, 'PATCH');
+  const adapter = new PersonalAgentAdapter({
+    settings: repos.settings,
+    streamText: () => ({ fullStream: (async function* () {})() }),
+  });
+  ctx.persona = repos.personas.list()[0];
+  assert.equal((await adapter.healthCheck()).ok, false);
+  const secret = 'test-secret-1234';
+  const base = 'https://local.example/v1';
+  const res = await patch({ openaiApiKey: secret, openaiBaseUrl: base, anthropicApiKey: 'short' });
+  assert.equal(res.status, 200);
+  assert.doesNotMatch(await res.text(), /test-secret|short/);
+  assert.equal((await adapter.healthCheck()).ok, true);
+  await adapter.run(ctx);
+  process.env.OPENAI_API_KEY = 'env-fallback';
+  await patch({ anthropicApiKey: '', googleApiKey: 'another-key' });
+  const status = await (await app.request('/api/settings')).json();
+  assert.equal(status.hasAnthropicApiKey, false);
+  assert.equal(status.hasGoogleApiKey, true);
+  assert.equal(status.hasOpenaiApiKey, true);
+  assert.match(status.openaiApiKeyHint, /1234$/);
+  assert.doesNotMatch(JSON.stringify(status), /test-secret|another-key/);
+  assert.equal(status.openaiBaseUrl, base);
+  assert.equal(repos.settings.get('anthropicApiKey'), undefined);
+  const keys: string[] = [];
+  const inspect = new PersonalAgentAdapter({
+    settings: repos.settings,
+    resolveModel: (_, settings) => {
+      keys.push(settings.openaiApiKey!);
+      return new MockLanguageModelV4();
+    },
+    streamText: () => ({ fullStream: (async function* () {})() }),
+  });
+  await inspect.run(ctx);
+  await patch({ openaiApiKey: '' });
+  await inspect.run(ctx);
+  assert.deepEqual(keys, [secret, 'env-fallback']);
+  delete process.env.OPENAI_API_KEY;
+  await assert.rejects(adapter.run(ctx), /Missing OPENAI_API_KEY/);
+});
+
+test('workspaces table backfills legacy rooms and /api/workspaces handles CRUD safely', async (t) => {
+  const { config, workspacePath } = setup(t);
+  config.dbPath = path.join(workspacePath, 'legacy-workspaces.db');
+  const legacy = new Database(config.dbPath);
+  legacy.exec(`
+    CREATE TABLE rooms (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      workspace_path TEXT NOT NULL,
+      default_persona_id TEXT NOT NULL,
+      participants_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    INSERT INTO rooms VALUES ('r1', 'Legacy Project', '${workspacePath.replaceAll("'", "''")}', 'default-personal', '["personal"]', 100, 200);
+    INSERT INTO rooms VALUES ('r2', 'Chat Only', '', 'default-personal', '["personal"]', 150, 250);
+  `);
+  legacy.close();
+
+  const migratedDb = initDatabase(config);
+  const migratedRepos = createRepositories(migratedDb);
+  const backfilled = migratedRepos.workspaces.list();
+  assert.equal(backfilled.length, 1);
+  assert.equal(backfilled[0].path, workspacePath);
+  assert.equal(backfilled[0].createdAt, 100);
+  assert.equal(backfilled[0].updatedAt, 200);
+  migratedDb.close();
+
+  const env = setup(t);
+  const missingRes = await env.request('workspaces', { path: path.join(env.workspacePath, 'missing') });
+  assert.equal(missingRes.status, 400);
+
+  const addRes = await env.request('workspaces', { path: env.workspacePath });
+  assert.equal(addRes.status, 201);
+  const { workspace } = await addRes.json() as { workspace: { path: string } };
+  assert.equal(workspace.path, env.workspacePath);
+
+  const againRes = await env.request('workspaces', { path: env.workspacePath });
+  assert.equal(againRes.status, 201);
+
+  const listRes = await env.app.request('/api/workspaces');
+  assert.equal(listRes.status, 200);
+  const listed = await listRes.json() as { workspaces: Array<{ path: string }> };
+  assert.equal(listed.workspaces.length, 1);
+  assert.equal(listed.workspaces[0].path, env.workspacePath);
+
+  const roomRes = await env.request('rooms', { title: '新会话', workspacePath: env.workspacePath });
+  assert.equal(roomRes.status, 201);
+  const { room } = await roomRes.json() as { room: Room };
+
+  const blockedDelete = await env.app.request(`/api/workspaces?path=${encodeURIComponent(env.workspacePath)}`, {
+    method: 'DELETE',
+  });
+  assert.equal(blockedDelete.status, 409);
+
+  assert.equal((await env.app.request(`/api/rooms/${room.id}`, { method: 'DELETE' })).status, 200);
+  const okDelete = await env.app.request(`/api/workspaces?path=${encodeURIComponent(env.workspacePath)}`, {
+    method: 'DELETE',
+  });
+  assert.equal(okDelete.status, 200);
+  const afterDelete = await (await env.app.request('/api/workspaces')).json() as { workspaces: unknown[] };
+  assert.equal(afterDelete.workspaces.length, 0);
+});
+
+test('RoomHub saves ask_question prompt on ChatMessage and /api/rooms/:id/acp-messages serves persisted ACP frames', async (t) => {
+  const { request, repos, adapters, workspacePath, hub, app, config } = setup(t);
+
+  // Also verify legacy messages table migration adds questions_json & acp_messages table.
+  config.dbPath = path.join(workspacePath, 'legacy-questions.db');
+  const legacy = new Database(config.dbPath);
+  legacy.exec(`CREATE TABLE messages (
+    id TEXT, room_id TEXT, sender_type TEXT, sender_name TEXT, target_agent TEXT,
+    content TEXT, task_id TEXT, artifact_ids_json TEXT, created_at INTEGER
+  );`);
+  legacy.close();
+  const migratedDb = initDatabase(config);
+  const msgCols = migratedDb.pragma('table_info(messages)') as Array<{ name: string }>;
+  assert.equal(msgCols.some((c) => c.name === 'questions_json'), true);
+  const acpTable = migratedDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='acp_messages'").get();
+  assert.ok(acpTable);
+  migratedDb.close();
+
+  const room = repos.rooms.create({ title: 'QRoom', workspacePath, participants: ['agy'] }, 'default-personal');
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, emit }) => {
+      repos.acpMessages.append({
+        roomId: task.roomId,
+        taskId: task.id,
+        externalSessionId: 'ext-1',
+        direction: 'in',
+        method: 'session/update',
+        sessionUpdate: 'tool_call',
+        payload: { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'tool_call' } } },
+      });
+      emit({
+        type: 'questions_asked',
+        prompt: {
+          toolCallId: 'call_1',
+          questions: [{ question: 'Pick one', options: ['A', 'B'], isMultiSelect: false }],
+        },
+      });
+      emit({ type: 'completed', finalText: 'Pick one\n- [1] A\n- [2] B' });
+    },
+  });
+
+  const sendRes = await request(`rooms/${room.id}/messages`, { content: '@agy ask me' });
+  assert.equal(sendRes.status, 201);
+  const { task } = await sendRes.json() as { task: { id: string } };
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  const messagesRes = await app.request(`/api/rooms/${room.id}/messages`);
+  assert.equal(messagesRes.status, 200);
+  const { messages } = await messagesRes.json() as {
+    messages: Array<{ questions?: { toolCallId: string; questions: Array<{ question: string }> } }>;
+  };
+  assert.equal(messages.at(-1)?.questions?.toolCallId, 'call_1');
+  assert.equal(messages.at(-1)?.questions?.questions[0].question, 'Pick one');
+
+  const acpRes = await app.request(`/api/rooms/${room.id}/acp-messages?taskId=${encodeURIComponent(task.id)}`);
+  assert.equal(acpRes.status, 200);
+  const acpBody = await acpRes.json() as { messages: Array<{ sessionUpdate: string; externalSessionId: string }> };
+  assert.equal(acpBody.messages.length, 1);
+  assert.equal(acpBody.messages[0].sessionUpdate, 'tool_call');
+  assert.equal(acpBody.messages[0].externalSessionId, 'ext-1');
+});
+
+test('collectIncrementalRoomHistory and parseHandoffDirective handle deltas, code blocks, and formatting', () => {
+  const msg = (
+    id: string,
+    senderType: ChatMessage['senderType'],
+    content: string,
+    targetAgent?: ChatMessage['targetAgent'],
+  ): ChatMessage => ({
+    id,
+    roomId: 'r1',
+    senderType,
+    senderName: senderType === 'user' ? '主人' : senderType,
+    targetAgent,
+    content,
+    artifactIds: [],
+    createdAt: 1,
+  });
+
+  const full = [
+    msg('m1', 'user', '@agy 先看前端', 'agy'),
+    msg('m2', 'agy', '前端已完成'),
+    msg('m3', 'system', 'System noise'),
+    msg('m4', 'codex', '后端已就绪'),
+    msg('m5', 'user', '@codex 确认一下', 'codex'),
+  ];
+
+  // First turn without externalSessionId receives prior room history (excluding trigger message & system).
+  assert.deepEqual(
+    collectIncrementalRoomHistory(full.slice(0, 3), {
+      agent: 'codex',
+      hasExternalSession: false,
+      excludeMessageId: 'm1',
+    }).map((m) => m.id),
+    ['m2'],
+  );
+
+  // Resumed turn with no messages after codex's last message returns [].
+  assert.deepEqual(
+    collectIncrementalRoomHistory(full.slice(0, 4), {
+      agent: 'codex',
+      hasExternalSession: true,
+    }).map((m) => m.id),
+    [],
+  );
+
+  // Resumed turn after another agent spoke returns only unread delta after agy's last turn.
+  assert.deepEqual(
+    collectIncrementalRoomHistory(full, {
+      agent: 'agy',
+      hasExternalSession: true,
+      excludeMessageId: 'm5',
+    }).map((m) => m.id),
+    ['m4'],
+  );
+
+  assert.deepEqual(parseHandoffDirective('我改好了。\n\n@agy 请补充前端部分'), {
+    targetAgent: 'agy',
+    prompt: '请补充前端部分',
+  });
+  assert.deepEqual(parseHandoffDirective('@codex: 帮我看下类型'), {
+    targetAgent: 'codex',
+    prompt: '帮我看下类型',
+  });
+  assert.equal(parseHandoffDirective('你可以问 @agy 看看'), undefined);
+  assert.equal(parseHandoffDirective('@agy   '), undefined);
+  assert.equal(
+    parseHandoffDirective('示例：\n```text\n@agy inside code block\n```\n已完成。'),
+    undefined,
+  );
+});
+
+test('RoomHub syncs unread room context and runs sequential handoff via native adapters', async (t) => {
+  const { repos, adapters, bus, store, workspacePath } = setup(t);
+  const hub = new RoomHub(repos, bus, new ApprovalGate(repos.approvals, bus), store, adapters);
+  const room = repos.rooms.create(
+    { title: 'Collab', workspacePath, participants: ['agy', 'codex', 'personal'] },
+    'default-personal',
+  );
+
+  // Seed prior AGY turn with an existing ACP session ID.
+  const priorTask = repos.tasks.create({
+    id: 'prior-agy-task',
+    roomId: room.id,
+    agent: 'agy',
+    workspacePath,
+    prompt: '@agy 先分析',
+    inputArtifactIds: [],
+    externalSessionId: 'agy-acp-session-1',
+    status: 'completed',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1,
+    finishedAt: 2,
+  });
+  repos.messages.create({
+    roomId: room.id,
+    senderType: 'user',
+    senderName: '主人',
+    targetAgent: 'agy',
+    content: '@agy 先分析需求',
+    artifactIds: [],
+    createdAt: 1,
+  });
+  repos.messages.create({
+    roomId: room.id,
+    senderType: 'agy',
+    senderName: 'agy',
+    content: '需求分析完成，等后端接口。',
+    taskId: priorTask.id,
+    artifactIds: [],
+    createdAt: 2,
+  });
+
+  const streamEvents: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => streamEvents.push(evt));
+
+  let codexHistoryIds: string[] = [];
+  let agyContextSeen: {
+    externalSessionId?: string;
+    prompt: string;
+    historyContents: string[];
+    handoffSourceContent?: string;
+    inputArtifactIds: string[];
+    remainingHops?: number;
+  } | undefined;
+
+  const handoffArtifact = store.save({
+    roomId: room.id,
+    taskId: 'codex-task-placeholder',
+    producer: 'codex',
+    type: 'git_diff',
+    title: 'changes',
+    summary: 'api.ts',
+    content: 'diff --git a/api.ts b/api.ts',
+  });
+
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ history, emit }) => {
+      codexHistoryIds = history.map((m) => m.content);
+      emit({ type: 'artifact_created', artifact: handoffArtifact });
+      emit({ type: 'completed', finalText: '后端接口已写好。\n\n@agy 请补充前端部分' });
+    },
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, history, handoff, inputArtifacts, collaboration, emit }) => {
+      agyContextSeen = {
+        externalSessionId: task.externalSessionId,
+        prompt: task.prompt,
+        historyContents: history.map((m) => m.content),
+        handoffSourceContent: handoff?.sourceMessage?.content,
+        inputArtifactIds: inputArtifacts.map((a) => a.id),
+        remainingHops: collaboration?.remainingHops,
+      };
+      // Check room remains busy until full chain settles.
+      assert.equal(hub.isRoomBusy(room.id), true);
+      emit({ type: 'completed', finalText: '前端已接入完成喵！' });
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@codex 请完成后端并交给 AGY', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  assert.deepEqual(codexHistoryIds, ['@agy 先分析需求', '需求分析完成，等后端接口。']);
+  assert.ok(agyContextSeen);
+  assert.equal(agyContextSeen.externalSessionId, 'agy-acp-session-1');
+  assert.equal(agyContextSeen.prompt, '[Handoff from codex]: 请补充前端部分');
+  assert.deepEqual(agyContextSeen.inputArtifactIds, [handoffArtifact.id]);
+  assert.equal(agyContextSeen.remainingHops, 2);
+  assert.match(agyContextSeen.handoffSourceContent ?? '', /后端接口已写好/);
+  assert.equal(
+    agyContextSeen.historyContents.some((c) => c.includes('后端接口已写好')),
+    false,
+  );
+
+  const allMessages = repos.messages.listByRoom(room.id);
+  assert.deepEqual(
+    allMessages.map((m) => [m.senderType, m.content]),
+    [
+      ['user', '@agy 先分析需求'],
+      ['agy', '需求分析完成，等后端接口。'],
+      ['user', '@codex 请完成后端并交给 AGY'],
+      ['codex', '后端接口已写好。\n\n@agy 请补充前端部分'],
+      ['agy', '前端已接入完成喵！'],
+    ],
+  );
+
+  const taskIdsUpdated = new Set(
+    streamEvents
+      .filter((e): e is Extract<RoomStreamEvent, { type: 'task_updated' }> => e.type === 'task_updated')
+      .map((e) => e.task.id),
+  );
+  assert.equal(taskIdsUpdated.size, 2);
+});
+
+test('RoomHub handoff guards block maxHandoffs overflow, self-handoff, disabled peer, and questions_asked', async (t) => {
+  const { repos, adapters, bus, store, workspacePath } = setup(t);
+  const hub = new RoomHub(repos, bus, new ApprovalGate(repos.approvals, bus), store, adapters, undefined, 1);
+  const room = repos.rooms.create(
+    { title: 'Guards', workspacePath, participants: ['agy', 'codex'] },
+    'default-personal',
+  );
+
+  let agyHopsSeen: number[] = [];
+  let codexCalls = 0;
+
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      codexCalls++;
+      if (codexCalls === 1) {
+        emit({ type: 'completed', finalText: '第一棒完成\n@agy 请继续' });
+      } else {
+        // Self-handoff or disabled participant (@personal) should be ignored.
+        emit({ type: 'completed', finalText: '自指或未启用\n@codex 自己问自己' });
+      }
+    },
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ collaboration, emit }) => {
+      agyHopsSeen.push(collaboration?.remainingHops ?? -1);
+      // Even though AGY emits @codex, remainingHops is 0 (maxHandoffs=1), so it must stop!
+      emit({ type: 'completed', finalText: '第二棒收到\n@codex 请不要再继续' });
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@codex 开始接力', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  assert.equal(codexCalls, 1);
+  assert.deepEqual(agyHopsSeen, [0]);
+
+  // Self-handoff test.
+  hub.dispatchMessage(room.id, { content: '@codex 第二次', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  assert.equal(codexCalls, 2);
+  assert.equal(agyHopsSeen.length, 1);
+
+  // Disabled participant (@personal) and questions_asked guard.
+  const qRoom = repos.rooms.create(
+    { title: 'QGuard', workspacePath, participants: ['agy', 'codex'] },
+    'default-personal',
+  );
+  let codexRanForQRoom = false;
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      codexRanForQRoom = true;
+      emit({ type: 'completed', finalText: 'done' });
+    },
+  });
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emit({
+        type: 'questions_asked',
+        prompt: {
+          toolCallId: 'q1',
+          questions: [{ question: 'Choose?', options: ['A', 'B'], isMultiSelect: false }],
+        },
+      });
+      emit({ type: 'completed', finalText: '请回答\n@codex 不要触发' });
+    },
+  });
+  hub.dispatchMessage(qRoom.id, { content: '@agy 提问', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(qRoom.id)));
+  assert.equal(codexRanForQRoom, false);
+});
+
+test('settings API validates and persists maxHandoffs and RoomHub applies changes dynamically', async (t) => {
+  const { request, app, repos, adapters, bus, store, workspacePath } = setup(t);
+  const hub = new RoomHub(repos, bus, new ApprovalGate(repos.approvals, bus), store, adapters);
+
+  const initial = await (await app.request('/api/settings')).json() as { maxHandoffs: number };
+  assert.equal(initial.maxHandoffs, 3);
+
+  for (const invalid of [-1, 21, 1.5]) {
+    const badRes = await request('settings', { maxHandoffs: invalid }, 'PATCH');
+    assert.equal(badRes.status, 400);
+  }
+
+  const zeroRes = await request('settings', { maxHandoffs: 0 }, 'PATCH');
+  assert.equal(zeroRes.status, 200);
+  assert.equal((await zeroRes.json() as { maxHandoffs: number }).maxHandoffs, 0);
+
+  const room = repos.rooms.create(
+    { title: 'DynamicHandoff', workspacePath, participants: ['agy', 'codex'] },
+    'default-personal',
+  );
+
+  let codexCount = 0;
+  let agyCount = 0;
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      codexCount++;
+      emit({ type: 'completed', finalText: `codex-${codexCount}\n@agy 接力` });
+    },
+  });
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      agyCount++;
+      emit({ type: 'completed', finalText: `agy-${agyCount}\n@codex 接力` });
+    },
+  });
+
+  // With maxHandoffs = 0, codex runs once and does not trigger agy.
+  hub.dispatchMessage(room.id, { content: '@codex 第一轮', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  assert.equal(codexCount, 1);
+  assert.equal(agyCount, 0);
+
+  // Dynamically update maxHandoffs = 2 without recreating RoomHub.
+  const twoRes = await request('settings', { maxHandoffs: 2 }, 'PATCH');
+  assert.equal(twoRes.status, 200);
+  assert.equal((await twoRes.json() as { maxHandoffs: number }).maxHandoffs, 2);
+
+  codexCount = 0;
+  agyCount = 0;
+  // Hop 0: codex -> Hop 1: agy -> Hop 2: codex -> stops before Hop 3.
+  hub.dispatchMessage(room.id, { content: '@codex 第二轮', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  assert.equal(codexCount, 2);
+  assert.equal(agyCount, 1);
+});
+
+test('migrating an old rooms table adds auto_approve and RoomRepo persists toggles', (t) => {
+  const { config, workspacePath } = setup(t);
+  config.dbPath = path.join(workspacePath, 'legacy-rooms.db');
+  const legacy = new Database(config.dbPath);
+  legacy.exec(`CREATE TABLE rooms (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_path TEXT NOT NULL,
+    default_persona_id TEXT NOT NULL, participants_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  INSERT INTO rooms VALUES ('r1','Legacy','','default-personal','["personal"]',1,1)`);
+  legacy.close();
+
+  const db = initDatabase(config);
+  const { rooms } = createRepositories(db);
+  assert.equal(rooms.getById('r1')?.autoApprove, false);
+
+  const created = rooms.create({ title: 'Auto', autoApprove: true }, 'default-personal');
+  assert.equal(created.autoApprove, true);
+  assert.equal(rooms.update(created.id, { autoApprove: false })?.autoApprove, false);
+  assert.equal(rooms.update(created.id, { autoApprove: true })?.autoApprove, true);
+  db.close();
+});
+
+test('PATCH /api/rooms/:id autoApprove drains pending approvals, bypasses subsequent prompts, and restores prompts when disabled', async (t) => {
+  const { request, repos, adapters, bus, hub, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'AutoApproveFlow', workspacePath, participants: ['personal', 'agy'] },
+    'default-personal',
+  );
+  assert.equal(room.autoApprove, false);
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  let releaseSecondResult!: () => void;
+  const secondResultReady = new Promise<void>((resolve) => {
+    releaseSecondResult = resolve;
+  });
+  let secondDone = false;
+  let releaseThirdCall!: () => void;
+  const thirdCallReady = new Promise<void>((resolve) => {
+    releaseThirdCall = resolve;
+  });
+
+  const results: boolean[] = [];
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, requestApproval, emit }) => {
+      const r1 = await requestApproval({
+        roomId: task.roomId,
+        taskId: task.id,
+        agent: 'agy',
+        toolName: 'run_command',
+        description: 'cmd-1',
+        payload: { cmd: 'ls' },
+      });
+      results.push(r1);
+
+      const r2 = await requestApproval({
+        roomId: task.roomId,
+        taskId: task.id,
+        agent: 'agy',
+        toolName: 'write_file',
+        description: 'file-2',
+        payload: { path: 'a.txt' },
+      });
+      results.push(r2);
+      secondDone = true;
+      releaseSecondResult();
+
+      await thirdCallReady;
+      const r3 = await requestApproval({
+        roomId: task.roomId,
+        taskId: task.id,
+        agent: 'agy',
+        toolName: 'run_command',
+        description: 'cmd-3',
+        payload: { cmd: 'pwd' },
+      });
+      results.push(r3);
+      emit({ type: 'completed', finalText: 'all done' });
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@agy run 3 tools', inputArtifactIds: [] });
+
+  await t.waitFor(() => {
+    assert.equal(repos.approvals.listPending(room.id).length, 1);
+  });
+  assert.equal(
+    events.filter((e) => e.type === 'approval_requested').length,
+    1,
+  );
+
+  // Enable autoApprove while task is waiting on first approval
+  const enableRes = await request(`rooms/${room.id}`, { autoApprove: true }, 'PATCH');
+  assert.equal(enableRes.status, 200);
+  const { room: enabledRoom } = (await enableRes.json()) as { room: Room };
+  assert.equal(enabledRoom.autoApprove, true);
+
+  await secondResultReady;
+  assert.equal(secondDone, true);
+  assert.equal(repos.approvals.listPending(room.id).length, 0);
+  assert.equal(
+    events.filter((e) => e.type === 'approval_resolved' && e.approval.status === 'approved').length,
+    1,
+  );
+  // Second call must have bypassed approval_requested and still logged an approved audit row
+  assert.equal(
+    events.filter((e) => e.type === 'approval_requested').length,
+    1,
+  );
+
+  // Disable autoApprove before third call
+  const disableRes = await request(`rooms/${room.id}`, { autoApprove: false }, 'PATCH');
+  assert.equal(disableRes.status, 200);
+  const { room: disabledRoom } = (await disableRes.json()) as { room: Room };
+  assert.equal(disabledRoom.autoApprove, false);
+
+  releaseThirdCall();
+
+  await t.waitFor(() => {
+    assert.equal(repos.approvals.listPending(room.id).length, 1);
+  });
+  assert.equal(
+    events.filter((e) => e.type === 'approval_requested').length,
+    2,
+  );
+
+  const [pendingThird] = repos.approvals.listPending(room.id);
+  assert.equal(pendingThird.description, 'cmd-3');
+  hub.approveAllForRoom(room.id);
+
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  assert.deepEqual(results, [true, true, true]);
+});
+
+test('legacy default-personal tool list upgrades once on migration and DELETE /api/personas/:id reassigns rooms', async (t) => {
+  const { config, workspacePath, app, request, repos } = setup(t);
+
+  // Verify legacy default-personal gets new tools exactly once on startup migration.
+  config.dbPath = path.join(workspacePath, 'legacy-default-persona.db');
+  const legacy = new Database(config.dbPath);
+  legacy.exec(`CREATE TABLE personas (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT, system_prompt TEXT NOT NULL,
+    provider TEXT NOT NULL, model TEXT NOT NULL, base_url TEXT, enabled_tools_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  INSERT INTO personas VALUES (
+    'default-personal','嘻阳','🐱','hi','openai','gpt-4o-mini',NULL,
+    '["read_file","list_dir","search_text","git_status_diff","write_file","run_command"]',1,1
+  )`);
+  legacy.close();
+
+  const migratedDb = initDatabase(config);
+  const migratedRepos = createRepositories(migratedDb);
+  const upgraded = migratedRepos.personas.getById('default-personal')!;
+  assert.ok(upgraded.enabledTools.includes('edit_file'));
+  assert.ok(upgraded.enabledTools.includes('find_files'));
+  assert.ok(upgraded.enabledTools.includes('ask_question'));
+  assert.ok(upgraded.enabledTools.includes('remember'));
+  migratedDb.close();
+
+  // DELETE /api/personas/:id blocks default persona and reassigns room references cleanly.
+  const delDefault = await app.request('/api/personas/default-personal', { method: 'DELETE' });
+  assert.equal(delDefault.status, 400);
+
+  const custom = repos.personas.create({
+    name: 'TempPersona',
+    systemPrompt: 'hi',
+    provider: 'openai',
+    model: 'gpt-4o-mini',
+    enabledTools: [],
+  });
+  const room = repos.rooms.create({ title: 'BoundToTemp', defaultPersonaId: custom.id }, 'default-personal');
+
+  const delCustom = await app.request(`/api/personas/${custom.id}`, { method: 'DELETE' });
+  assert.equal(delCustom.status, 200);
+  const delBody = (await delCustom.json()) as { ok: boolean; fallbackPersonaId: string };
+  assert.equal(delBody.ok, true);
+  assert.equal(delBody.fallbackPersonaId, 'default-personal');
+  assert.equal(repos.personas.getById(custom.id), undefined);
+  assert.equal(repos.rooms.getById(room.id)?.defaultPersonaId, 'default-personal');
+  void request;
+});
+
+test('/api/memories supports CRUD, search, key upsert, workspace validation, and ask_question persistence', async (t) => {
+  const { app, request, workspacePath, repos, adapters, hub } = setup(t);
+
+  // Workspace memory without workspacePath fails with 400
+  const badRes = await request('memories', { scope: 'workspace', content: 'oops' });
+  assert.equal(badRes.status, 400);
+
+  // Create global memory with key, then upsert same key
+  const c1 = await request('memories', {
+    scope: 'global',
+    category: 'preference',
+    key: 'lang',
+    content: 'Prefer Chinese replies',
+    pinned: true,
+  });
+  assert.equal(c1.status, 201);
+  const created = (await c1.json()) as { memory: { id: string; content: string }; updated: boolean };
+  assert.equal(created.updated, false);
+
+  const c2 = await request('memories', {
+    scope: 'global',
+    category: 'preference',
+    key: 'lang',
+    content: 'Prefer concise Chinese replies',
+    pinned: true,
+  });
+  assert.equal(c2.status, 200);
+  const upserted = (await c2.json()) as { memory: { id: string; content: string }; updated: boolean };
+  assert.equal(upserted.updated, true);
+  assert.equal(upserted.memory.id, created.memory.id);
+
+  // Create workspace memory and filter by query
+  const wsRes = await request('memories', {
+    scope: 'workspace',
+    workspacePath,
+    category: 'project',
+    key: 'build',
+    content: 'Run pnpm build before release',
+  });
+  assert.equal(wsRes.status, 201);
+
+  const searchRes = await app.request('/api/memories?query=release');
+  assert.equal(searchRes.status, 200);
+  const searched = (await searchRes.json()) as { memories: Array<{ key?: string }> };
+  assert.equal(searched.memories.length, 1);
+  assert.equal(searched.memories[0].key, 'build');
+
+  // Updating key to duplicate key in same scope returns 409
+  const dupGlobal = await request('memories', {
+    scope: 'global',
+    key: 'other-key',
+    content: 'another',
+  });
+  assert.equal(dupGlobal.status, 201);
+  const dupId = ((await dupGlobal.json()) as { memory: { id: string } }).memory.id;
+  const conflictRes = await request(`memories/${dupId}`, { key: 'lang' }, 'PATCH');
+  assert.equal(conflictRes.status, 409);
+
+  const delRes = await app.request(`/api/memories/${dupId}`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+
+  // PersonalAgentAdapter + ask_question through RoomHub persists questions without empty fallback text
+  const room = repos.rooms.create({ title: 'PersonalQ' }, 'default-personal');
+  adapters.register(
+    new PersonalAgentAdapter({
+      memories: repos.memories,
+      resolveModel: () => new MockLanguageModelV4(),
+      streamText: () => ({
+        fullStream: (async function* () {
+          // Simulate ask_question tool execution calling ctx.emit via PersonalAgentAdapter path
+          yield { type: 'text-delta', id: 't', text: '' };
+        })(),
+      }),
+    }),
+  );
+  // Also test hub persistence when questions_asked is emitted directly for personal
+  adapters.register({
+    kind: 'personal',
+    healthCheck: async () => ({ kind: 'personal', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emit({
+        type: 'questions_asked',
+        prompt: {
+          toolCallId: 'pq-1',
+          questions: [{ question: 'Proceed?', options: ['Yes', 'No'], isMultiSelect: false }],
+        },
+      });
+      emit({ type: 'completed', finalText: '' });
+    },
+  });
+  hub.dispatchMessage(room.id, { content: 'Help me choose', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  const lastMsg = repos.messages.listByRoom(room.id).at(-1)!;
+  assert.equal(lastMsg.content, '');
+  assert.equal(lastMsg.questions?.toolCallId, 'pq-1');
+});
+
+test('POST /api/rooms/:id/uploads persists text/binary files, serves safe raw/content, and allows attachment-only messages', async (t) => {
+  const { app, repos, adapters, hub, store, config, workspacePath } = setup(t);
+
+  // Verify legacy artifacts table migration adds mime_type column cleanly.
+  config.dbPath = path.join(workspacePath, 'legacy-artifacts.db');
+  const legacy = new Database(config.dbPath);
+  legacy.exec(`CREATE TABLE artifacts (
+    id TEXT PRIMARY KEY, room_id TEXT NOT NULL, task_id TEXT NOT NULL, producer TEXT NOT NULL,
+    type TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, file_path TEXT NOT NULL,
+    byte_size INTEGER NOT NULL, created_at INTEGER NOT NULL
+  );`);
+  legacy.close();
+  const migrated = initDatabase(config);
+  const cols = migrated.pragma('table_info(artifacts)') as Array<{ name: string }>;
+  assert.equal(cols.some((c) => c.name === 'mime_type'), true);
+  migrated.close();
+
+  const room = repos.rooms.create({ title: 'New session' }, 'default-personal');
+
+  // Empty upload rejected
+  const emptyForm = new FormData();
+  const emptyRes = await app.request(`/api/rooms/${room.id}/uploads`, { method: 'POST', body: emptyForm });
+  assert.equal(emptyRes.status, 400);
+
+  // Upload text, PNG image, and SVG file
+  const form = new FormData();
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+  form.append('files', new File(['hello\nworld'], 'notes.ts', { type: '' }));
+  form.append('files', new File([pngBytes], 'shot.png', { type: 'image/png' }));
+  form.append('files', new File(['<svg><script>alert(1)</script></svg>'], 'icon.svg', { type: 'image/svg+xml' }));
+
+  const uploadRes = await app.request(`/api/rooms/${room.id}/uploads`, {
+    method: 'POST',
+    body: form,
+  });
+  assert.equal(uploadRes.status, 201);
+  const { artifacts: uploaded } = (await uploadRes.json()) as {
+    artifacts: Array<{ id: string; title: string; type: string; mimeType?: string; producer: string }>;
+  };
+  assert.equal(uploaded.length, 3);
+  const [txtArt, pngArt, svgArt] = uploaded;
+  assert.equal(txtArt.type, 'uploaded_file');
+  assert.equal(txtArt.producer, 'user');
+  assert.equal(txtArt.mimeType, 'text/plain');
+  assert.equal(pngArt.mimeType, 'image/png');
+  assert.equal(svgArt.mimeType, 'image/svg+xml');
+
+  // Text artifact returns text content; PNG returns isBinary=true
+  const txtContent = (await (await app.request(`/api/artifacts/${txtArt.id}/content`)).json()) as {
+    content: string;
+    isBinary: boolean;
+  };
+  assert.equal(txtContent.isBinary, false);
+  assert.equal(txtContent.content, 'hello\nworld');
+
+  const pngContent = (await (await app.request(`/api/artifacts/${pngArt.id}/content`)).json()) as {
+    content: string;
+    isBinary: boolean;
+  };
+  assert.equal(pngContent.isBinary, true);
+  assert.equal(pngContent.content, '');
+
+  // Raw route serves PNG inline and SVG as attachment with nosniff
+  const pngRaw = await app.request(`/api/artifacts/${pngArt.id}/raw`);
+  assert.equal(pngRaw.status, 200);
+  assert.equal(pngRaw.headers.get('content-type'), 'image/png');
+  assert.match(pngRaw.headers.get('content-disposition') ?? '', /^inline;/);
+  assert.equal(pngRaw.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(Buffer.from(await pngRaw.arrayBuffer()), pngBytes);
+
+  const svgRaw = await app.request(`/api/artifacts/${svgArt.id}/raw`);
+  assert.equal(svgRaw.status, 200);
+  assert.match(svgRaw.headers.get('content-disposition') ?? '', /^attachment;/);
+  assert.equal(svgRaw.headers.get('x-content-type-options'), 'nosniff');
+
+  // Attachment-only message (empty content) succeeds and auto-titles room
+  let seenInputIds: string[] = [];
+  let seenPrompt = '';
+  adapters.register({
+    kind: 'personal',
+    healthCheck: async () => ({ kind: 'personal', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, inputArtifacts, emit }) => {
+      seenPrompt = task.prompt;
+      seenInputIds = inputArtifacts.map((a) => a.id);
+      emit({ type: 'completed', finalText: 'Analyzed image' });
+    },
+  });
+
+  const sendRes = await app.request(`/api/rooms/${room.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: '', inputArtifactIds: [pngArt.id] }),
+  });
+  assert.equal(sendRes.status, 201);
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  assert.deepEqual(seenInputIds, [pngArt.id]);
+  assert.match(seenPrompt, /请查看并分析我附加的文件/);
+  assert.equal(repos.rooms.getById(room.id)?.title, '文件：shot.png');
+  const msgs = repos.messages.listByRoom(room.id);
+  assert.equal(msgs[0].senderType, 'user');
+  assert.deepEqual(msgs[0].artifactIds, [pngArt.id]);
+  void store;
+});
+
+test('RoomHub tracks interleaved segments across streaming & DB persistence and emits approval status', async (t) => {
+  const { repos, adapters, bus, hub, workspacePath, config } = setup(t);
+  config.dbPath = path.join(workspacePath, 'interleaved.db');
+  const db2 = initDatabase(config);
+  const repos2 = createRepositories(db2);
+  const bus2 = new RoomEventBus();
+  const store2 = new ArtifactStore(config, repos2.artifacts, bus2);
+  const gate2 = new ApprovalGate(repos2.approvals, bus2, 5000);
+  const adapters2 = new AdapterRegistry();
+  const hub2 = new RoomHub(repos2, bus2, gate2, store2, adapters2);
+
+  const room = repos2.rooms.create({ title: 'Interleaved', workspacePath, participants: ['agy'] }, 'default-personal');
+  const events: RoomStreamEvent[] = [];
+  bus2.subscribe(room.id, (evt) => events.push(evt));
+
+  let liveDraftSnapshot: ReturnType<typeof hub2.getDraft>;
+  let approvalDraftSnapshot: ReturnType<typeof hub2.getDraft>;
+
+  adapters2.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit, requestApproval }) => {
+      emit({ type: 'reasoning_delta', delta: 'First thought' });
+      await delay(10);
+      emit({ type: 'text_delta', delta: 'Checking files...' });
+      emit({ type: 'tool_start', toolCallId: 't1', toolName: 'run_command', input: { CommandLine: 'ls' } });
+      const approvalPromise = requestApproval({
+        roomId: room.id,
+        taskId: repos2.tasks.listByRoom(room.id, 1)[0].id,
+        agent: 'agy',
+        toolName: 'run_command',
+        description: 'ls',
+        payload: { command: 'ls' },
+      });
+      await t.waitFor(() => {
+        const pending = repos2.approvals.listPending(room.id);
+        assert.equal(pending.length, 1);
+      });
+      approvalDraftSnapshot = hub2.getDraft(room.id);
+      const [pendingApproval] = repos2.approvals.listPending(room.id);
+      gate2.resolve(pendingApproval.id, true);
+      assert.equal(await approvalPromise, true);
+      emit({ type: 'tool_end', toolCallId: 't1', toolName: 'run_command', outputSummary: 'ok', isError: false });
+      liveDraftSnapshot = hub2.getDraft(room.id);
+      emit({ type: 'reasoning_delta', delta: 'Second thought' });
+      await delay(10);
+      emit({ type: 'text_delta', delta: 'All done.' });
+      emit({ type: 'completed', finalText: 'Checking files...All done.' });
+    },
+  });
+
+  hub2.dispatchMessage(room.id, { content: '@agy check', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub2.isRoomBusy(room.id)));
+
+  assert.equal(approvalDraftSnapshot?.status, 'waiting_approval');
+  assert.match(approvalDraftSnapshot?.statusDetail ?? '', /等待审批 run_command/);
+  assert.equal(liveDraftSnapshot?.status, 'running');
+  assert.equal(liveDraftSnapshot?.statusDetail, undefined);
+  assert.deepEqual(
+    liveDraftSnapshot?.segments?.map((s) => s.type),
+    ['reasoning', 'text', 'tools'],
+  );
+
+  const statusEvents = events.filter((e) => e.type === 'agent_event' && e.event.type === 'status');
+  assert.equal(statusEvents.length, 2);
+
+  db2.close();
+
+  const reopened = initDatabase(config);
+  t.after(() => reopened.close());
+  const persisted = createRepositories(reopened).messages.listByRoom(room.id).at(-1)!;
+  assert.equal(persisted.content, 'Checking files...\n\nAll done.');
+  assert.equal(persisted.reasoning, 'First thought\n\nSecond thought');
+  assert.equal(persisted.segments?.length, 5);
+  assert.deepEqual(
+    persisted.segments?.map((s) => s.type),
+    ['reasoning', 'text', 'tools', 'reasoning', 'text'],
+  );
+  assert.equal(persisted.segments?.[0].type === 'reasoning' && persisted.segments[0].startedAt, undefined);
+  assert.ok(persisted.segments?.[0].type === 'reasoning' && persisted.segments[0].durationMs >= 5);
+  assert.equal(persisted.segments?.[1].type === 'text' && persisted.segments[1].content, 'Checking files...');
+  assert.equal(persisted.segments?.[2].type === 'tools' && persisted.segments[2].calls[0].status, 'completed');
+  assert.equal(persisted.segments?.[4].type === 'text' && persisted.segments[4].content, 'All done.');
+
+  void repos;
+  void adapters;
+  void bus;
+  void hub;
+});
+
+test('POST rollback and edit truncate subsequent turns, preserve artifacts/session, and guard active/invalid runs', async (t) => {
+  const { repos, adapters, bus, hub, app, store, workspacePath } = setup(t);
+  const room = repos.rooms.create({ title: 'RollbackEdit', workspacePath, participants: ['personal', 'agy'] }, 'default-personal');
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  let holdRun: (() => void) | undefined;
+  let seenInputs: string[][] = [];
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, inputArtifacts, emit }) => {
+      emit({ type: 'session_bound', externalSessionId: 'agy-sess-1' });
+      seenInputs.push(inputArtifacts.map((a) => a.id));
+      if (task.prompt === 'hold') {
+        await new Promise<void>((resolve) => {
+          holdRun = resolve;
+        });
+      }
+      if (task.prompt === 'fail-turn') {
+        throw new Error('boom');
+      }
+      emit({ type: 'completed', finalText: `reply:${task.prompt}` });
+    },
+  });
+
+  const attachment = store.saveBuffer({
+    roomId: room.id,
+    taskId: 'user-upload',
+    producer: 'user',
+    type: 'uploaded_file',
+    title: 'note.txt',
+    summary: 'text/plain · 2 B',
+    mimeType: 'text/plain',
+    originalFilename: 'note.txt',
+    data: Buffer.from('hi'),
+  });
+
+  // Turn 1 (preserved)
+  const t1Res = await app.request(`/api/rooms/${room.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'turn1', targetAgent: 'agy', inputArtifactIds: [] }),
+  });
+  assert.equal(t1Res.status, 201);
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  // Turn 2 (with attachment, fails)
+  const t2Res = await app.request(`/api/rooms/${room.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'fail-turn', targetAgent: 'agy', inputArtifactIds: [attachment.id] }),
+  });
+  assert.equal(t2Res.status, 201);
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  const beforeMsgs = repos.messages.listByRoom(room.id);
+  assert.equal(beforeMsgs.length, 4);
+  const [, t1Assistant, t2User, t2Err] = beforeMsgs;
+
+  // Non-user message cannot be rolled back
+  const nonUserRes = await app.request(`/api/rooms/${room.id}/messages/${t1Assistant.id}/rollback`, {
+    method: 'POST',
+  });
+  assert.equal(nonUserRes.status, 400);
+
+  // Invalid empty edit when target has no attachments must pre-validate without deleting messages
+  const t1User = beforeMsgs[0];
+  const badEditRes = await app.request(`/api/rooms/${room.id}/messages/${t1User.id}/edit`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: '   ' }),
+  });
+  assert.equal(badEditRes.status, 400);
+  assert.equal(repos.messages.listByRoom(room.id).length, 4);
+
+  // Edit Turn 2 user message: preserves attachment and targetAgent, rolls back Turn 2 & system error, resends
+  const editRes = await app.request(`/api/rooms/${room.id}/messages/${t2User.id}/edit`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'edited-turn2' }),
+  });
+  assert.equal(editRes.status, 201);
+  const editBody = (await editRes.json()) as {
+    removedIds: string[];
+    userMessage: { id: string; content: string; targetAgent?: string; artifactIds: string[] };
+  };
+  assert.deepEqual(editBody.removedIds, [t2User.id, t2Err.id]);
+  assert.equal(editBody.userMessage.content, 'edited-turn2');
+  assert.equal(editBody.userMessage.targetAgent, 'agy');
+  assert.deepEqual(editBody.userMessage.artifactIds, [attachment.id]);
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  const afterEditMsgs = repos.messages.listByRoom(room.id);
+  assert.equal(afterEditMsgs.length, 4);
+  assert.equal(afterEditMsgs[0].id, t1User.id);
+  assert.equal(afterEditMsgs[3].content, 'reply:edited-turn2');
+  assert.deepEqual(seenInputs.at(-1), [attachment.id]);
+  assert.equal(
+    repos.tasks.getLatestExternalSessionId(room.id, 'agy', workspacePath),
+    'agy-sess-1',
+  );
+
+  // Busy guard returns 409
+  await app.request(`/api/rooms/${room.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'hold', targetAgent: 'agy', inputArtifactIds: [] }),
+  });
+  await t.waitFor(() => assert.ok(holdRun !== undefined));
+  const busyRes = await app.request(`/api/rooms/${room.id}/messages/${editBody.userMessage.id}/rollback`, {
+    method: 'POST',
+  });
+  assert.equal(busyRes.status, 409);
+  holdRun!();
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  // Rollback Turn 2 returns original message + attachments and truncates Turn 2 & Turn 3
+  const rollbackRes = await app.request(`/api/rooms/${room.id}/messages/${editBody.userMessage.id}/rollback`, {
+    method: 'POST',
+  });
+  assert.equal(rollbackRes.status, 200);
+  const rollbackBody = (await rollbackRes.json()) as {
+    message: { id: string; content: string; artifactIds: string[] };
+    removedIds: string[];
+  };
+  assert.equal(rollbackBody.message.id, editBody.userMessage.id);
+  assert.equal(rollbackBody.message.content, 'edited-turn2');
+  assert.deepEqual(rollbackBody.message.artifactIds, [attachment.id]);
+  assert.equal(rollbackBody.removedIds.length, 4);
+  assert.deepEqual(
+    repos.messages.listByRoom(room.id).map((m) => m.id),
+    [t1User.id, t1Assistant.id],
+  );
+  assert.equal(events.filter((e) => e.type === 'messages_truncated').length, 2);
+});
+
+test('advanceDraft handles tool_output append/replace/tail-truncation, steps_updated, and clean persisted toolCalls', async (t) => {
+  const { advanceDraft, MAX_TOOL_OUTPUT_CHARS, startDraft } = await import('@l2y/shared');
+  const { repos, adapters, hub, workspacePath } = setup(t);
+
+  const initial = startDraft({
+    id: 't-draft',
+    roomId: 'r-draft',
+    agent: 'agy',
+    workspacePath,
+    prompt: 'build',
+    inputArtifactIds: [],
+    status: 'running',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1000,
+  });
+
+  let draft = advanceDraft(initial, {
+    type: 'steps_updated',
+    steps: [
+      { title: 'Edit file', status: 'done' },
+      { title: 'Run build', status: 'in_progress' },
+    ],
+  }, 1050);
+  assert.deepEqual(draft.steps, [
+    { title: 'Edit file', status: 'done' },
+    { title: 'Run build', status: 'in_progress' },
+  ]);
+
+  draft = advanceDraft(draft, {
+    type: 'tool_start',
+    toolCallId: 'c1',
+    toolName: 'run_command',
+    input: { CommandLine: 'makepkg -f', WaitMsBeforeAsync: 10000, toolSummary: 'Build package' },
+  }, 1100);
+  assert.equal(draft.toolCalls[0].startedAt, 1100);
+  assert.equal(draft.toolCalls[0].inputSummary, 'Build package · makepkg -f');
+
+  draft = advanceDraft(draft, {
+    type: 'tool_output',
+    toolCallId: 'c1',
+    toolName: 'run_command',
+    output: 'part-1\r\n',
+    mode: 'append',
+  }, 1200);
+  assert.equal(draft.toolCalls[0].outputSummary, 'part-1\n');
+
+  const bigTail = `${'A'.repeat(MAX_TOOL_OUTPUT_CHARS)}TAIL_OK`;
+  draft = advanceDraft(draft, {
+    type: 'tool_output',
+    toolCallId: 'c1',
+    toolName: 'run_command',
+    output: bigTail,
+    mode: 'replace',
+  }, 1300);
+  assert.match(draft.toolCalls[0].outputSummary ?? '', /^\.\.\. \(前 7 字符已省略\)\n/);
+  assert.ok(draft.toolCalls[0].outputSummary?.endsWith('TAIL_OK'));
+
+  draft = advanceDraft(draft, {
+    type: 'tool_end',
+    toolCallId: 'c1',
+    toolName: 'run_command',
+    outputSummary: '',
+    isError: false,
+  }, 1500);
+  assert.equal(draft.toolCalls[0].startedAt, 1100);
+  assert.equal(draft.toolCalls[0].finishedAt, 1500);
+  assert.ok(draft.toolCalls[0].outputSummary?.endsWith('TAIL_OK'));
+
+  // RoomHub persistence strips streaming timestamps from ChatMessage.toolCalls
+  const room = repos.rooms.create({ title: 'PersistClean', workspacePath, participants: ['agy'] }, 'default-personal');
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emit({ type: 'tool_start', toolCallId: 'k1', toolName: 'run_command', input: { CommandLine: 'echo hi' } });
+      emit({ type: 'tool_output', toolCallId: 'k1', toolName: 'run_command', output: 'hi\n', mode: 'append' });
+      emit({ type: 'tool_end', toolCallId: 'k1', toolName: 'run_command', outputSummary: 'hi', isError: false });
+      emit({ type: 'completed', finalText: 'done' });
+    },
+  });
+  hub.dispatchMessage(room.id, { content: '@agy run', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  const persisted = repos.messages.listByRoom(room.id).at(-1)!;
+  assert.deepEqual(persisted.toolCalls, [
+    { toolCallId: 'k1', toolName: 'run_command', status: 'completed', inputSummary: 'echo hi', outputSummary: 'hi' },
+  ]);
+});

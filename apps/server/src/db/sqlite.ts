@@ -1,0 +1,381 @@
+import { DEFAULT_PERSONAL_TOOLS } from '@l2y/shared';
+import Database from 'better-sqlite3';
+import type { AppConfig } from '../config.js';
+
+const LEGACY_PERSONAL_TOOLS = new Set([
+  'read_file',
+  'list_dir',
+  'search_text',
+  'git_status_diff',
+  'write_file',
+  'run_command',
+]);
+
+export type SqliteDb = Database.Database;
+
+export function initDatabase(config: AppConfig): SqliteDb {
+  const db = new Database(config.dbPath);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS personas (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      avatar TEXT,
+      system_prompt TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      base_url TEXT,
+      reasoning_effort TEXT,
+      temperature REAL,
+      max_steps INTEGER,
+      enabled_tools_json TEXT NOT NULL,
+      enabled_skills_json TEXT,
+      enabled_mcp_servers_json TEXT,
+      enabled_agents_json TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS skills (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'global',
+      workspace_path TEXT NOT NULL DEFAULT '',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_skills_scope_ws_slug
+      ON skills(scope, workspace_path, slug);
+
+    CREATE TABLE IF NOT EXISTS mcp_servers (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      transport TEXT NOT NULL DEFAULT 'stdio',
+      command TEXT,
+      args_json TEXT NOT NULL DEFAULT '[]',
+      env_json TEXT NOT NULL DEFAULT '{}',
+      cwd TEXT,
+      url TEXT,
+      headers_json TEXT NOT NULL DEFAULT '{}',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      approval_mode TEXT NOT NULL DEFAULT 'always',
+      timeout_ms INTEGER NOT NULL DEFAULT 30000,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_agents (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      avatar TEXT,
+      description TEXT NOT NULL DEFAULT '',
+      system_prompt TEXT NOT NULL DEFAULT '',
+      provider TEXT,
+      model TEXT,
+      base_url TEXT,
+      reasoning_effort TEXT,
+      temperature REAL,
+      max_steps INTEGER,
+      enabled_tools_json TEXT NOT NULL DEFAULT '[]',
+      enabled_skills_json TEXT,
+      enabled_mcp_servers_json TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS memories (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL,
+      workspace_path TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'note',
+      memory_key TEXT,
+      content TEXT NOT NULL,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'user',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_memories_scope_ws ON memories(scope, workspace_path, pinned DESC, updated_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_scope_ws_key
+      ON memories(scope, workspace_path, memory_key)
+      WHERE memory_key IS NOT NULL AND memory_key != '';
+
+    CREATE TABLE IF NOT EXISTS rooms (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      workspace_path TEXT NOT NULL,
+      default_persona_id TEXT NOT NULL,
+      participants_json TEXT NOT NULL,
+      auto_approve INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workspaces (
+      path TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      sender_type TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      target_agent TEXT,
+      content TEXT NOT NULL,
+      task_id TEXT,
+      artifact_ids_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS tasks (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      custom_agent_id TEXT,
+      workspace_path TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      input_artifact_ids_json TEXT NOT NULL,
+      external_session_id TEXT,
+      handoff_json TEXT,
+      status TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      summary TEXT,
+      error TEXT,
+      output_artifact_ids_json TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS artifacts (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      producer TEXT NOT NULL,
+      type TEXT NOT NULL,
+      mime_type TEXT,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS approvals (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      tool_name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER,
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_room_created ON messages(room_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_tasks_room_started ON tasks(room_id, started_at);
+    CREATE INDEX IF NOT EXISTS idx_artifacts_room_created ON artifacts(room_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at);
+
+    CREATE TABLE IF NOT EXISTS acp_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_id TEXT,
+      task_id TEXT,
+      external_session_id TEXT,
+      direction TEXT NOT NULL,
+      method TEXT,
+      session_update TEXT,
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_acp_messages_task_id ON acp_messages(task_id, id);
+    CREATE INDEX IF NOT EXISTS idx_acp_messages_room_id ON acp_messages(room_id, id);
+  `);
+
+  db.transaction(() => {
+    const columns = db.pragma('table_info(messages)') as Array<{ name: string }>;
+    for (const [name, type] of Object.entries({
+      reasoning: 'TEXT',
+      reasoning_duration_ms: 'INTEGER',
+      tool_calls_json: 'TEXT',
+      segments_json: 'TEXT',
+      questions_json: 'TEXT',
+    })) {
+      if (!columns.some((column) => column.name === name)) {
+        db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
+      }
+    }
+    const personaColumns = db.pragma('table_info(personas)') as Array<{ name: string }>;
+    for (const [name, type] of Object.entries({
+      reasoning_effort: 'TEXT',
+      temperature: 'REAL',
+      max_steps: 'INTEGER',
+      enabled_skills_json: 'TEXT',
+      enabled_mcp_servers_json: 'TEXT',
+      enabled_agents_json: 'TEXT',
+    })) {
+      if (!personaColumns.some((column) => column.name === name)) {
+        db.exec(`ALTER TABLE personas ADD COLUMN ${name} ${type}`);
+      }
+    }
+    const migratedToolsRow = db
+      .prepare("SELECT value FROM settings WHERE key = 'personal_tools_migrated_v2'")
+      .get() as { value: string } | undefined;
+    if (!migratedToolsRow) {
+      const defaultPersonaRow = db
+        .prepare("SELECT enabled_tools_json FROM personas WHERE id = 'default-personal'")
+        .get() as { enabled_tools_json: string } | undefined;
+      if (defaultPersonaRow) {
+        try {
+          const parsedTools = JSON.parse(defaultPersonaRow.enabled_tools_json) as unknown;
+          if (
+            Array.isArray(parsedTools)
+            && parsedTools.includes('read_file')
+            && parsedTools.every((toolName) => typeof toolName === 'string' && LEGACY_PERSONAL_TOOLS.has(toolName))
+          ) {
+            const merged = Array.from(new Set([...parsedTools, ...DEFAULT_PERSONAL_TOOLS]));
+            db.prepare('UPDATE personas SET enabled_tools_json = ?, updated_at = ? WHERE id = ?').run(
+              JSON.stringify(merged),
+              Date.now(),
+              'default-personal',
+            );
+          }
+        } catch {
+          // Ignore malformed JSON in legacy row
+        }
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('personal_tools_migrated_v2', '1', ?)",
+      ).run(Date.now());
+    }
+    const migratedToolsV3Row = db
+      .prepare("SELECT value FROM settings WHERE key = 'personal_tools_migrated_v3'")
+      .get() as { value: string } | undefined;
+    if (!migratedToolsV3Row) {
+      const defaultPersonaRow = db
+        .prepare("SELECT enabled_tools_json FROM personas WHERE id = 'default-personal'")
+        .get() as { enabled_tools_json: string } | undefined;
+      if (defaultPersonaRow) {
+        try {
+          const parsedTools = JSON.parse(defaultPersonaRow.enabled_tools_json) as unknown;
+          if (Array.isArray(parsedTools) && parsedTools.includes('read_file')) {
+            const merged = Array.from(new Set([...parsedTools, 'use_skill', 'delegate_agent']));
+            db.prepare('UPDATE personas SET enabled_tools_json = ?, updated_at = ? WHERE id = ?').run(
+              JSON.stringify(merged),
+              Date.now(),
+              'default-personal',
+            );
+          }
+        } catch {
+          // Ignore malformed JSON in legacy row
+        }
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('personal_tools_migrated_v3', '1', ?)",
+      ).run(Date.now());
+    }
+    const migratedToolsV4Row = db
+      .prepare("SELECT value FROM settings WHERE key = 'personal_tools_migrated_v4'")
+      .get() as { value: string } | undefined;
+    if (!migratedToolsV4Row) {
+      const defaultPersonaRow = db
+        .prepare("SELECT enabled_tools_json FROM personas WHERE id = 'default-personal'")
+        .get() as { enabled_tools_json: string } | undefined;
+      if (defaultPersonaRow) {
+        try {
+          const parsedTools = JSON.parse(defaultPersonaRow.enabled_tools_json) as unknown;
+          if (Array.isArray(parsedTools) && parsedTools.includes('read_file')) {
+            const merged = Array.from(
+              new Set([...parsedTools, 'web_search', 'web_fetch', 'generate_image']),
+            );
+            db.prepare('UPDATE personas SET enabled_tools_json = ?, updated_at = ? WHERE id = ?').run(
+              JSON.stringify(merged),
+              Date.now(),
+              'default-personal',
+            );
+          }
+        } catch {
+          // Ignore malformed JSON in legacy row
+        }
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('personal_tools_migrated_v4', '1', ?)",
+      ).run(Date.now());
+    }
+    const roomColumns = db.pragma('table_info(rooms)') as Array<{ name: string }>;
+    if (!roomColumns.some((column) => column.name === 'auto_approve')) {
+      db.exec('ALTER TABLE rooms ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0');
+    }
+    const taskColumns = db.pragma('table_info(tasks)') as Array<{ name: string }>;
+    if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'handoff_json')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN handoff_json TEXT');
+    }
+    if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'custom_agent_id')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN custom_agent_id TEXT');
+    }
+    const artifactColumns = db.pragma('table_info(artifacts)') as Array<{ name: string }>;
+    if (artifactColumns.length > 0 && !artifactColumns.some((column) => column.name === 'mime_type')) {
+      db.exec('ALTER TABLE artifacts ADD COLUMN mime_type TEXT');
+    }
+    db.exec(`
+      INSERT OR IGNORE INTO workspaces (path, created_at, updated_at)
+      SELECT workspace_path, MIN(created_at), MAX(updated_at)
+      FROM rooms
+      WHERE workspace_path != ''
+      GROUP BY workspace_path
+    `);
+  })();
+
+  seedDefaultPersona(db, config);
+  return db;
+}
+
+function seedDefaultPersona(db: SqliteDb, config: AppConfig): void {
+  const countRow = db.prepare('SELECT COUNT(*) AS count FROM personas').get() as { count: number };
+  if (countRow.count > 0) return;
+
+  const now = Date.now();
+  const defaultTools = [...DEFAULT_PERSONAL_TOOLS];
+
+  db.prepare(`
+    INSERT INTO personas (
+      id, name, avatar, system_prompt, provider, model, base_url, enabled_tools_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    'default-personal',
+    '嘻阳',
+    '🐱',
+    '你是主人本地个人助手 l2y（默认人设：嘻阳）。你严谨、友善、注重结果确定性：优先读取与检索本地上下文，局部修改优先使用 edit_file；遇到重要偏好、项目约定或持久事实，主动用 remember/recall_memory 管理长期记忆；当需求存在关键歧义时，用 ask_question 向主人确认；需要大段编码或深度重构时，可结合工作区上下文交给 @codex 或 @agy 协同。',
+    config.defaultProvider,
+    config.defaultModel,
+    null,
+    JSON.stringify(defaultTools),
+    now,
+    now,
+  );
+}

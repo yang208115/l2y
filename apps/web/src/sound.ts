@@ -1,0 +1,224 @@
+import { useCallback, useEffect, useState } from 'react';
+
+export type NotificationSoundKind = 'approval' | 'question' | 'done' | 'error';
+export const DEFAULT_SOUND_ENABLED = true;
+
+const STORAGE_KEY = 'l2y.sound-enabled';
+const COOLDOWN_MS = 400;
+const soundListeners = new Set<(enabled: boolean) => void>();
+
+interface ToneSpec {
+  freq: number;
+  startOffset: number;
+  duration: number;
+  peakGain: number;
+  type: OscillatorType;
+}
+
+const SOUND_PATTERNS: Record<NotificationSoundKind, ToneSpec[]> = {
+  approval: [
+    { freq: 587.33, startOffset: 0, duration: 0.16, peakGain: 0.14, type: 'triangle' },
+    { freq: 587.33, startOffset: 0, duration: 0.16, peakGain: 0.05, type: 'sine' },
+    { freq: 880, startOffset: 0.11, duration: 0.27, peakGain: 0.16, type: 'triangle' },
+    { freq: 880, startOffset: 0.11, duration: 0.27, peakGain: 0.06, type: 'sine' },
+  ],
+  question: [
+    { freq: 523.25, startOffset: 0, duration: 0.14, peakGain: 0.12, type: 'sine' },
+    { freq: 659.25, startOffset: 0.1, duration: 0.22, peakGain: 0.14, type: 'sine' },
+  ],
+  done: [
+    { freq: 659.25, startOffset: 0, duration: 0.12, peakGain: 0.09, type: 'sine' },
+    { freq: 783.99, startOffset: 0.09, duration: 0.19, peakGain: 0.1, type: 'sine' },
+  ],
+  error: [
+    { freq: 440, startOffset: 0, duration: 0.14, peakGain: 0.1, type: 'sine' },
+    { freq: 329.63, startOffset: 0.11, duration: 0.21, peakGain: 0.11, type: 'sine' },
+  ],
+};
+
+interface WebkitWindow extends Window {
+  webkitAudioContext?: typeof AudioContext;
+}
+
+let sharedAudioCtx: AudioContext | null = null;
+let unlockListenersAttached = false;
+const lastPlayedAt = new Map<NotificationSoundKind, number>();
+
+function readStoredSoundEnabled(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function writeStoredSoundEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors when site data is blocked.
+  }
+}
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+    return sharedAudioCtx;
+  }
+  const AudioCtx = window.AudioContext ?? (window as WebkitWindow).webkitAudioContext;
+  if (!AudioCtx) return null;
+  try {
+    sharedAudioCtx = new AudioCtx();
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function unlockAudio(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+}
+
+function ensureAudioUnlockListeners(): void {
+  if (typeof window === 'undefined' || unlockListenersAttached) return;
+  unlockListenersAttached = true;
+
+  const onUserGesture = () => {
+    unlockAudio();
+    if (sharedAudioCtx?.state === 'running') {
+      window.removeEventListener('pointerdown', onUserGesture, true);
+      window.removeEventListener('keydown', onUserGesture, true);
+    }
+  };
+
+  window.addEventListener('pointerdown', onUserGesture, { capture: true, passive: true });
+  window.addEventListener('keydown', onUserGesture, { capture: true, passive: true });
+}
+
+function scheduleTone(ctx: AudioContext, baseTime: number, tone: ToneSpec): void {
+  const startTime = baseTime + tone.startOffset;
+  const attackEnd = startTime + 0.008;
+  const stopTime = startTime + tone.duration;
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+
+  osc.type = tone.type;
+  osc.frequency.setValueAtTime(tone.freq, startTime);
+
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.linearRampToValueAtTime(tone.peakGain, attackEnd);
+  gain.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+
+  osc.onended = () => {
+    osc.disconnect();
+    gain.disconnect();
+  };
+
+  osc.start(startTime);
+  osc.stop(stopTime + 0.01);
+}
+
+function playPattern(ctx: AudioContext, kind: NotificationSoundKind): void {
+  const baseTime = ctx.currentTime + 0.01;
+  for (const tone of SOUND_PATTERNS[kind]) {
+    scheduleTone(ctx, baseTime, tone);
+  }
+}
+
+/**
+ * Plays a short Web Audio chime for approval, question, completion, or error events.
+ */
+export function playNotificationSound(
+  kind: NotificationSoundKind,
+  options?: { force?: boolean },
+): void {
+  if (!options?.force && !readStoredSoundEnabled()) return;
+
+  const now = Date.now();
+  const prev = lastPlayedAt.get(kind) ?? 0;
+  if (!options?.force && now - prev < COOLDOWN_MS) return;
+
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  lastPlayedAt.set(kind, now);
+
+  if (ctx.state === 'suspended') {
+    void ctx
+      .resume()
+      .then(() => {
+        if (ctx.state === 'running') {
+          playPattern(ctx, kind);
+        }
+      })
+      .catch(() => {});
+    return;
+  }
+
+  if (ctx.state === 'running') {
+    playPattern(ctx, kind);
+  }
+}
+
+/**
+ * Manages the user's notification sound preference and unlocks browser audio on first interaction,
+ * synchronizing changes across all components in the current tab and across storage events.
+ */
+export function useSoundEnabled(): {
+  enabled: boolean;
+  setEnabled: (next: boolean, options?: { playPreview?: boolean }) => void;
+  toggle: () => void;
+} {
+  const [enabled, setEnabledState] = useState<boolean>(readStoredSoundEnabled);
+
+  useEffect(() => {
+    ensureAudioUnlockListeners();
+  }, []);
+
+  useEffect(() => {
+    const onSync = (next: boolean) => {
+      setEnabledState(next);
+    };
+    soundListeners.add(onSync);
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEY) {
+        const next = readStoredSoundEnabled();
+        for (const listener of soundListeners) {
+          listener(next);
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      soundListeners.delete(onSync);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const setEnabled = useCallback((next: boolean, options?: { playPreview?: boolean }) => {
+    writeStoredSoundEnabled(next);
+    if (next && options?.playPreview !== false) {
+      unlockAudio();
+      playNotificationSound('approval', { force: true });
+    }
+    for (const listener of soundListeners) {
+      listener(next);
+    }
+  }, []);
+
+  const toggle = useCallback(() => {
+    const next = !readStoredSoundEnabled();
+    setEnabled(next);
+  }, [setEnabled]);
+
+  return { enabled, setEnabled, toggle };
+}
