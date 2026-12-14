@@ -17,6 +17,7 @@ import {
   type Artifact,
   type CustomAgent,
   type Persona,
+  type QueuedMessage,
   type ReasoningEffort,
   type Room,
   type Skill,
@@ -48,6 +49,7 @@ import { folderName, formatBytes } from '../format.js';
 import { AgyModelPicker } from './AgyModelPicker.js';
 import { BrandMark } from './Avatar.js';
 import { PersonaPicker } from './PersonaPicker.js';
+import { QueuedMessagesPanel } from './QueuedMessagesPanel.js';
 import { ReasoningSlider } from './ReasoningSlider.js';
 
 interface Props {
@@ -78,6 +80,17 @@ interface Props {
   onLoadAgyModels?: (refresh?: boolean) => Promise<void>;
   onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
   onCancel?: () => Promise<void>;
+  runningAgent?: AgentKind;
+  queuedMessages?: QueuedMessage[];
+  onEnqueue?: (
+    content: string,
+    targetAgent: AgentKind | undefined,
+    artifactIds: string[],
+    files: File[],
+  ) => Promise<void>;
+  onSendQueuedNow?: (queuedId: string) => Promise<void>;
+  onEditQueued?: (queuedId: string, content: string) => Promise<void>;
+  onDeleteQueued?: (queuedId: string) => Promise<void>;
   restoreDraft?: { id: number; content: string; artifactIds: string[] };
   onSend: (
     content: string,
@@ -162,7 +175,13 @@ export function MessageComposer({
   empty,
   artifacts,
   onCancel,
+  runningAgent,
   onSend,
+  queuedMessages,
+  onEnqueue,
+  onSendQueuedNow,
+  onEditQueued,
+  onDeleteQueued,
   onSettings,
   onOpenAgents,
   onOpenSkills,
@@ -187,6 +206,7 @@ export function MessageComposer({
   const [dragging, setDragging] = useState(false);
   const [picker, setPicker] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [hint, setHint] = useState('');
   const [acDismissed, setAcDismissed] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
@@ -444,23 +464,34 @@ export function MessageComposer({
   }
 
   const canSubmit = Boolean(content.trim() || pendingFiles.length > 0 || ids.length > 0);
+  const isRunning = Boolean(onCancel);
+
+  async function handleCancel() {
+    if (!onCancel || cancelling) return;
+    setCancelling(true);
+    try {
+      await onCancel();
+    } catch {
+      // Session shows the error banner.
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   async function submit() {
     if (busy) return;
+    const text = content.trim();
+    if (!text && pendingFiles.length === 0 && ids.length === 0) return;
+    const target = builtInMention ?? (activeCustomMention ? 'personal' : bound ? selectedAgent : 'personal');
+    const files = pendingFiles.map((item) => item.file);
     setBusy(true);
     try {
-      if (onCancel) {
-        await onCancel();
-        return;
+      if (isRunning && onEnqueue) {
+        await onEnqueue(text, target, ids, files);
+      } else {
+        if (isRunning) return;
+        await onSend(text, target, ids, files);
       }
-      const text = content.trim();
-      if (!text && pendingFiles.length === 0 && ids.length === 0) return;
-      await onSend(
-        text,
-        builtInMention ?? (activeCustomMention ? 'personal' : bound ? selectedAgent : 'personal'),
-        ids,
-        pendingFiles.map((item) => item.file),
-      );
       setContent('');
       setIds([]);
       clearPendingFiles();
@@ -502,6 +533,19 @@ export function MessageComposer({
               )}
             </div>
           </div>
+        )}
+
+        {queuedMessages && queuedMessages.length > 0 && onSendQueuedNow && onEditQueued && onDeleteQueued && (
+          <QueuedMessagesPanel
+            items={queuedMessages}
+            isRunning={isRunning}
+            runningAgent={runningAgent}
+            artifacts={artifacts}
+            customAgents={customAgents}
+            onSendNow={onSendQueuedNow}
+            onEdit={onEditQueued}
+            onDelete={onDeleteQueued}
+          />
         )}
 
         <form
@@ -624,9 +668,11 @@ export function MessageComposer({
             value={content}
             readOnly={busy}
             placeholder={
-              bound
-                ? `给 @${activeAgent} 发消息（支持 /技能 或 @智能体 快捷补全）...`
-                : '随便问点什么，输入 / 调用技能、@ 召唤自定义 Agent，支持 Ctrl+V 粘贴文件...'
+              isRunning && onEnqueue
+                ? 'Agent 正在处理中，输入消息将在当前任务完成后自动发送...'
+                : bound
+                  ? `给 @${activeAgent} 发消息（支持 /技能 或 @智能体 快捷补全）...`
+                  : '随便问点什么，输入 / 调用技能、@ 召唤自定义 Agent，支持 Ctrl+V 粘贴文件...'
             }
             onPaste={handlePaste}
             onChange={(e) => {
@@ -662,7 +708,7 @@ export function MessageComposer({
               if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
                 e.preventDefault();
                 if (!busy) stash();
-              } else if (e.key === 'Enter' && !e.shiftKey && !onCancel) {
+              } else if (e.key === 'Enter' && !e.shiftKey && (!isRunning || onEnqueue)) {
                 e.preventDefault();
                 formRef.current?.requestSubmit();
               }
@@ -777,23 +823,24 @@ export function MessageComposer({
                 </button>
               )}
 
-              {onCancel ? (
+              {onCancel && (
                 <button
                   type="button"
                   className="send-btn stop"
                   title="停止任务"
                   aria-label="停止任务"
-                  disabled={busy}
-                  onClick={() => void submit()}
+                  disabled={cancelling}
+                  onClick={() => void handleCancel()}
                 >
                   <Square size={14} fill="currentColor" />
                 </button>
-              ) : (
+              )}
+              {(!onCancel || onEnqueue) && (
                 <button
                   type="submit"
                   className="send-btn"
-                  title="发送消息"
-                  aria-label="发送消息"
+                  title={isRunning ? '加入排队（当前任务完成后自动发送）' : '发送消息'}
+                  aria-label={isRunning ? '加入排队发送' : '发送消息'}
                   disabled={busy || !canSubmit}
                 >
                   <ArrowUp size={17} strokeWidth={2.4} />
@@ -804,7 +851,12 @@ export function MessageComposer({
         </form>
 
         <div className="composer-hint">
-          <span>{hint || 'Enter 发送，Shift+Enter 换行，输入 / 选技能、@ 选智能体，Ctrl+V 粘贴文件'}</span>
+          <span>
+            {hint ||
+              (isRunning && onEnqueue
+                ? 'Enter 加入排队（当前任务完成后自动发送），Shift+Enter 换行，输入 / 选技能、@ 选智能体'
+                : 'Enter 发送，Shift+Enter 换行，输入 / 选技能、@ 选智能体，Ctrl+V 粘贴文件')}
+          </span>
           <div className="composer-hint-right">
             {activeSlashSkill && <span>将激活技能 /{activeSlashSkill.slug}</span>}
             {builtInMention && <span>将直接发送给 @{builtInMention}</span>}

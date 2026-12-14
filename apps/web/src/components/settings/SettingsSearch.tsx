@@ -1,4 +1,9 @@
-import type { Persona, ProviderSettingsStatus, SiwcAuthStatus } from '@l2y/shared';
+import type {
+  Persona,
+  ProviderSettingsStatus,
+  SiwcAuthStatus,
+  UtilityAiSettingsStatus,
+} from '@l2y/shared';
 import { ArrowRight, SearchX } from 'lucide-react';
 import type { AgentsHealthState } from './CollaboratorsPanel.js';
 import {
@@ -7,6 +12,7 @@ import {
   ThemeSettingControl,
 } from './GeneralSettings.js';
 import { MaxHandoffsControl } from './MaxHandoffsControl.js';
+import { PetSettingsControl } from './PetSettingsControl.js';
 import {
   ApiKeyInlineControl,
   OpenaiBaseUrlInlineControl,
@@ -27,6 +33,7 @@ interface SettingsSearchProps {
   onChangeDefaultPersona: (personaId: string) => Promise<void> | void;
   providerStatus?: ProviderSettingsStatus;
   onProviderStatusUpdated: (next: ProviderSettingsStatus) => void;
+  utilityAiStatus?: UtilityAiSettingsStatus;
   siwcStatus: SiwcAuthStatus | null;
   health?: AgentsHealthState;
   onRefreshHealth: () => void | Promise<void>;
@@ -45,6 +52,7 @@ export function SettingsSearch({
   onChangeDefaultPersona,
   providerStatus,
   onProviderStatusUpdated,
+  utilityAiStatus,
   siwcStatus,
   health,
   onRefreshHealth,
@@ -108,6 +116,14 @@ export function SettingsSearch({
       }
       return siwcStatus.connected ? '待授权订阅额度' : '未登录';
     }
+    if (entry.id === 'utility-ai' && utilityAiStatus) {
+      if (!utilityAiStatus.configured) return '未配置模型或密钥';
+      const enabled: string[] = [];
+      if (utilityAiStatus.translateReasoning) enabled.push('思考翻译');
+      if (utilityAiStatus.translatePlan) enabled.push('计划翻译');
+      if (utilityAiStatus.autoTitleOnPlan) enabled.push('计划生成标题');
+      return `${utilityAiStatus.provider} (${utilityAiStatus.model})${enabled.length ? ` · 已开 ${enabled.join(' / ')}` : ''}`;
+    }
     if (entry.id === 'collab-status' && health?.agents) {
       return health.agents
         .map((a) => `@${a.kind} ${a.ok ? '可用' : '不可用'}`)
@@ -122,6 +138,8 @@ export function SettingsSearch({
         return <ThemeSettingControl compact />;
       case 'sound':
         return <SoundSettingControl />;
+      case 'pets':
+        return <PetSettingsControl compact />;
       case 'default_persona':
         return (
           <DefaultPersonaSettingControl

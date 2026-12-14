@@ -1,4 +1,12 @@
-import { truncateToolOutput, type AgentEvent } from '@l2y/shared';
+import {
+  addTokenUsage,
+  couldBeCodexDirectivePrefix,
+  normalizeCodexUsage,
+  stripCodexDirectives,
+  truncateToolOutput,
+  type AgentEvent,
+  type TokenUsage,
+} from '@l2y/shared';
 import { firstString, object, type JsonObject } from './process.js';
 
 const tools = new Set([
@@ -9,9 +17,11 @@ const tools = new Set([
 export class CodexStream {
   text = '';
   failure = '';
+  private usage?: TokenUsage;
   private sessionId = '';
   private lastMessageId = '';
   private readonly partial = new Map<string, string>();
+  private readonly emitted = new Map<string, string>();
 
   constructor(private readonly emit: (event: AgentEvent) => void) {}
 
@@ -30,6 +40,11 @@ export class CodexStream {
     if (type === 'turn.completed') {
       // A transient connection error may have been retried successfully.
       this.failure = '';
+      const turnUsage = normalizeCodexUsage(event.usage);
+      if (turnUsage) {
+        this.usage = this.usage ? addTokenUsage(this.usage, turnUsage) : turnUsage;
+        this.emit({ type: 'usage_updated', usage: this.usage });
+      }
       return;
     }
 
@@ -42,17 +57,40 @@ export class CodexStream {
       (message && (type === 'item.updated' || type === 'item.delta'))) {
       const delta = typeof event.delta === 'string' ? event.delta : item.delta ?? object(event.delta).text;
       if (typeof delta === 'string') {
-        this.partial.set(itemId, (this.partial.get(itemId) ?? '') + delta);
-        this.append(itemId, delta);
+        const nextRaw = (this.partial.get(itemId) ?? '') + delta;
+        this.partial.set(itemId, nextRaw);
+        const lastLine = nextRaw.slice(nextRaw.lastIndexOf('\n') + 1);
+        if (couldBeCodexDirectivePrefix(lastLine)) return;
+        const sanitized = stripCodexDirectives(nextRaw);
+        const already = this.emitted.get(itemId) ?? '';
+        if (sanitized.length > already.length && sanitized.startsWith(already)) {
+          const chunk = sanitized.slice(already.length);
+          this.emitted.set(itemId, sanitized);
+          this.append(itemId, chunk);
+        }
       }
       return;
     }
     if ((message && type === 'item.completed') || type === 'agent_message' || type === 'assistant_message') {
-      const text = firstString(item.text, event.text, event.message);
-      const previous = this.partial.get(itemId) ?? this.partial.get('') ?? '';
+      const rawText = firstString(item.text, event.text, event.message);
+      const sanitized = stripCodexDirectives(rawText);
+      const already = this.emitted.get(itemId) ?? this.emitted.get('') ?? '';
       this.partial.delete(itemId);
       this.partial.delete('');
-      this.append(itemId, text.startsWith(previous) ? text.slice(previous.length) : text);
+      this.emitted.delete(itemId);
+      this.emitted.delete('');
+      if (!sanitized) return;
+      let remaining: string;
+      if (!already) {
+        remaining = sanitized;
+      } else if (sanitized.startsWith(already)) {
+        remaining = sanitized.slice(already.length);
+      } else if (already.startsWith(sanitized)) {
+        remaining = '';
+      } else {
+        remaining = sanitized;
+      }
+      this.append(itemId, remaining);
       return;
     }
 

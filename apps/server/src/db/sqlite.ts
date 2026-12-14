@@ -1,4 +1,4 @@
-import { DEFAULT_PERSONAL_TOOLS } from '@l2y/shared';
+import { DEFAULT_PERSONAL_TOOLS, extractAgyUsageFromAcpRecords } from '@l2y/shared';
 import Database from 'better-sqlite3';
 import type { AppConfig } from '../config.js';
 
@@ -120,6 +120,7 @@ export function initDatabase(config: AppConfig): SqliteDb {
     CREATE TABLE IF NOT EXISTS rooms (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
+      title_source TEXT NOT NULL DEFAULT 'first_message',
       workspace_path TEXT NOT NULL,
       default_persona_id TEXT NOT NULL,
       participants_json TEXT NOT NULL,
@@ -156,6 +157,7 @@ export function initDatabase(config: AppConfig): SqliteDb {
       prompt TEXT NOT NULL,
       input_artifact_ids_json TEXT NOT NULL,
       external_session_id TEXT,
+      usage_json TEXT,
       handoff_json TEXT,
       status TEXT NOT NULL,
       round INTEGER NOT NULL,
@@ -201,6 +203,21 @@ export function initDatabase(config: AppConfig): SqliteDb {
     CREATE INDEX IF NOT EXISTS idx_artifacts_room_created ON artifacts(room_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at);
 
+    CREATE TABLE IF NOT EXISTS queued_messages (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      content TEXT NOT NULL,
+      target_agent TEXT,
+      custom_agent_id TEXT,
+      input_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+      position INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_queued_messages_room_pos
+      ON queued_messages(room_id, position ASC, created_at ASC);
+
     CREATE TABLE IF NOT EXISTS acp_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       room_id TEXT,
@@ -221,6 +238,7 @@ export function initDatabase(config: AppConfig): SqliteDb {
     const columns = db.pragma('table_info(messages)') as Array<{ name: string }>;
     for (const [name, type] of Object.entries({
       reasoning: 'TEXT',
+      reasoning_translated: 'TEXT',
       reasoning_duration_ms: 'INTEGER',
       tool_calls_json: 'TEXT',
       segments_json: 'TEXT',
@@ -331,12 +349,76 @@ export function initDatabase(config: AppConfig): SqliteDb {
     if (!roomColumns.some((column) => column.name === 'auto_approve')) {
       db.exec('ALTER TABLE rooms ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0');
     }
+    if (!roomColumns.some((column) => column.name === 'title_source')) {
+      db.exec("ALTER TABLE rooms ADD COLUMN title_source TEXT NOT NULL DEFAULT 'first_message'");
+    }
     const taskColumns = db.pragma('table_info(tasks)') as Array<{ name: string }>;
     if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'handoff_json')) {
       db.exec('ALTER TABLE tasks ADD COLUMN handoff_json TEXT');
     }
     if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'custom_agent_id')) {
       db.exec('ALTER TABLE tasks ADD COLUMN custom_agent_id TEXT');
+    }
+    if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'usage_json')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN usage_json TEXT');
+    }
+    const backfilledUsageRow = db
+      .prepare("SELECT value FROM settings WHERE key = 'task_usage_backfilled_v1'")
+      .get() as { value: string } | undefined;
+    if (!backfilledUsageRow) {
+      const pendingAgyTasks = db
+        .prepare("SELECT id FROM tasks WHERE agent = 'agy' AND usage_json IS NULL")
+        .all() as Array<{ id: string }>;
+      if (pendingAgyTasks.length > 0) {
+        const taskIdSet = new Set(pendingAgyTasks.map((t) => t.id));
+        const acpRows = db
+          .prepare(
+            `SELECT task_id, method, session_update, payload_json
+             FROM acp_messages
+             WHERE task_id IS NOT NULL
+               AND (session_update = 'usage_update' OR (method IS NULL AND payload_json LIKE '%usage%'))
+             ORDER BY id ASC`,
+          )
+          .all() as Array<{
+            task_id: string;
+            method: string | null;
+            session_update: string | null;
+            payload_json: string;
+          }>;
+
+        const grouped = new Map<
+          string,
+          Array<{ method?: string | null; sessionUpdate?: string | null; payload: unknown }>
+        >();
+        for (const row of acpRows) {
+          if (!taskIdSet.has(row.task_id)) continue;
+          try {
+            const payload = JSON.parse(row.payload_json) as unknown;
+            const list = grouped.get(row.task_id) ?? [];
+            list.push({
+              method: row.method,
+              sessionUpdate: row.session_update,
+              payload,
+            });
+            grouped.set(row.task_id, list);
+          } catch {
+            // Ignore malformed legacy ACP payload
+          }
+        }
+
+        const updateStmt = db.prepare(
+          'UPDATE tasks SET usage_json = ? WHERE id = ? AND usage_json IS NULL',
+        );
+        for (const [taskId, records] of grouped) {
+          const usage = extractAgyUsageFromAcpRecords(records);
+          if (usage) {
+            updateStmt.run(JSON.stringify(usage), taskId);
+          }
+        }
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('task_usage_backfilled_v1', '1', ?)",
+      ).run(Date.now());
     }
     const artifactColumns = db.pragma('table_info(artifacts)') as Array<{ name: string }>;
     if (artifactColumns.length > 0 && !artifactColumns.some((column) => column.name === 'mime_type')) {

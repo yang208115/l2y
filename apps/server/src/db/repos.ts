@@ -4,6 +4,7 @@ import {
   type AcpMessageRecord,
   type AgentHandoff,
   type AgentKind,
+  type AgentTokenStats,
   type ApprovalRequest,
   type ApprovalStatus,
   type Artifact,
@@ -15,6 +16,7 @@ import {
   type CreateRoomInput,
   type CreateSkillInput,
   type CustomAgent,
+  type ExternalSessionBinding,
   type McpApprovalMode,
   type McpServer,
   type McpTransport,
@@ -22,15 +24,21 @@ import {
   type MemoryCategory,
   type MemoryScope,
   type MemorySource,
+  type MessageSegment,
   type Persona,
   type ProviderKind,
+  type QueuedMessage,
   type ReasoningEffort,
   ReasoningEffortSchema,
   type Room,
+  type RoomSessionStats,
   type Skill,
   type SkillScope,
+  type StreamingToolCall,
   type Task,
   type TaskStatus,
+  type TaskTokenSummary,
+  type TokenUsage,
   type UpdateCustomAgentInput,
   type UpdateMcpServerInput,
   type UpdateMemoryInput,
@@ -127,9 +135,16 @@ interface MemoryRow {
   updated_at: number;
 }
 
+export type RoomTitleSource = 'default' | 'first_message' | 'ai' | 'manual';
+
+export function isDefaultRoomTitle(title: string): boolean {
+  return title === 'New session' || title === '新对话' || title === '新会话';
+}
+
 interface RoomRow {
   id: string;
   title: string;
+  title_source?: string | null;
   workspace_path: string;
   default_persona_id: string;
   participants_json: string;
@@ -152,6 +167,7 @@ interface MessageRow {
   target_agent: string | null;
   content: string;
   reasoning: string | null;
+  reasoning_translated: string | null;
   reasoning_duration_ms: number | null;
   tool_calls_json: string | null;
   segments_json: string | null;
@@ -159,6 +175,18 @@ interface MessageRow {
   task_id: string | null;
   artifact_ids_json: string;
   created_at: number;
+}
+
+interface QueuedMessageRow {
+  id: string;
+  room_id: string;
+  content: string;
+  target_agent: string | null;
+  custom_agent_id: string | null;
+  input_artifact_ids_json: string;
+  position: number;
+  created_at: number;
+  updated_at: number;
 }
 
 interface AcpMessageRow {
@@ -182,6 +210,7 @@ interface TaskRow {
   prompt: string;
   input_artifact_ids_json: string;
   external_session_id: string | null;
+  usage_json: string | null;
   handoff_json: string | null;
   status: string;
   round: number;
@@ -398,6 +427,7 @@ function mapMessage(row: MessageRow): ChatMessage {
     targetAgent: (row.target_agent ?? undefined) as AgentKind | undefined,
     content: row.content,
     reasoning: row.reasoning ?? undefined,
+    ...(row.reasoning_translated ? { reasoningTranslated: row.reasoning_translated } : {}),
     reasoningDurationMs: row.reasoning_duration_ms ?? undefined,
     toolCalls: row.tool_calls_json ? JSON.parse(row.tool_calls_json) : undefined,
     segments: row.segments_json ? JSON.parse(row.segments_json) : undefined,
@@ -405,6 +435,19 @@ function mapMessage(row: MessageRow): ChatMessage {
     taskId: row.task_id ?? undefined,
     artifactIds: JSON.parse(row.artifact_ids_json) as string[],
     createdAt: row.created_at,
+  };
+}
+
+function mapQueuedMessage(row: QueuedMessageRow): QueuedMessage {
+  return {
+    id: row.id,
+    roomId: row.room_id,
+    content: row.content,
+    targetAgent: (row.target_agent ?? undefined) as AgentKind | undefined,
+    customAgentId: row.custom_agent_id ?? undefined,
+    inputArtifactIds: parseOptionalStringArray(row.input_artifact_ids_json) ?? [],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -423,6 +466,14 @@ function mapAcpMessage(row: AcpMessageRow): AcpMessageRecord {
 }
 
 function mapTask(row: TaskRow): Task {
+  let usage: TokenUsage | undefined;
+  if (row.usage_json) {
+    try {
+      usage = JSON.parse(row.usage_json) as TokenUsage;
+    } catch {
+      usage = undefined;
+    }
+  }
   return {
     id: row.id,
     roomId: row.room_id,
@@ -432,6 +483,7 @@ function mapTask(row: TaskRow): Task {
     prompt: row.prompt,
     inputArtifactIds: JSON.parse(row.input_artifact_ids_json) as string[],
     externalSessionId: row.external_session_id ?? undefined,
+    ...(usage ? { usage } : {}),
     handoff: row.handoff_json ? (JSON.parse(row.handoff_json) as AgentHandoff) : undefined,
     status: row.status as TaskStatus,
     round: row.round,
@@ -676,18 +728,21 @@ export class RoomRepo {
   create(input: CreateRoomInput, fallbackPersonaId: string): Room {
     const now = Date.now();
     const id = crypto.randomUUID();
+    const title = input.title ?? 'New session';
+    const titleSource: RoomTitleSource = isDefaultRoomTitle(title) ? 'default' : 'manual';
     const defaultPersonaId = input.defaultPersonaId ?? fallbackPersonaId;
     const workspacePath = input.workspacePath ?? '';
     this.db.transaction(() => {
       this.db
         .prepare(`
           INSERT INTO rooms (
-            id, title, workspace_path, default_persona_id, participants_json, auto_approve, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            id, title, title_source, workspace_path, default_persona_id, participants_json, auto_approve, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           id,
-          input.title ?? 'New session',
+          title,
+          titleSource,
           workspacePath,
           defaultPersonaId,
           JSON.stringify(input.participants ?? ['personal', 'codex', 'agy']),
@@ -702,7 +757,11 @@ export class RoomRepo {
     return this.getById(id)!;
   }
 
-  update(id: string, input: UpdateRoomInput): Room | undefined {
+  update(
+    id: string,
+    input: UpdateRoomInput,
+    options?: { titleSource?: RoomTitleSource },
+  ): Room | undefined {
     const existing = this.getById(id);
     if (!existing) return undefined;
 
@@ -715,29 +774,67 @@ export class RoomRepo {
       autoApprove: input.autoApprove ?? existing.autoApprove,
       updatedAt: Date.now(),
     };
+    const nextTitleSource =
+      input.title !== undefined
+        ? (options?.titleSource ?? 'manual')
+        : undefined;
 
     this.db.transaction(() => {
-      this.db
-        .prepare(`
-          UPDATE rooms
-          SET title = ?, workspace_path = ?, default_persona_id = ?, participants_json = ?, auto_approve = ?, updated_at = ?
-          WHERE id = ?
-        `)
-        .run(
-          updated.title,
-          updated.workspacePath,
-          updated.defaultPersonaId,
-          JSON.stringify(updated.participants),
-          updated.autoApprove ? 1 : 0,
-          updated.updatedAt,
-          id,
-        );
+      if (nextTitleSource !== undefined) {
+        this.db
+          .prepare(`
+            UPDATE rooms
+            SET title = ?, title_source = ?, workspace_path = ?, default_persona_id = ?, participants_json = ?, auto_approve = ?, updated_at = ?
+            WHERE id = ?
+          `)
+          .run(
+            updated.title,
+            nextTitleSource,
+            updated.workspacePath,
+            updated.defaultPersonaId,
+            JSON.stringify(updated.participants),
+            updated.autoApprove ? 1 : 0,
+            updated.updatedAt,
+            id,
+          );
+      } else {
+        this.db
+          .prepare(`
+            UPDATE rooms
+            SET title = ?, workspace_path = ?, default_persona_id = ?, participants_json = ?, auto_approve = ?, updated_at = ?
+            WHERE id = ?
+          `)
+          .run(
+            updated.title,
+            updated.workspacePath,
+            updated.defaultPersonaId,
+            JSON.stringify(updated.participants),
+            updated.autoApprove ? 1 : 0,
+            updated.updatedAt,
+            id,
+          );
+      }
       if (updated.workspacePath) {
         new WorkspaceRepo(this.db).upsert(updated.workspacePath, updated.updatedAt);
       }
     })();
 
     return updated;
+  }
+
+  getTitleSource(id: string): RoomTitleSource {
+    const row = this.db
+      .prepare('SELECT title_source FROM rooms WHERE id = ?')
+      .get(id) as { title_source?: string | null } | undefined;
+    const raw = row?.title_source;
+    if (raw === 'default' || raw === 'first_message' || raw === 'ai' || raw === 'manual') {
+      return raw;
+    }
+    return 'first_message';
+  }
+
+  setTitleSource(id: string, source: RoomTitleSource): void {
+    this.db.prepare('UPDATE rooms SET title_source = ? WHERE id = ?').run(source, id);
   }
 
   touch(id: string): void {
@@ -783,6 +880,7 @@ export class MessageRepo {
       targetAgent: msg.targetAgent,
       content: msg.content,
       reasoning: msg.reasoning,
+      ...(msg.reasoningTranslated ? { reasoningTranslated: msg.reasoningTranslated } : {}),
       reasoningDurationMs: msg.reasoningDurationMs,
       toolCalls: msg.toolCalls,
       segments: msg.segments,
@@ -796,8 +894,8 @@ export class MessageRepo {
       .prepare(`
         INSERT INTO messages (
           id, room_id, sender_type, sender_name, target_agent, content, task_id, artifact_ids_json,
-          created_at, reasoning, reasoning_duration_ms, tool_calls_json, segments_json, questions_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          created_at, reasoning, reasoning_translated, reasoning_duration_ms, tool_calls_json, segments_json, questions_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         created.id,
@@ -810,6 +908,7 @@ export class MessageRepo {
         JSON.stringify(created.artifactIds),
         created.createdAt,
         created.reasoning ?? null,
+        created.reasoningTranslated ?? null,
         created.reasoningDurationMs ?? null,
         created.toolCalls ? JSON.stringify(created.toolCalls) : null,
         created.segments ? JSON.stringify(created.segments) : null,
@@ -817,6 +916,30 @@ export class MessageRepo {
       );
 
     return created;
+  }
+
+  updateTranslations(
+    id: string,
+    patch: { segments?: MessageSegment[]; reasoningTranslated?: string },
+  ): ChatMessage | undefined {
+    const setClauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (patch.segments !== undefined) {
+      setClauses.push('segments_json = ?');
+      params.push(JSON.stringify(patch.segments));
+    }
+    if (patch.reasoningTranslated !== undefined) {
+      setClauses.push('reasoning_translated = ?');
+      params.push(patch.reasoningTranslated);
+    }
+    if (setClauses.length === 0) {
+      return this.getById(id);
+    }
+
+    params.push(id);
+    this.db.prepare(`UPDATE messages SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
+    return this.getById(id);
   }
 
   deleteFromMessage(
@@ -854,6 +977,148 @@ export class MessageRepo {
         removedTaskIds,
       };
     })();
+  }
+}
+
+export class QueuedMessageRepo {
+  constructor(private readonly db: SqliteDb) {}
+
+  listByRoom(roomId: string): QueuedMessage[] {
+    const rows = this.db
+      .prepare('SELECT * FROM queued_messages WHERE room_id = ? ORDER BY position ASC, created_at ASC, rowid ASC')
+      .all(roomId) as QueuedMessageRow[];
+    return rows.map(mapQueuedMessage);
+  }
+
+  getById(id: string): QueuedMessage | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM queued_messages WHERE id = ?')
+      .get(id) as QueuedMessageRow | undefined;
+    return row ? mapQueuedMessage(row) : undefined;
+  }
+
+  getRowById(id: string): { item: QueuedMessage; position: number } | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM queued_messages WHERE id = ?')
+      .get(id) as QueuedMessageRow | undefined;
+    return row ? { item: mapQueuedMessage(row), position: row.position } : undefined;
+  }
+
+  peekFirst(roomId: string): { item: QueuedMessage; position: number } | undefined {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM queued_messages WHERE room_id = ? ORDER BY position ASC, created_at ASC, rowid ASC LIMIT 1',
+      )
+      .get(roomId) as QueuedMessageRow | undefined;
+    return row ? { item: mapQueuedMessage(row), position: row.position } : undefined;
+  }
+
+  create(input: {
+    roomId: string;
+    content: string;
+    targetAgent?: AgentKind;
+    customAgentId?: string;
+    inputArtifactIds: string[];
+  }): QueuedMessage {
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    return this.db.transaction(() => {
+      const nextPosRow = this.db
+        .prepare('SELECT COALESCE(MAX(position), 0) + 1 AS nextPos FROM queued_messages WHERE room_id = ?')
+        .get(input.roomId) as { nextPos: number };
+      this.db
+        .prepare(`
+          INSERT INTO queued_messages (
+            id, room_id, content, target_agent, custom_agent_id, input_artifact_ids_json, position, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          id,
+          input.roomId,
+          input.content,
+          input.targetAgent ?? null,
+          input.customAgentId ?? null,
+          JSON.stringify(input.inputArtifactIds),
+          nextPosRow.nextPos,
+          now,
+          now,
+        );
+      return this.getById(id)!;
+    })();
+  }
+
+  restore(item: QueuedMessage, position: number): QueuedMessage {
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO queued_messages (
+          id, room_id, content, target_agent, custom_agent_id, input_artifact_ids_json, position, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        item.id,
+        item.roomId,
+        item.content,
+        item.targetAgent ?? null,
+        item.customAgentId ?? null,
+        JSON.stringify(item.inputArtifactIds),
+        position,
+        item.createdAt,
+        item.updatedAt,
+      );
+    return this.getById(item.id)!;
+  }
+
+  update(
+    id: string,
+    patch: {
+      content?: string;
+      targetAgent?: AgentKind | null;
+      customAgentId?: string | null;
+      inputArtifactIds?: string[];
+    },
+  ): QueuedMessage | undefined {
+    const existing = this.getById(id);
+    if (!existing) return undefined;
+
+    const updated: QueuedMessage = {
+      ...existing,
+      content: patch.content !== undefined ? patch.content : existing.content,
+      targetAgent:
+        patch.targetAgent === null
+          ? undefined
+          : patch.targetAgent !== undefined
+            ? patch.targetAgent
+            : existing.targetAgent,
+      customAgentId:
+        patch.customAgentId === null
+          ? undefined
+          : patch.customAgentId !== undefined
+            ? patch.customAgentId
+            : existing.customAgentId,
+      inputArtifactIds: patch.inputArtifactIds ?? existing.inputArtifactIds,
+      updatedAt: Date.now(),
+    };
+
+    this.db
+      .prepare(`
+        UPDATE queued_messages
+        SET content = ?, target_agent = ?, custom_agent_id = ?, input_artifact_ids_json = ?, updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        updated.content,
+        updated.targetAgent ?? null,
+        updated.customAgentId ?? null,
+        JSON.stringify(updated.inputArtifactIds),
+        updated.updatedAt,
+        id,
+      );
+
+    return updated;
+  }
+
+  delete(id: string): boolean {
+    return this.db.prepare('DELETE FROM queued_messages WHERE id = ?').run(id).changes > 0;
   }
 }
 
@@ -909,6 +1174,146 @@ export class AcpMessageRepo {
       .all(taskId, clamped) as AcpMessageRow[];
     return rows.map(mapAcpMessage);
   }
+
+  findExitPlansByRoom(roomId: string): Map<string, string> {
+    const rows = this.db
+      .prepare(`
+        SELECT payload_json
+        FROM acp_messages
+        WHERE room_id = ?
+          AND session_update IN ('tool_call', 'tool_call_update')
+          AND payload_json LIKE '%exit_plan_mode%'
+        ORDER BY id ASC
+      `)
+      .all(roomId) as Array<{ payload_json: string }>;
+
+    const plans = new Map<string, string>();
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+        const params =
+          parsed.params && typeof parsed.params === 'object'
+            ? (parsed.params as Record<string, unknown>)
+            : undefined;
+        const update =
+          params?.update && typeof params.update === 'object'
+            ? (params.update as Record<string, unknown>)
+            : undefined;
+        if (!update) continue;
+        const name = typeof update.name === 'string' ? update.name : '';
+        const title = typeof update.title === 'string' ? update.title : '';
+        const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
+        if (!toolCallId || (name !== 'exit_plan_mode' && !(!name && title === 'Run exit_plan_mode'))) {
+          continue;
+        }
+        const rawInput =
+          update.rawInput && typeof update.rawInput === 'object'
+            ? (update.rawInput as Record<string, unknown>)
+            : undefined;
+        const args =
+          update.args && typeof update.args === 'object'
+            ? (update.args as Record<string, unknown>)
+            : undefined;
+        const plan =
+          typeof rawInput?.plan === 'string'
+            ? rawInput.plan
+            : typeof args?.plan === 'string'
+              ? args.plan
+              : '';
+        if (plan) plans.set(toolCallId, plan);
+      } catch {
+        // Ignore malformed legacy ACP payload
+      }
+    }
+    return plans;
+  }
+}
+
+function splitToolsWithPlanExits<T extends StreamingToolCall>(
+  calls: readonly T[],
+  plans: ReadonlyMap<string, string>,
+): MessageSegment[] {
+  const out: MessageSegment[] = [];
+  let pending: T[] = [];
+  for (const call of calls) {
+    if (call.toolName === 'exit_plan_mode') {
+      if (pending.length > 0) {
+        out.push({ type: 'tools', calls: pending });
+        pending = [];
+      }
+      out.push({
+        type: 'plan_exit',
+        toolCallId: call.toolCallId,
+        plan: plans.get(call.toolCallId) ?? '',
+      });
+    } else {
+      pending.push(call);
+    }
+  }
+  if (pending.length > 0) {
+    out.push({ type: 'tools', calls: pending });
+  }
+  return out;
+}
+
+/**
+ * Hydrate historical persisted messages that still record `exit_plan_mode` as a generic tool call
+ * into chronological `plan_exit` segments using the full plan stored in `acp_messages`.
+ */
+export function hydrateLegacyPlanExitMessages(
+  messages: ChatMessage[],
+  getPlans: () => ReadonlyMap<string, string>,
+): ChatMessage[] {
+  const hasLegacy = messages.some(
+    (msg) =>
+      msg.toolCalls?.some((call) => call.toolName === 'exit_plan_mode')
+      || msg.segments?.some(
+        (seg) => seg.type === 'tools' && seg.calls.some((call) => call.toolName === 'exit_plan_mode'),
+      ),
+  );
+  if (!hasLegacy) return messages;
+
+  const plans = getPlans();
+  return messages.map((msg) => {
+    const hasInToolCalls = Boolean(msg.toolCalls?.some((call) => call.toolName === 'exit_plan_mode'));
+    const hasInSegments = Boolean(
+      msg.segments?.some(
+        (seg) => seg.type === 'tools' && seg.calls.some((call) => call.toolName === 'exit_plan_mode'),
+      ),
+    );
+    if (!hasInToolCalls && !hasInSegments) return msg;
+
+    const remainingToolCalls = msg.toolCalls?.filter((call) => call.toolName !== 'exit_plan_mode');
+    let nextSegments = msg.segments;
+
+    if (msg.segments?.length) {
+      nextSegments = msg.segments.flatMap((seg) =>
+        seg.type === 'tools' && seg.calls.some((call) => call.toolName === 'exit_plan_mode')
+          ? splitToolsWithPlanExits(seg.calls, plans)
+          : [seg],
+      );
+    } else if (msg.toolCalls?.length) {
+      const synthesized: MessageSegment[] = [];
+      if (msg.reasoning) {
+        synthesized.push({
+          type: 'reasoning',
+          content: msg.reasoning,
+          durationMs: msg.reasoningDurationMs ?? 0,
+        });
+      }
+      synthesized.push(...splitToolsWithPlanExits(msg.toolCalls, plans));
+      if (msg.content) {
+        synthesized.push({ type: 'text', content: msg.content });
+      }
+      nextSegments = synthesized;
+    }
+
+    return {
+      ...msg,
+      toolCalls: remainingToolCalls?.length ? remainingToolCalls : undefined,
+      segments: nextSegments?.length ? nextSegments : undefined,
+    };
+  });
 }
 
 export interface UpdateTaskResult {
@@ -962,8 +1367,8 @@ export class TaskRepo {
     this.db
       .prepare(`
         INSERT INTO tasks (
-          id, room_id, agent, custom_agent_id, workspace_path, prompt, input_artifact_ids_json, external_session_id, handoff_json, status, round, summary, error, output_artifact_ids_json, started_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, room_id, agent, custom_agent_id, workspace_path, prompt, input_artifact_ids_json, external_session_id, usage_json, handoff_json, status, round, summary, error, output_artifact_ids_json, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         task.id,
@@ -974,6 +1379,7 @@ export class TaskRepo {
         task.prompt,
         JSON.stringify(task.inputArtifactIds),
         task.externalSessionId ?? null,
+        task.usage ? JSON.stringify(task.usage) : null,
         task.handoff ? JSON.stringify(task.handoff) : null,
         task.status,
         task.round,
@@ -994,11 +1400,12 @@ export class TaskRepo {
     this.db
       .prepare(`
         UPDATE tasks
-        SET external_session_id = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
+        SET external_session_id = ?, usage_json = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
         WHERE id = ?
       `)
       .run(
         updated.externalSessionId ?? null,
+        updated.usage ? JSON.stringify(updated.usage) : null,
         updated.status,
         updated.summary ?? null,
         updated.error ?? null,
@@ -1018,11 +1425,12 @@ export class TaskRepo {
       const res = this.db
         .prepare(`
           UPDATE tasks
-          SET external_session_id = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
+          SET external_session_id = ?, usage_json = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
           WHERE id = ? AND status IN ('queued', 'running', 'waiting_approval')
         `)
         .run(
           updated.externalSessionId ?? null,
+          updated.usage ? JSON.stringify(updated.usage) : null,
           updated.status,
           updated.summary ?? null,
           updated.error ?? null,
@@ -1037,6 +1445,143 @@ export class TaskRepo {
         transitioned: res.changes > 0,
       };
     })();
+  }
+
+  getRoomSessionStats(roomId: string, currentWorkspacePath = ''): RoomSessionStats {
+    const rows = this.db
+      .prepare('SELECT * FROM tasks WHERE room_id = ? ORDER BY started_at ASC, rowid ASC')
+      .all(roomId) as TaskRow[];
+    const tasks = rows.map(mapTask);
+    const normalizedCurrentWs = currentWorkspacePath.trim()
+      ? path.resolve(currentWorkspacePath.trim())
+      : '';
+
+    const bindings = new Map<string, ExternalSessionBinding>();
+    const agentStatsMap = new Map<AgentKind, AgentTokenStats>(
+      (['personal', 'codex', 'agy'] as const).map((agent) => [
+        agent,
+        {
+          agent,
+          taskCount: 0,
+          recordedTaskCount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          cachedInputTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+        },
+      ]),
+    );
+
+    for (const task of tasks) {
+      if ((task.agent === 'codex' || task.agent === 'agy') && task.externalSessionId?.trim()) {
+        const sid = task.externalSessionId.trim();
+        const key = `${task.agent}:${sid}`;
+        const existing = bindings.get(key);
+        if (existing) {
+          existing.taskCount += 1;
+          existing.firstUsedAt = Math.min(existing.firstUsedAt, task.startedAt);
+          if (task.startedAt >= existing.lastUsedAt) {
+            existing.lastUsedAt = task.startedAt;
+            existing.workspacePath = task.workspacePath;
+          }
+        } else {
+          bindings.set(key, {
+            agent: task.agent,
+            sessionId: sid,
+            workspacePath: task.workspacePath,
+            taskCount: 1,
+            firstUsedAt: task.startedAt,
+            lastUsedAt: task.startedAt,
+          });
+        }
+      }
+
+      const bucket = agentStatsMap.get(task.agent)!;
+      bucket.taskCount += 1;
+      if (task.usage) {
+        bucket.recordedTaskCount += 1;
+        bucket.inputTokens += task.usage.inputTokens;
+        bucket.outputTokens += task.usage.outputTokens;
+        bucket.totalTokens += task.usage.totalTokens;
+        bucket.cachedInputTokens += task.usage.cachedInputTokens ?? 0;
+        bucket.cacheWriteTokens += task.usage.cacheWriteTokens ?? 0;
+        bucket.reasoningTokens += task.usage.reasoningTokens ?? 0;
+        if (task.usage.contextUsed !== undefined) {
+          bucket.latestContextUsed = task.usage.contextUsed;
+        }
+        if (task.usage.contextSize !== undefined) {
+          bucket.latestContextSize = task.usage.contextSize;
+        }
+      }
+    }
+
+    const externalSessionHistory = Array.from(bindings.values()).sort(
+      (a, b) => b.lastUsedAt - a.lastUsedAt,
+    );
+
+    const resolveActiveBinding = (agent: 'codex' | 'agy'): ExternalSessionBinding | null => {
+      const candidates = externalSessionHistory.filter((item) => item.agent === agent);
+      if (candidates.length === 0) return null;
+      if (normalizedCurrentWs) {
+        const wsMatch = candidates.find(
+          (item) => (item.workspacePath ? path.resolve(item.workspacePath) : '') === normalizedCurrentWs,
+        );
+        if (wsMatch) return wsMatch;
+      }
+      return candidates[0];
+    };
+
+    const byAgent = (['personal', 'codex', 'agy'] as const).map((kind) => agentStatsMap.get(kind)!);
+    const totals = byAgent.reduce(
+      (acc, entry) => ({
+        taskCount: acc.taskCount + entry.taskCount,
+        recordedTaskCount: acc.recordedTaskCount + entry.recordedTaskCount,
+        inputTokens: acc.inputTokens + entry.inputTokens,
+        outputTokens: acc.outputTokens + entry.outputTokens,
+        totalTokens: acc.totalTokens + entry.totalTokens,
+        cachedInputTokens: acc.cachedInputTokens + entry.cachedInputTokens,
+        cacheWriteTokens: acc.cacheWriteTokens + entry.cacheWriteTokens,
+        reasoningTokens: acc.reasoningTokens + entry.reasoningTokens,
+      }),
+      {
+        taskCount: 0,
+        recordedTaskCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+      },
+    );
+
+    const recentTasks: TaskTokenSummary[] = tasks
+      .slice(-30)
+      .reverse()
+      .map((task) => ({
+        taskId: task.id,
+        round: task.round,
+        agent: task.agent,
+        status: task.status,
+        ...(task.externalSessionId ? { externalSessionId: task.externalSessionId } : {}),
+        ...(task.usage ? { usage: task.usage } : {}),
+        startedAt: task.startedAt,
+        ...(task.finishedAt !== undefined ? { finishedAt: task.finishedAt } : {}),
+      }));
+
+    return {
+      roomId,
+      externalSessions: {
+        codex: resolveActiveBinding('codex'),
+        agy: resolveActiveBinding('agy'),
+      },
+      externalSessionHistory,
+      totals,
+      byAgent,
+      recentTasks,
+    };
   }
 
   deleteFromRollback(roomId: string, sinceCreatedAt: number, extraTaskIds: string[] = []): number {
@@ -1947,6 +2492,7 @@ export interface Repositories {
   workspaces: WorkspaceRepo;
   rooms: RoomRepo;
   messages: MessageRepo;
+  queuedMessages: QueuedMessageRepo;
   acpMessages: AcpMessageRepo;
   tasks: TaskRepo;
   artifacts: ArtifactRepo;
@@ -1964,6 +2510,7 @@ export function createRepositories(db: SqliteDb): Repositories {
     workspaces: new WorkspaceRepo(db),
     rooms: new RoomRepo(db),
     messages: new MessageRepo(db),
+    queuedMessages: new QueuedMessageRepo(db),
     acpMessages: new AcpMessageRepo(db),
     tasks: new TaskRepo(db),
     artifacts: new ArtifactRepo(db),

@@ -9,13 +9,17 @@ import {
   MAX_UPLOAD_FILE_BYTES,
   MAX_UPLOAD_TOTAL_BYTES,
   SendMessageInputSchema,
+  TranslateDraftInputSchema,
+  TranslateMessageInputSchema,
+  UpdateQueuedMessageInputSchema,
   UpdateRoomInputSchema,
   type Artifact,
 } from '@l2y/shared';
 import { inferMimeType, type ArtifactStore } from '../core/artifacts.js';
 import type { RoomEventBus } from '../core/events.js';
 import type { RoomHub } from '../core/hub.js';
-import type { Repositories } from '../db/repos.js';
+import { WorkspaceLockError } from '../core/workspace-lock.js';
+import { hydrateLegacyPlanExitMessages, type Repositories } from '../db/repos.js';
 import { resolveWorkspacePath } from './workspaces.js';
 
 function isUploadedFile(value: unknown): value is File {
@@ -25,6 +29,46 @@ function isUploadedFile(value: unknown): value is File {
     && typeof (value as File).arrayBuffer === 'function'
     && typeof (value as File).name === 'string'
   );
+}
+
+function workspaceConflictBody(error: WorkspaceLockError) {
+  return {
+    error: error.message,
+    code: error.code,
+    ...(error.conflict
+      ? {
+          conflict: {
+            taskId: error.conflict.taskId,
+            roomId: error.conflict.roomId,
+            roomTitle: error.conflict.roomTitle,
+            agent: error.conflict.agent,
+            agentLabel: error.conflict.agentLabel,
+            workspacePath: error.conflict.requestedPath,
+          },
+        }
+      : {}),
+  };
+}
+
+function queueErrorStatus(error: unknown): 400 | 404 | 409 {
+  if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
+    return 409;
+  }
+  const msg = error instanceof Error ? error.message : String(error);
+  if (msg.includes('not found')) return 404;
+  if (
+    msg.includes('already being dispatched')
+    || msg.includes('等待工具审批')
+    || msg.includes('回答提问')
+    || msg.includes('无法中途引导')
+    || msg.includes('ACP RPC error')
+    || msg.includes('not ready for steering')
+    || msg.includes('already closing')
+    || msg.includes('Steering not delivered')
+  ) {
+    return 409;
+  }
+  return 400;
 }
 
 export function createRoomRoutes(
@@ -101,7 +145,11 @@ export function createRoomRoutes(
   app.get('/:id/messages', (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
-    return c.json({ messages: repos.messages.listByRoom(room.id) });
+    const messages = hydrateLegacyPlanExitMessages(
+      repos.messages.listByRoom(room.id),
+      () => repos.acpMessages.findExitPlansByRoom(room.id),
+    );
+    return c.json({ messages });
   });
 
   app.post('/:id/messages', async (c) => {
@@ -112,6 +160,9 @@ export function createRoomRoutes(
       const result = hub.dispatchMessage(roomId, parsed);
       return c.json(result, 201);
     } catch (error) {
+      if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
+        return c.json(workspaceConflictBody(error), 409);
+      }
       const msg = error instanceof Error ? error.message : String(error);
       const status = msg.includes('not found') ? 404 : 400;
       return c.json({ error: msg }, status);
@@ -144,6 +195,9 @@ export function createRoomRoutes(
       const result = hub.editAndResendMessage(roomId, messageId, parsed);
       return c.json(result, 201);
     } catch (error) {
+      if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
+        return c.json(workspaceConflictBody(error), 409);
+      }
       const msg = error instanceof Error ? error.message : String(error);
       const status = msg.includes('not found')
         ? 404
@@ -154,10 +208,122 @@ export function createRoomRoutes(
     }
   });
 
+  app.post('/:id/messages/:messageId/translate', async (c) => {
+    const roomId = c.req.param('id');
+    const messageId = c.req.param('messageId');
+    const parsed = TranslateMessageInputSchema.parse(await c.req.json());
+    try {
+      const message = await hub.translateMessage(roomId, messageId, parsed);
+      return c.json({ message });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const status = msg.includes('Room not found') || msg.includes('Message not found') ? 404 : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.post('/:id/draft/translate', async (c) => {
+    const roomId = c.req.param('id');
+    const parsed = TranslateDraftInputSchema.parse(await c.req.json());
+    try {
+      const result = await hub.translateDraft(roomId, parsed);
+      return c.json(result);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const status = msg.includes('Room not found') ? 404 : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.post('/:id/generate-title', async (c) => {
+    const roomId = c.req.param('id');
+    try {
+      const room = await hub.generateRoomTitle(roomId);
+      return c.json({ room });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const status = msg.includes('Room not found') ? 404 : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.get('/:id/queue', (c) => {
+    const roomId = c.req.param('id');
+    try {
+      return c.json({ queuedMessages: hub.listQueuedMessages(roomId) });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return c.json({ error: msg }, queueErrorStatus(error));
+    }
+  });
+
+  app.post('/:id/queue', async (c) => {
+    const roomId = c.req.param('id');
+    const body = await c.req.json();
+    const parsed = SendMessageInputSchema.parse(body);
+    try {
+      const result = hub.enqueueMessage(roomId, parsed);
+      return c.json(result, 201);
+    } catch (error) {
+      if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
+        return c.json(workspaceConflictBody(error), 409);
+      }
+      const msg = error instanceof Error ? error.message : String(error);
+      return c.json({ error: msg }, queueErrorStatus(error));
+    }
+  });
+
+  app.patch('/:id/queue/:queuedId', async (c) => {
+    const roomId = c.req.param('id');
+    const queuedId = c.req.param('queuedId');
+    const body = await c.req.json();
+    const parsed = UpdateQueuedMessageInputSchema.parse(body);
+    try {
+      const queuedMessage = hub.updateQueuedMessage(roomId, queuedId, parsed);
+      return c.json({ queuedMessage });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return c.json({ error: msg }, queueErrorStatus(error));
+    }
+  });
+
+  app.delete('/:id/queue/:queuedId', (c) => {
+    const roomId = c.req.param('id');
+    const queuedId = c.req.param('queuedId');
+    try {
+      hub.deleteQueuedMessage(roomId, queuedId);
+      return c.json({ ok: true });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return c.json({ error: msg }, queueErrorStatus(error));
+    }
+  });
+
+  app.post('/:id/queue/:queuedId/send-now', async (c) => {
+    const roomId = c.req.param('id');
+    const queuedId = c.req.param('queuedId');
+    try {
+      const result = await hub.sendQueuedMessageNow(roomId, queuedId);
+      return c.json(result, 201);
+    } catch (error) {
+      if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
+        return c.json(workspaceConflictBody(error), 409);
+      }
+      const msg = error instanceof Error ? error.message : String(error);
+      return c.json({ error: msg }, queueErrorStatus(error));
+    }
+  });
+
   app.get('/:id/tasks', (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
     return c.json({ tasks: repos.tasks.listByRoom(room.id) });
+  });
+
+  app.get('/:id/stats', (c) => {
+    const room = repos.rooms.getById(c.req.param('id'));
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+    return c.json({ stats: repos.tasks.getRoomSessionStats(room.id, room.workspacePath) });
   });
 
   app.post('/:id/tasks/:taskId/cancel', async (c) => {
@@ -275,6 +441,7 @@ export function createRoomRoutes(
         roomId,
         timestamp: Date.now(),
         draft: hub.getDraft(roomId),
+        queuedMessages: repos.queuedMessages.listByRoom(roomId),
       });
 
       sendEvent('room_event', { type: 'room_updated', room });

@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
-import type { AgentEvent, ApprovalRequest } from '@l2y/shared';
+import { stripCodexDirectives, type AgentEvent, type ApprovalRequest } from '@l2y/shared';
 import { ApprovalGate } from '../core/approvals.js';
 import { ArtifactStore } from '../core/artifacts.js';
 import { RoomEventBus } from '../core/events.js';
@@ -460,5 +460,191 @@ test('CodexStream emits tool_output on item.updated and item.delta for command_e
     { type: 'tool_output', toolCallId: 'cmd-1', toolName: 'command_execution', output: 'running tests...\n', mode: 'replace' },
     { type: 'tool_output', toolCallId: 'cmd-1', toolName: 'command_execution', output: '1 passed\n', mode: 'append' },
     { type: 'tool_end', toolCallId: 'cmd-1', toolName: 'command_execution', outputSummary: 'running tests...\n1 passed\n', isError: false },
+  ]);
+});
+
+test('CodexStream omits standalone ::browser-complete commentary between messages', () => {
+  const events: AgentEvent[] = [];
+  const stream = new CodexStream((event) => events.push(event));
+
+  stream.accept({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'before' } });
+  stream.accept({
+    type: 'item.completed',
+    item: {
+      id: 'm2',
+      type: 'agent_message',
+      text: '::browser-complete{title="Checked browser access availability"}',
+    },
+  });
+  stream.accept({ type: 'item.completed', item: { id: 'm3', type: 'agent_message', text: 'after' } });
+
+  assert.equal(stream.text, 'before\n\nafter');
+  assert.deepEqual(events, [
+    { type: 'text_delta', delta: 'before' },
+    { type: 'text_delta', delta: '\n\nafter' },
+  ]);
+});
+
+test('CodexStream buffers potential ::browser-complete deltas without emitting directives or dropping false positives', () => {
+  const events: AgentEvent[] = [];
+  const stream = new CodexStream((event) => events.push(event));
+
+  stream.accept({ type: 'agent_message_delta', item_id: 'dir-only', delta: '::browser-' });
+  stream.accept({ type: 'agent_message_delta', item_id: 'dir-only', delta: 'complete{title="Done"}' });
+  stream.accept({
+    type: 'item.completed',
+    item: { id: 'dir-only', type: 'agent_message', text: '::browser-complete{title="Done"}' },
+  });
+  assert.equal(stream.text, '');
+  assert.deepEqual(events, []);
+
+  stream.accept({ type: 'agent_message_delta', item_id: 'fp', delta: ':' });
+  assert.deepEqual(events, []);
+  stream.accept({ type: 'agent_message_delta', item_id: 'fp', delta: ') ok' });
+  stream.accept({ type: 'item.completed', item: { id: 'fp', type: 'agent_message', text: ':) ok' } });
+  assert.equal(stream.text, ':) ok');
+  assert.deepEqual(events, [{ type: 'text_delta', delta: ':) ok' }]);
+});
+
+test('CodexStream strips directives in mixed messages without duplicating trailing text', () => {
+  const mixed = [
+    '::browser-complete{title="Started"}',
+    '',
+    'First paragraph.',
+    '::browser-complete{title="Middle step"}',
+    'Second paragraph.',
+    '',
+    '::browser-complete{title="Finished"}',
+  ].join('\n');
+
+  const events: AgentEvent[] = [];
+  const stream = new CodexStream((event) => events.push(event));
+  for (const part of ['::browser-complete{title="Started"}\n\nFirst paragraph.', '\n::browser-complete{title="Middle step"}\nSecond paragraph.\n\n', '::browser-complete{title="Finished"}']) {
+    stream.accept({ type: 'agent_message_delta', item_id: 'mix', delta: part });
+  }
+  stream.accept({ type: 'item.completed', item: { id: 'mix', type: 'agent_message', text: mixed } });
+
+  const live = events.filter((e): e is Extract<AgentEvent, { type: 'text_delta' }> => e.type === 'text_delta').map((e) => e.delta).join('');
+  assert.equal(stream.text, 'First paragraph.\nSecond paragraph.');
+  assert.equal(live, 'First paragraph.\nSecond paragraph.');
+
+  // Trailing directive arriving after trailing newlines were already emitted must not duplicate text.
+  const trailingEvents: AgentEvent[] = [];
+  const trailingStream = new CodexStream((event) => trailingEvents.push(event));
+  trailingStream.accept({ type: 'agent_message_delta', item_id: 'tr', delta: 'First paragraph.\n\n' });
+  trailingStream.accept({ type: 'agent_message_delta', item_id: 'tr', delta: '::browser-complete{title="Finished"}' });
+  trailingStream.accept({
+    type: 'item.completed',
+    item: { id: 'tr', type: 'agent_message', text: 'First paragraph.\n\n::browser-complete{title="Finished"}' },
+  });
+  const trailingLive = trailingEvents
+    .filter((e): e is Extract<AgentEvent, { type: 'text_delta' }> => e.type === 'text_delta')
+    .map((e) => e.delta)
+    .join('');
+  assert.equal(trailingStream.text, 'First paragraph.\n\n');
+  assert.equal(trailingLive, 'First paragraph.\n\n');
+});
+
+test('stripCodexDirectives preserves fenced code blocks and inline code mentions', () => {
+  const sample = [
+    'Use `::browser-complete{title="inline"}` in docs.',
+    '',
+    '```md',
+    '::browser-complete{title="inside backtick fence"}',
+    '```',
+    '',
+    '~~~txt',
+    '::browser-complete{title="inside tilde fence"}',
+    '~~~',
+    '',
+    '::browser-complete{title="outside"}',
+    '',
+    'Done.',
+  ].join('\n');
+
+  assert.equal(
+    stripCodexDirectives(sample),
+    [
+      'Use `::browser-complete{title="inline"}` in docs.',
+      '',
+      '```md',
+      '::browser-complete{title="inside backtick fence"}',
+      '```',
+      '',
+      '~~~txt',
+      '::browser-complete{title="inside tilde fence"}',
+      '~~~',
+      '',
+      'Done.',
+    ].join('\n'),
+  );
+});
+
+test('CodexAdapter fallback last-message.txt also strips ::browser-complete directives', async (t) => {
+  const { ctx, workspacePath, events } = fixture(t, 'codex');
+  execFileSync('git', ['init', '-q', workspacePath], { stdio: 'ignore' });
+  ctx.artifacts.captureGitDiff = async () => undefined;
+  const adapter = new CodexAdapter((_, args, opts) => {
+    const output = args[args.indexOf('-o') + 1];
+    const body = '::browser-complete{title="Checked"}\n\nFinal reply';
+    return spawn(process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], process.argv[2])', output, body], opts);
+  });
+  await adapter.run(ctx);
+  assert.deepEqual(events, [
+    { type: 'text_delta', delta: 'Final reply' },
+    { type: 'completed', finalText: 'Final reply' },
+  ]);
+});
+
+test('CodexStream parses turn.completed token usage and accumulates across multiple turns', () => {
+  const events: AgentEvent[] = [];
+  const stream = new CodexStream((event) => events.push(event));
+
+  stream.accept({ type: 'turn.started' });
+  stream.accept({ type: 'turn.completed', usage: {} });
+  stream.accept({
+    type: 'turn.completed',
+    usage: {
+      input_tokens: 1200,
+      cached_input_tokens: 900,
+      cache_write_input_tokens: 50,
+      output_tokens: 300,
+      reasoning_output_tokens: 80,
+    },
+  });
+  stream.accept({
+    type: 'turn.completed',
+    usage: {
+      input_tokens: 800,
+      cached_input_tokens: 600,
+      cache_write_input_tokens: 0,
+      output_tokens: 150,
+      reasoning_output_tokens: 20,
+    },
+  });
+
+  assert.deepEqual(events, [
+    {
+      type: 'usage_updated',
+      usage: {
+        inputTokens: 1200,
+        outputTokens: 300,
+        totalTokens: 1500,
+        cachedInputTokens: 900,
+        cacheWriteTokens: 50,
+        reasoningTokens: 80,
+      },
+    },
+    {
+      type: 'usage_updated',
+      usage: {
+        inputTokens: 2000,
+        outputTokens: 450,
+        totalTokens: 2450,
+        cachedInputTokens: 1500,
+        cacheWriteTokens: 50,
+        reasoningTokens: 100,
+      },
+    },
   ]);
 });

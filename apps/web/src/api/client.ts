@@ -23,6 +23,7 @@ import type {
   ProviderKind,
   ProviderModelOption,
   ProviderSettingsStatus,
+  QueuedMessage,
   ScannedSkillPreview,
   Skill,
   SkillScope,
@@ -32,6 +33,7 @@ import type {
   UpdateMemoryInput,
   UpdateProviderSettingsInput,
   Room,
+  RoomSessionStats,
   RoomStreamEvent,
   SendMessageInput,
   SiwcAuthStatus,
@@ -40,13 +42,27 @@ import type {
   SiwcLogoutResult,
   SiwcModel,
   SiwcUsageResponse,
+  StreamingDraft,
   Task,
   ToolMetadata,
+  TranslateDraftInput,
+  TranslateMessageInput,
   UpdatePersonaInput,
+  UpdateQueuedMessageInput,
   UpdateRoomInput,
   UpdateSkillInput,
+  UpdateUtilityAiSettingsInput,
+  UtilityAiModelsRequest,
+  UtilityAiSettingsStatus,
+  UtilityAiTestRequest,
+  UtilityAiTestResult,
   Workspace,
 } from '@l2y/shared';
+
+export interface ApiRequestError extends Error {
+  code?: string;
+  conflictRoomId?: string;
+}
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -59,8 +75,15 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const message = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
-    const error = new Error(message) as Error & { code?: string };
+    const error = new Error(message) as ApiRequestError;
     if (typeof data.code === 'string') error.code = data.code;
+    if (
+      data.conflict
+      && typeof data.conflict === 'object'
+      && typeof (data.conflict as Record<string, unknown>).roomId === 'string'
+    ) {
+      error.conflictRoomId = (data.conflict as Record<string, unknown>).roomId as string;
+    }
     throw error;
   }
   return data as T;
@@ -193,6 +216,11 @@ export async function listRooms(): Promise<Room[]> {
   return res.rooms;
 }
 
+export async function getRoomStats(roomId: string): Promise<RoomSessionStats> {
+  const res = await requestJson<{ stats: RoomSessionStats }>(`/api/rooms/${roomId}/stats`);
+  return res.stats;
+}
+
 export async function createRoom(input: CreateRoomInput): Promise<Room> {
   const res = await requestJson<{ room: Room }>('/api/rooms', {
     method: 'POST',
@@ -226,6 +254,61 @@ export async function sendMessage(
     method: 'POST',
     body: JSON.stringify(input),
   });
+}
+
+export type EnqueueMessageResult =
+  | { queued: true; queuedMessage: QueuedMessage }
+  | { queued: false; userMessage: ChatMessage; task: Task };
+
+export async function listQueuedMessages(roomId: string): Promise<QueuedMessage[]> {
+  const res = await requestJson<{ queuedMessages: QueuedMessage[] }>(`/api/rooms/${roomId}/queue`);
+  return res.queuedMessages;
+}
+
+export async function enqueueMessage(
+  roomId: string,
+  input: SendMessageInput,
+): Promise<EnqueueMessageResult> {
+  return requestJson<EnqueueMessageResult>(`/api/rooms/${roomId}/queue`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateQueuedMessage(
+  roomId: string,
+  queuedId: string,
+  input: UpdateQueuedMessageInput,
+): Promise<QueuedMessage> {
+  const res = await requestJson<{ queuedMessage: QueuedMessage }>(
+    `/api/rooms/${roomId}/queue/${queuedId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    },
+  );
+  return res.queuedMessage;
+}
+
+export async function deleteQueuedMessage(roomId: string, queuedId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/rooms/${roomId}/queue/${queuedId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function sendQueuedMessageNow(
+  roomId: string,
+  queuedId: string,
+): Promise<{
+  mode?: 'steered' | 'dispatched' | 'interrupted_and_dispatched';
+  userMessage: ChatMessage;
+  task: Task;
+}> {
+  return requestJson<{
+    mode?: 'steered' | 'dispatched' | 'interrupted_and_dispatched';
+    userMessage: ChatMessage;
+    task: Task;
+  }>(`/api/rooms/${roomId}/queue/${queuedId}/send-now`, { method: 'POST' });
 }
 
 export async function rollbackMessage(
@@ -305,6 +388,81 @@ export function updateSettings(input: UpdateProviderSettingsInput) {
   return requestJson<ProviderSettingsStatus>('/api/settings', {
     method: 'PATCH', body: JSON.stringify(input),
   });
+}
+
+export function getUtilityAiSettings(): Promise<UtilityAiSettingsStatus> {
+  return requestJson<UtilityAiSettingsStatus>('/api/settings/utility-ai');
+}
+
+export function updateUtilityAiSettings(
+  input: UpdateUtilityAiSettingsInput,
+): Promise<UtilityAiSettingsStatus> {
+  return requestJson<UtilityAiSettingsStatus>('/api/settings/utility-ai', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function fetchUtilityAiModels(
+  input: UtilityAiModelsRequest = {},
+): Promise<{
+  source: 'live' | 'preset';
+  models: ProviderModelOption[];
+  warning?: string;
+}> {
+  return requestJson<{
+    source: 'live' | 'preset';
+    models: ProviderModelOption[];
+    warning?: string;
+  }>('/api/settings/utility-ai/models', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function testUtilityAiConnection(
+  input: UtilityAiTestRequest = {},
+): Promise<UtilityAiTestResult> {
+  return requestJson<UtilityAiTestResult>('/api/settings/utility-ai/test', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function translateMessage(
+  roomId: string,
+  messageId: string,
+  input: TranslateMessageInput,
+): Promise<ChatMessage> {
+  const res = await requestJson<{ message: ChatMessage }>(
+    `/api/rooms/${roomId}/messages/${messageId}/translate`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+  return res.message;
+}
+
+export function translateDraft(
+  roomId: string,
+  input: TranslateDraftInput,
+): Promise<{ draft?: StreamingDraft; message?: ChatMessage }> {
+  return requestJson<{ draft?: StreamingDraft; message?: ChatMessage }>(
+    `/api/rooms/${roomId}/draft/translate`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function generateRoomTitle(roomId: string): Promise<Room> {
+  const res = await requestJson<{ room: Room }>(`/api/rooms/${roomId}/generate-title`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  return res.room;
 }
 
 export async function getSiwcStatus(): Promise<SiwcAuthStatus> {

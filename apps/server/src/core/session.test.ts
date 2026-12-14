@@ -4,7 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ChatMessage, Room, RoomStreamEvent } from '@l2y/shared';
+import {
+  advanceDraft,
+  finalizeDraftSegments,
+  splitDraftAtSteer,
+  startDraft,
+  type ChatMessage,
+  type Room,
+  type RoomStreamEvent,
+} from '@l2y/shared';
 import { MockLanguageModelV4 } from 'ai/test';
 import Database from 'better-sqlite3';
 import { Hono } from 'hono';
@@ -15,7 +23,7 @@ import {
 } from '../adapters/prompt-builder.js';
 import { fixture } from '../adapters/test-support.js';
 import { AdapterRegistry } from '../adapters/types.js';
-import { createRepositories } from '../db/repos.js';
+import { createRepositories, hydrateLegacyPlanExitMessages } from '../db/repos.js';
 import { initDatabase } from '../db/sqlite.js';
 import { createArtifactRoutes } from '../routes/artifacts.js';
 import { createMemoryRoutes } from '../routes/memories.js';
@@ -1456,4 +1464,1325 @@ test('advanceDraft handles tool_output append/replace/tail-truncation, steps_upd
   assert.deepEqual(persisted.toolCalls, [
     { toolCallId: 'k1', toolName: 'run_command', status: 'completed', inputSummary: 'echo hi', outputSummary: 'hi' },
   ]);
+});
+
+test('queued messages persist in FIFO order, emit queue_updated, wait for handoffs, and auto-drain sequentially', async (t) => {
+  const { repos, adapters, bus, hub, app, store, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'QueueDrain', workspacePath, participants: ['personal', 'codex', 'agy'] },
+    'default-personal',
+  );
+
+  const attachment = store.saveBuffer({
+    roomId: room.id,
+    taskId: 'user-upload',
+    producer: 'user',
+    type: 'uploaded_file',
+    title: 'spec.txt',
+    summary: 'text/plain · 4 B',
+    mimeType: 'text/plain',
+    originalFilename: 'spec.txt',
+    data: Buffer.from('spec'),
+  });
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  let releaseFirst!: () => void;
+  const firstReady = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let handoffSeen = false;
+
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, inputArtifacts, emit }) => {
+      if (task.prompt === '@codex start') {
+        await firstReady;
+        emit({ type: 'completed', finalText: 'codex-done\n@agy handoff-step' });
+        return;
+      }
+      emit({
+        type: 'completed',
+        finalText: `codex-reply:${task.prompt}:${inputArtifacts.map((a) => a.id).join(',')}`,
+      });
+    },
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, inputArtifacts, emit }) => {
+      if (task.handoff) {
+        handoffSeen = true;
+        emit({ type: 'completed', finalText: 'agy-handoff-done' });
+        return;
+      }
+      emit({
+        type: 'completed',
+        finalText: `agy-reply:${task.prompt}:${inputArtifacts.map((a) => a.id).join(',')}`,
+      });
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@codex start', inputArtifactIds: [] });
+
+  const q1Res = await app.request(`/api/rooms/${room.id}/queue`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      content: 'follow-up 1',
+      targetAgent: 'codex',
+      inputArtifactIds: [attachment.id],
+    }),
+  });
+  assert.equal(q1Res.status, 201);
+  const q1Body = (await q1Res.json()) as { queued: boolean; queuedMessage: { id: string } };
+  assert.equal(q1Body.queued, true);
+
+  const q2Res = await app.request(`/api/rooms/${room.id}/queue`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      content: '@agy follow-up 2',
+      inputArtifactIds: [],
+    }),
+  });
+  assert.equal(q2Res.status, 201);
+  const q2Body = (await q2Res.json()) as { queued: boolean; queuedMessage: { id: string } };
+  assert.equal(q2Body.queued, true);
+
+  const listRes = await app.request(`/api/rooms/${room.id}/queue`);
+  assert.equal(listRes.status, 200);
+  const listed = (await listRes.json()) as {
+    queuedMessages: Array<{ id: string; content: string; targetAgent?: string; inputArtifactIds: string[] }>;
+  };
+  assert.deepEqual(
+    listed.queuedMessages.map((q) => [q.id, q.content, q.targetAgent, q.inputArtifactIds]),
+    [
+      [q1Body.queuedMessage.id, 'follow-up 1', 'codex', [attachment.id]],
+      [q2Body.queuedMessage.id, '@agy follow-up 2', 'agy', []],
+    ],
+  );
+
+  releaseFirst();
+  await t.waitFor(() => {
+    assert.equal(hub.isRoomBusy(room.id), false);
+    assert.equal(hub.listQueuedMessages(room.id).length, 0);
+  });
+
+  assert.equal(handoffSeen, true);
+  assert.deepEqual(
+    repos.messages.listByRoom(room.id).map((m) => [m.senderType, m.content, m.artifactIds]),
+    [
+      ['user', '@codex start', []],
+      ['codex', 'codex-done\n@agy handoff-step', []],
+      ['agy', 'agy-handoff-done', []],
+      ['user', 'follow-up 1', [attachment.id]],
+      ['codex', `codex-reply:follow-up 1:${attachment.id}`, []],
+      ['user', '@agy follow-up 2', []],
+      ['agy', 'agy-reply:@agy follow-up 2:', []],
+    ],
+  );
+
+  const queueUpdates = events.filter(
+    (e): e is Extract<RoomStreamEvent, { type: 'queue_updated' }> => e.type === 'queue_updated',
+  );
+  assert.deepEqual(
+    queueUpdates.map((e) => e.queuedMessages.length),
+    [1, 2, 1, 0],
+  );
+});
+
+test('queued messages pause auto-drain on cancel, failure, and questions_asked', async (t) => {
+  const { repos, adapters, hub, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'QueuePause', workspacePath, participants: ['agy'] },
+    'default-personal',
+  );
+
+  let releaseHold!: () => void;
+  let mode: 'hold' | 'fail' | 'question' = 'hold';
+  let executedPrompts: string[] = [];
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {
+      releaseHold?.();
+    },
+    run: async ({ task, emit }) => {
+      executedPrompts.push(task.prompt);
+      if (mode === 'hold') {
+        await new Promise<void>((resolve) => {
+          releaseHold = resolve;
+        });
+        return;
+      }
+      if (mode === 'fail') {
+        throw new Error('simulated failure');
+      }
+      emit({
+        type: 'questions_asked',
+        prompt: {
+          toolCallId: 'q_pause',
+          questions: [{ question: 'Proceed?', options: ['Yes', 'No'], isMultiSelect: false }],
+        },
+      });
+      emit({ type: 'completed', finalText: 'Waiting for answer' });
+    },
+  });
+
+  // 1. Cancel pauses queue
+  const { task: cancelledTask } = hub.dispatchMessage(room.id, { content: '@agy hold', inputArtifactIds: [] });
+  const enqueued = hub.enqueueMessage(room.id, { content: '@agy queued-item', inputArtifactIds: [] });
+  assert.equal(enqueued.queued, true);
+  await hub.cancelTask(cancelledTask.id);
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+  assert.equal(hub.listQueuedMessages(room.id).length, 1);
+
+  // 2. Failure pauses queue
+  mode = 'fail';
+  hub.dispatchMessage(room.id, { content: '@agy trigger-fail', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+  assert.equal(hub.listQueuedMessages(room.id).length, 1);
+
+  // 3. questions_asked pauses queue
+  mode = 'question';
+  hub.dispatchMessage(room.id, { content: '@agy trigger-question', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+  assert.equal(hub.listQueuedMessages(room.id).length, 1);
+  assert.equal(executedPrompts.includes('@agy queued-item'), false);
+});
+
+test('queue routes handle idle immediate dispatch, edit validation/mentions, delete, and 404 guards', async (t) => {
+  const { repos, adapters, hub, app, store, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'QueueCrud', workspacePath, participants: ['personal', 'codex', 'agy'] },
+    'default-personal',
+  );
+
+  const attachment = store.saveBuffer({
+    roomId: room.id,
+    taskId: 'user-upload',
+    producer: 'user',
+    type: 'uploaded_file',
+    title: 'patch.diff',
+    summary: 'text/plain · 5 B',
+    mimeType: 'text/plain',
+    originalFilename: 'patch.diff',
+    data: Buffer.from('patch'),
+  });
+
+  let releaseHold!: () => void;
+  const holdReady = new Promise<void>((resolve) => {
+    releaseHold = resolve;
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, emit }) => {
+      if (task.prompt === '@agy hold') {
+        await holdReady;
+      }
+      emit({ type: 'completed', finalText: `ok:${task.prompt}` });
+    },
+  });
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, emit }) => {
+      emit({ type: 'completed', finalText: `codex:${task.prompt}` });
+    },
+  });
+
+  // Idle queue POST dispatches immediately
+  const idleRes = await app.request(`/api/rooms/${room.id}/queue`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: '@agy immediate', inputArtifactIds: [] }),
+  });
+  assert.equal(idleRes.status, 201);
+  const idleBody = (await idleRes.json()) as { queued: boolean; task?: { id: string } };
+  assert.equal(idleBody.queued, false);
+  assert.ok(idleBody.task?.id);
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  // Start holding task and queue 3 messages
+  const { task: holdTask } = hub.dispatchMessage(room.id, { content: '@agy hold', inputArtifactIds: [] });
+  const q1 = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'check code', targetAgent: 'codex', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+  const q2 = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '@codex lint repo', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+  const q3 = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '', inputArtifactIds: [attachment.id] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  // Empty edit rejected without attachments
+  const badPatch = await app.request(`/api/rooms/${room.id}/queue/${q1.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: '   ' }),
+  });
+  assert.equal(badPatch.status, 400);
+
+  // Empty edit allowed when attachment exists
+  const okAttachPatch = await app.request(`/api/rooms/${room.id}/queue/${q3.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: '   ' }),
+  });
+  assert.equal(okAttachPatch.status, 200);
+
+  // Preserves switcher targetAgent when no @mention prefix changed
+  const keepTargetRes = await app.request(`/api/rooms/${room.id}/queue/${q1.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'check code carefully' }),
+  });
+  assert.equal(keepTargetRes.status, 200);
+  const keepTarget = ((await keepTargetRes.json()) as { queuedMessage: { targetAgent?: string; content: string } })
+    .queuedMessage;
+  assert.equal(keepTarget.targetAgent, 'codex');
+  assert.equal(keepTarget.content, 'check code carefully');
+
+  // Updates targetAgent when @agy prefix is added
+  const mentionSwitchRes = await app.request(`/api/rooms/${room.id}/queue/${q1.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: '@agy inspect ui' }),
+  });
+  assert.equal(mentionSwitchRes.status, 200);
+  const switched = ((await mentionSwitchRes.json()) as { queuedMessage: { targetAgent?: string } }).queuedMessage;
+  assert.equal(switched.targetAgent, 'agy');
+
+  // Clears @codex prefix back to personal when edited out
+  const clearPrefixRes = await app.request(`/api/rooms/${room.id}/queue/${q2.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'plain personal question' }),
+  });
+  assert.equal(clearPrefixRes.status, 200);
+  const cleared = ((await clearPrefixRes.json()) as { queuedMessage: { targetAgent?: string } }).queuedMessage;
+  assert.equal(cleared.targetAgent, 'personal');
+
+  // Delete q3
+  const delRes = await app.request(`/api/rooms/${room.id}/queue/${q3.id}`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+  assert.deepEqual(
+    hub.listQueuedMessages(room.id).map((q) => q.id),
+    [q1.id, q2.id],
+  );
+
+  // 404 guards on missing queued item
+  assert.equal(
+    (
+      await app.request(`/api/rooms/${room.id}/queue/missing-id`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ content: 'nope' }),
+      })
+    ).status,
+    404,
+  );
+  assert.equal((await app.request(`/api/rooms/${room.id}/queue/missing-id`, { method: 'DELETE' })).status, 404);
+  assert.equal(
+    (await app.request(`/api/rooms/${room.id}/queue/missing-id/send-now`, { method: 'POST' })).status,
+    404,
+  );
+
+  releaseHold();
+  await hub.cancelTask(holdTask.id);
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+});
+
+test('POST send-now cancels active task without draining others, promotes item, and restores position on lock conflict', async (t) => {
+  const { repos, adapters, hub, app, workspacePath } = setup(t);
+  const roomA = repos.rooms.create(
+    { title: 'RoomA', workspacePath, participants: ['agy'] },
+    'default-personal',
+  );
+  const roomB = repos.rooms.create(
+    { title: 'RoomB', workspacePath, participants: ['agy'] },
+    'default-personal',
+  );
+
+  let holdFirstResolve: (() => void) | undefined;
+  let holdSecondResolve: (() => void) | undefined;
+  let holdRoomBResolve: (() => void) | undefined;
+  const executionOrder: string[] = [];
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {
+      holdFirstResolve?.();
+      holdSecondResolve?.();
+      holdRoomBResolve?.();
+    },
+    run: async ({ task, signal, emit }) => {
+      executionOrder.push(task.prompt);
+      if (task.prompt === '@agy initial-hold') {
+        await new Promise<void>((resolve) => {
+          holdFirstResolve = resolve;
+        });
+        return;
+      }
+      if (task.prompt === 'second queued') {
+        await new Promise<void>((resolve) => {
+          holdSecondResolve = resolve;
+        });
+        if (signal.aborted) return;
+      }
+      if (task.prompt === '@agy room-b-lock') {
+        await new Promise<void>((resolve) => {
+          holdRoomBResolve = resolve;
+        });
+        return;
+      }
+      emit({ type: 'completed', finalText: `done:${task.prompt}` });
+    },
+  });
+
+  // 1. Start initial task in RoomA and queue q1 + q2
+  hub.dispatchMessage(roomA.id, { content: '@agy initial-hold', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(holdFirstResolve !== undefined));
+
+  const q1 = ((await (
+    await app.request(`/api/rooms/${roomA.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'first queued', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  const q2 = ((await (
+    await app.request(`/api/rooms/${roomA.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'second queued', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  // Promote q2 ahead of q1 via send-now
+  const sendNowRes = await app.request(`/api/rooms/${roomA.id}/queue/${q2.id}/send-now`, {
+    method: 'POST',
+  });
+  assert.equal(sendNowRes.status, 201);
+
+  // q2 is running while q1 remains queued (not drained by initial-hold cancellation)
+  await t.waitFor(() => assert.ok(holdSecondResolve !== undefined));
+  assert.deepEqual(
+    hub.listQueuedMessages(roomA.id).map((q) => q.id),
+    [q1.id],
+  );
+  assert.deepEqual(executionOrder, ['@agy initial-hold', 'second queued']);
+
+  // Complete q2 -> q1 auto-drains next
+  holdSecondResolve!();
+  await t.waitFor(() => {
+    assert.equal(hub.isRoomBusy(roomA.id), false);
+    assert.equal(hub.listQueuedMessages(roomA.id).length, 0);
+  });
+  assert.deepEqual(executionOrder, ['@agy initial-hold', 'second queued', 'first queued']);
+
+  // 2. Restore original position if send-now fails due to workspace lock held by RoomB
+  const { task: cancelHold } = hub.dispatchMessage(roomA.id, {
+    content: '@agy initial-hold',
+    inputArtifactIds: [],
+  });
+  await t.waitFor(() => assert.ok(executionOrder.length === 4));
+  const p1 = ((await (
+    await app.request(`/api/rooms/${roomA.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'lock-first', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+  const p2 = ((await (
+    await app.request(`/api/rooms/${roomA.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'lock-second', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  await hub.cancelTask(cancelHold.id);
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(roomA.id), false));
+
+  // RoomB acquires workspace lock
+  const { task: roomBTask } = hub.dispatchMessage(roomB.id, {
+    content: '@agy room-b-lock',
+    inputArtifactIds: [],
+  });
+  await t.waitFor(() => assert.ok(holdRoomBResolve !== undefined));
+
+  const conflictRes = await app.request(`/api/rooms/${roomA.id}/queue/${p1.id}/send-now`, {
+    method: 'POST',
+  });
+  assert.equal(conflictRes.status, 409);
+  assert.deepEqual(
+    hub.listQueuedMessages(roomA.id).map((q) => [q.id, q.content]),
+    [
+      [p1.id, 'lock-first'],
+      [p2.id, 'lock-second'],
+    ],
+  );
+
+  await hub.cancelTask(roomBTask.id);
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(roomB.id), false));
+});
+
+test('POST send-now uses native adapter steering without cancelling active task, handles 409 rejection, cross-agent fallback, and not_delivered safety net', async (t) => {
+  const { repos, adapters, bus, hub, app, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'SteerRoom', workspacePath, participants: ['personal', 'codex', 'agy'] },
+    'default-personal',
+  );
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  let cancelCount = 0;
+  let releaseHold!: () => void;
+  let steerMode: 'accept' | 'reject' | 'not_delivered' = 'accept';
+  let steeredPrompts: string[] = [];
+  const executedTasks: Array<{ agent: string; prompt: string }> = [];
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {
+      cancelCount++;
+      releaseHold?.();
+    },
+    steer: async (_taskId, input) => {
+      if (steerMode === 'reject') {
+        return { steered: false, reason: '当前任务正在等待工具审批，请先处理审批后再引导当前任务。' };
+      }
+      steeredPrompts.push(input.prompt);
+      if (steerMode === 'not_delivered') {
+        return { steered: true, delivery: Promise.resolve('not_delivered') };
+      }
+      return { steered: true, delivery: Promise.resolve('delivered') };
+    },
+    run: async ({ task, signal, emit }) => {
+      executedTasks.push({ agent: task.agent, prompt: task.prompt });
+      if (task.prompt === '@agy long-run') {
+        await new Promise<void>((resolve) => {
+          releaseHold = resolve;
+        });
+        if (signal.aborted) return;
+      }
+      emit({ type: 'completed', finalText: `agy-done:${task.prompt}` });
+    },
+  });
+
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, emit }) => {
+      executedTasks.push({ agent: task.agent, prompt: task.prompt });
+      emit({ type: 'completed', finalText: `codex-done:${task.prompt}` });
+    },
+  });
+
+  // 1. Steer active @agy task without cancelling it
+  hub.dispatchMessage(room.id, { content: '@agy long-run', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(executedTasks.length, 1));
+
+  const s1 = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'keep waiting', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  const s2 = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'steer this turn', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  const steerRes = await app.request(`/api/rooms/${room.id}/queue/${s2.id}/send-now`, { method: 'POST' });
+  assert.equal(steerRes.status, 201);
+  const steerBody = (await steerRes.json()) as { mode: string; userMessage: { id: string; taskId?: string } };
+  assert.equal(steerBody.mode, 'steered');
+  assert.equal(steerBody.userMessage.taskId, undefined);
+  assert.equal(cancelCount, 0);
+  assert.deepEqual(steeredPrompts, ['steer this turn']);
+  assert.deepEqual(hub.listQueuedMessages(room.id).map((q) => q.id), [s1.id]);
+  assert.ok(
+    events.some(
+      (e) =>
+        e.type === 'draft_updated'
+        && e.draft.statusDetail === '已引导当前任务（当前步骤后生效）',
+    ),
+  );
+
+  // 2. Rejected steer while busy returns 409, keeps task alive, and leaves queue intact
+  steerMode = 'reject';
+  const rejectRes = await app.request(`/api/rooms/${room.id}/queue/${s1.id}/send-now`, { method: 'POST' });
+  assert.equal(rejectRes.status, 409);
+  assert.equal(cancelCount, 0);
+  assert.deepEqual(hub.listQueuedMessages(room.id).map((q) => q.id), [s1.id]);
+
+  // 3. Cross-agent target (@codex while @agy running) falls back to cancel + dispatch
+  const codexQueued = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '@codex take over', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  const crossRes = await app.request(`/api/rooms/${room.id}/queue/${codexQueued.id}/send-now`, {
+    method: 'POST',
+  });
+  assert.equal(crossRes.status, 201);
+  const crossBody = (await crossRes.json()) as { mode: string };
+  assert.equal(crossBody.mode, 'interrupted_and_dispatched');
+  assert.equal(cancelCount, 1);
+
+  await t.waitFor(() => {
+    assert.equal(hub.isRoomBusy(room.id), false);
+    assert.equal(hub.listQueuedMessages(room.id).length, 0);
+  });
+  // codex ran first after cross-agent send-now, then s1 drained after codex completed
+  assert.deepEqual(
+    executedTasks.map((item) => [item.agent, item.prompt]),
+    [
+      ['agy', '@agy long-run'],
+      ['codex', '@codex take over'],
+      ['agy', 'keep waiting'],
+    ],
+  );
+
+  // 4. Undelivered steering safety net re-dispatches persisted userMessage once without duplicating it
+  steerMode = 'not_delivered';
+  executedTasks.length = 0;
+  hub.dispatchMessage(room.id, { content: '@agy long-run', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(executedTasks.length, 1));
+
+  const safetyQueued = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'safety follow-up', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  const safetyRes = await app.request(`/api/rooms/${room.id}/queue/${safetyQueued.id}/send-now`, {
+    method: 'POST',
+  });
+  assert.equal(safetyRes.status, 201);
+  assert.equal(((await safetyRes.json()) as { mode: string }).mode, 'steered');
+
+  releaseHold!();
+  await t.waitFor(() => {
+    assert.equal(hub.isRoomBusy(room.id), false);
+    assert.equal(executedTasks.length, 2);
+  });
+
+  assert.deepEqual(
+    executedTasks.map((item) => item.prompt),
+    ['@agy long-run', 'safety follow-up'],
+  );
+  const userFollowups = repos.messages
+    .listByRoom(room.id)
+    .filter((m) => m.senderType === 'user' && m.content === 'safety follow-up');
+  assert.equal(userFollowups.length, 1);
+});
+
+test('POST send-now flushes pre-steer draft before steered user message, preserves running tool, and deduplicates final text', async (t) => {
+  const { repos, adapters, bus, hub, app, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'SteerChronologyRoom', workspacePath, participants: ['personal', 'agy'] },
+    'default-personal',
+  );
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  let releaseAfterSteer!: () => void;
+  let markWaitingForSteer!: () => void;
+  const waitingForSteer = new Promise<void>((resolve) => {
+    markWaitingForSteer = resolve;
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {
+      releaseAfterSteer?.();
+    },
+    steer: async () => ({
+      steered: true,
+      delivery: Promise.resolve('delivered'),
+    }),
+    run: async ({ signal, emit }) => {
+      emit({ type: 'reasoning_delta', delta: '分析需求中' });
+      emit({ type: 'text_delta', delta: '我先看看怎么设计首页' });
+      emit({
+        type: 'tool_start',
+        toolCallId: 'call_1',
+        toolName: 'read_file',
+        input: { Path: '/tmp/a' },
+      });
+      emit({
+        type: 'tool_end',
+        toolCallId: 'call_1',
+        toolName: 'read_file',
+        outputSummary: 'ok',
+      });
+      emit({
+        type: 'tool_start',
+        toolCallId: 'call_2',
+        toolName: 'search_web',
+        input: { query: 'hero ui' },
+      });
+      markWaitingForSteer();
+
+      await new Promise<void>((resolve) => {
+        releaseAfterSteer = resolve;
+      });
+      if (signal.aborted) return;
+
+      emit({
+        type: 'tool_end',
+        toolCallId: 'call_2',
+        toolName: 'search_web',
+        outputSummary: 'ref found',
+      });
+      emit({ type: 'text_delta', delta: '好的，我找到了参考图。' });
+      emit({ type: 'completed', finalText: '我先看看怎么设计首页好的，我找到了参考图。' });
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@agy design hero', inputArtifactIds: [] });
+  await waitingForSteer;
+
+  const queued = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '你要找参考图给他', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  const eventCountBeforeSteer = events.length;
+  const steerRes = await app.request(`/api/rooms/${room.id}/queue/${queued.id}/send-now`, {
+    method: 'POST',
+  });
+  assert.equal(steerRes.status, 201);
+  assert.equal(((await steerRes.json()) as { mode: string }).mode, 'steered');
+
+  // Immediately verify split-flush SSE event sequence and reset live draft
+  const steerEvents = events.slice(eventCountBeforeSteer);
+  const createdTypes = steerEvents.filter(
+    (e): e is Extract<RoomStreamEvent, { type: 'message_created' }> => e.type === 'message_created',
+  );
+  assert.equal(createdTypes.length, 2);
+  assert.equal(createdTypes[0].message.senderType, 'agy');
+  assert.equal(createdTypes[0].message.content, '我先看看怎么设计首页');
+  assert.equal(createdTypes[0].keepStreaming, true);
+  assert.equal(createdTypes[1].message.senderType, 'user');
+  assert.equal(createdTypes[1].message.content, '你要找参考图给他');
+  assert.equal(createdTypes[1].keepStreaming, true);
+
+  const draftEvt = steerEvents.find(
+    (e): e is Extract<RoomStreamEvent, { type: 'draft_updated' }> => e.type === 'draft_updated',
+  );
+  assert.ok(draftEvt);
+  assert.equal(draftEvt.draft.content, '');
+  assert.equal(draftEvt.draft.reasoning, '');
+  assert.equal(draftEvt.draft.statusDetail, '已引导当前任务（当前步骤后生效）');
+  assert.deepEqual(
+    draftEvt.draft.toolCalls.map((c) => [c.toolCallId, c.status]),
+    [['call_2', 'running']],
+  );
+
+  releaseAfterSteer();
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  const timeline = repos.messages.listByRoom(room.id);
+  assert.deepEqual(
+    timeline.map((m) => [m.senderType, m.content]),
+    [
+      ['user', '@agy design hero'],
+      ['agy', '我先看看怎么设计首页'],
+      ['user', '你要找参考图给他'],
+      ['agy', '好的，我找到了参考图。'],
+    ],
+  );
+  assert.equal(timeline[1].reasoning, '分析需求中');
+  assert.deepEqual(
+    timeline[1].toolCalls?.map((c) => c.toolCallId),
+    ['call_1'],
+  );
+  assert.deepEqual(
+    timeline[3].toolCalls?.map((c) => c.toolCallId),
+    ['call_2'],
+  );
+});
+
+test('POST send-now skips creating empty trailing assistant message when post-steer adds no output', async (t) => {
+  const { repos, adapters, bus, hub, app, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'SteerNoopTailRoom', workspacePath, participants: ['personal', 'agy'] },
+    'default-personal',
+  );
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  let releaseAfterSteer!: () => void;
+  let markWaitingForSteer!: () => void;
+  const waitingForSteer = new Promise<void>((resolve) => {
+    markWaitingForSteer = resolve;
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {
+      releaseAfterSteer?.();
+    },
+    steer: async () => ({
+      steered: true,
+      delivery: Promise.resolve('delivered'),
+    }),
+    run: async ({ signal, emit }) => {
+      emit({ type: 'text_delta', delta: '已经先回答了第一部分' });
+      markWaitingForSteer();
+
+      await new Promise<void>((resolve) => {
+        releaseAfterSteer = resolve;
+      });
+      if (signal.aborted) return;
+
+      emit({ type: 'completed', finalText: '已经先回答了第一部分' });
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@agy start', inputArtifactIds: [] });
+  await waitingForSteer;
+
+  const queued = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '收到', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  const steerRes = await app.request(`/api/rooms/${room.id}/queue/${queued.id}/send-now`, {
+    method: 'POST',
+  });
+  assert.equal(steerRes.status, 201);
+
+  releaseAfterSteer();
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  const timeline = repos.messages.listByRoom(room.id);
+  assert.deepEqual(
+    timeline.map((m) => [m.senderType, m.content]),
+    [
+      ['user', '@agy start'],
+      ['agy', '已经先回答了第一部分'],
+      ['user', '收到'],
+    ],
+  );
+  assert.ok(events.some((e) => e.type === 'task_updated' && e.task.status === 'completed'));
+});
+
+test('stream draft reducer and Hub handle plan_exited upserts, ordering, trace preservation, and steer splitting', async (t) => {
+  let draft = startDraft({
+    id: 'task-plan',
+    roomId: 'room-plan',
+    agent: 'agy',
+    workspacePath: '/tmp',
+    prompt: 'make plan',
+    inputArtifactIds: [],
+    status: 'running',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1000,
+  });
+
+  draft = advanceDraft(draft, { type: 'tool_start', toolCallId: 'c1', toolName: 'read_file', input: { Path: 'a.ts' } }, 1010);
+  draft = advanceDraft(draft, { type: 'tool_end', toolCallId: 'c1', toolName: 'read_file', outputSummary: 'ok' }, 1020);
+  draft = advanceDraft(draft, { type: 'plan_exited', toolCallId: 'p1', plan: '' }, 1030);
+  draft = advanceDraft(draft, { type: 'plan_exited', toolCallId: 'p1', plan: '# Plan: Updated\n\nDetails' }, 1040);
+  draft = advanceDraft(draft, { type: 'tool_start', toolCallId: 'c2', toolName: 'edit_file', input: { Path: 'a.ts' } }, 1050);
+  draft = advanceDraft(draft, { type: 'tool_end', toolCallId: 'c2', toolName: 'edit_file', outputSummary: 'diff' }, 1060);
+
+  assert.deepEqual(
+    draft.toolCalls.map((c) => c.toolName),
+    ['read_file', 'edit_file'],
+  );
+  assert.deepEqual(
+    draft.segments?.map((s) => s.type),
+    ['tools', 'plan_exit', 'tools'],
+  );
+  assert.deepEqual(draft.segments?.[1], {
+    type: 'plan_exit',
+    toolCallId: 'p1',
+    plan: '# Plan: Updated\n\nDetails',
+  });
+
+  const finalized = finalizeDraftSegments(draft, 'All set', 1070);
+  assert.deepEqual(
+    finalized?.map((s) => s.type),
+    ['tools', 'plan_exit', 'tools', 'text'],
+  );
+
+  // Plan-only trace before finalText should still preserve finalText via hasTrace
+  let soloDraft = startDraft({
+    id: 'task-plan-solo',
+    roomId: 'room-plan',
+    agent: 'agy',
+    workspacePath: '/tmp',
+    prompt: 'plan only',
+    inputArtifactIds: [],
+    status: 'running',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 2000,
+  });
+  soloDraft = advanceDraft(soloDraft, { type: 'plan_exited', toolCallId: 'p2', plan: '# Plan: Solo' }, 2010);
+  const soloSegments = finalizeDraftSegments(soloDraft, 'Summary text', 2020);
+  assert.deepEqual(soloSegments, [
+    { type: 'plan_exit', toolCallId: 'p2', plan: '# Plan: Solo' },
+    { type: 'text', content: 'Summary text' },
+  ]);
+
+  const split = splitDraftAtSteer(soloDraft, 2030);
+  assert.deepEqual(split.flushed?.segments, [{ type: 'plan_exit', toolCallId: 'p2', plan: '# Plan: Solo' }]);
+  assert.deepEqual(split.nextDraft.segments, []);
+
+  // Hub end-to-end: turn that completes immediately after plan_exited does not emit empty-response placeholder
+  const { repos, adapters, hub, workspacePath } = setup(t);
+  const room = repos.rooms.create({ title: 'PlanOnlyTurn', workspacePath, participants: ['personal', 'agy'] }, 'default-personal');
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emit({ type: 'plan_exited', toolCallId: 'call_hub_plan', plan: '# Plan: Hub\n\nBody' });
+      emit({ type: 'completed', finalText: '' });
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@agy plan', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+  const persisted = repos.messages.listByRoom(room.id).at(-1)!;
+  assert.equal(persisted.content, '');
+  assert.equal(persisted.toolCalls, undefined);
+  assert.deepEqual(persisted.segments, [
+    { type: 'plan_exit', toolCallId: 'call_hub_plan', plan: '# Plan: Hub\n\nBody' },
+  ]);
+});
+
+test('GET /api/rooms/:id/messages hydrates legacy exit_plan_mode tool calls from acp_messages', async (t) => {
+  const { repos, app, workspacePath } = setup(t);
+  const room = repos.rooms.create({ title: 'LegacyPlanHydration', workspacePath, participants: ['personal', 'agy'] }, 'default-personal');
+
+  repos.acpMessages.append({
+    roomId: room.id,
+    taskId: 't-legacy-1',
+    direction: 'in',
+    method: 'session/update',
+    sessionUpdate: 'tool_call',
+    payload: {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'sess-1',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_legacy_solo',
+          name: 'exit_plan_mode',
+          status: 'in_progress',
+          rawInput: { plan: '# Plan: Legacy Solo\n\nFull markdown body' },
+        },
+      },
+    },
+  });
+  repos.acpMessages.append({
+    roomId: room.id,
+    taskId: 't-legacy-2',
+    direction: 'in',
+    method: 'session/update',
+    sessionUpdate: 'tool_call_update',
+    payload: {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'sess-1',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call_legacy_mixed',
+          name: 'exit_plan_mode',
+          status: 'completed',
+          args: { plan: '# Plan: Legacy Mixed\n\nStep A' },
+        },
+      },
+    },
+  });
+
+  // 1. Solo exit_plan_mode in segments
+  repos.messages.create({
+    roomId: room.id,
+    senderType: 'agy',
+    senderName: 'Agy',
+    content: 'Implemented!',
+    toolCalls: [
+      {
+        toolCallId: 'call_legacy_solo',
+        toolName: 'exit_plan_mode',
+        status: 'completed',
+        inputSummary: 'plan="# Plan: Legacy Solo…"',
+        outputSummary: 'Run exit_plan_mode',
+      },
+    ],
+    segments: [
+      {
+        type: 'tools',
+        calls: [
+          {
+            toolCallId: 'call_legacy_solo',
+            toolName: 'exit_plan_mode',
+            status: 'completed',
+            inputSummary: 'plan="# Plan: Legacy Solo…"',
+            outputSummary: 'Run exit_plan_mode',
+          },
+        ],
+      },
+      { type: 'text', content: 'Implemented!' },
+    ],
+    taskId: 't-legacy-1',
+    artifactIds: [],
+  });
+
+  // 2. Mixed read_file -> exit_plan_mode -> edit_file in one tools segment
+  repos.messages.create({
+    roomId: room.id,
+    senderType: 'agy',
+    senderName: 'Agy',
+    content: 'Done',
+    toolCalls: [
+      { toolCallId: 'call_r1', toolName: 'read_file', status: 'completed' },
+      { toolCallId: 'call_legacy_mixed', toolName: 'exit_plan_mode', status: 'completed' },
+      { toolCallId: 'call_e1', toolName: 'edit_file', status: 'completed' },
+    ],
+    segments: [
+      {
+        type: 'tools',
+        calls: [
+          { toolCallId: 'call_r1', toolName: 'read_file', status: 'completed' },
+          { toolCallId: 'call_legacy_mixed', toolName: 'exit_plan_mode', status: 'completed' },
+          { toolCallId: 'call_e1', toolName: 'edit_file', status: 'completed' },
+        ],
+      },
+      { type: 'text', content: 'Done' },
+    ],
+    taskId: 't-legacy-2',
+    artifactIds: [],
+  });
+
+  // 3. Unsegmented legacy message with reasoning + exit_plan_mode
+  repos.messages.create({
+    roomId: room.id,
+    senderType: 'agy',
+    senderName: 'Agy',
+    content: 'Old msg',
+    reasoning: 'Old thinking',
+    reasoningDurationMs: 500,
+    toolCalls: [{ toolCallId: 'call_legacy_solo', toolName: 'exit_plan_mode', status: 'completed' }],
+    taskId: 't-legacy-1',
+    artifactIds: [],
+  });
+
+  const res = await app.request(`/api/rooms/${room.id}/messages`);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { messages: ChatMessage[] };
+  assert.equal(body.messages.length, 3);
+
+  const [m1, m2, m3] = body.messages;
+  assert.equal(m1.toolCalls, undefined);
+  assert.deepEqual(m1.segments, [
+    { type: 'plan_exit', toolCallId: 'call_legacy_solo', plan: '# Plan: Legacy Solo\n\nFull markdown body' },
+    { type: 'text', content: 'Implemented!' },
+  ]);
+
+  assert.deepEqual(
+    m2.toolCalls?.map((c) => c.toolCallId),
+    ['call_r1', 'call_e1'],
+  );
+  assert.deepEqual(
+    m2.segments?.map((s) => s.type),
+    ['tools', 'plan_exit', 'tools', 'text'],
+  );
+  assert.deepEqual(m2.segments?.[1], {
+    type: 'plan_exit',
+    toolCallId: 'call_legacy_mixed',
+    plan: '# Plan: Legacy Mixed\n\nStep A',
+  });
+
+  assert.equal(m3.toolCalls, undefined);
+  assert.deepEqual(m3.segments, [
+    { type: 'reasoning', content: 'Old thinking', durationMs: 500 },
+    { type: 'plan_exit', toolCallId: 'call_legacy_solo', plan: '# Plan: Legacy Solo\n\nFull markdown body' },
+    { type: 'text', content: 'Old msg' },
+  ]);
+
+  // Fast path skips getPlans when no legacy exit_plan_mode exists
+  let called = false;
+  const untouched = hydrateLegacyPlanExitMessages([m1], () => {
+    called = true;
+    return new Map();
+  });
+  assert.equal(called, false);
+  assert.equal(untouched[0], m1);
+});
+
+test('tasks migration adds usage_json, backfills historical Agy usage from acp_messages once, and GET /api/rooms/:id/stats aggregates sessions and tokens', async (t) => {
+  const { config, workspacePath } = setup(t);
+  const otherWs = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-stats-other-ws-'));
+  t.after(() => fs.rmSync(otherWs, { recursive: true, force: true }));
+
+  // 1. Legacy database migration + Agy backfill from acp_messages
+  config.dbPath = path.join(workspacePath, 'legacy-usage.db');
+  const legacy = new Database(config.dbPath);
+  legacy.exec(`
+    CREATE TABLE rooms (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      workspace_path TEXT NOT NULL,
+      default_persona_id TEXT NOT NULL,
+      participants_json TEXT NOT NULL,
+      auto_approve INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE tasks (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      workspace_path TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      input_artifact_ids_json TEXT NOT NULL,
+      external_session_id TEXT,
+      status TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      summary TEXT,
+      error TEXT,
+      output_artifact_ids_json TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      finished_at INTEGER
+    );
+    CREATE TABLE acp_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_id TEXT,
+      task_id TEXT,
+      external_session_id TEXT,
+      direction TEXT NOT NULL,
+      method TEXT,
+      session_update TEXT,
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    INSERT INTO rooms VALUES ('r-legacy', 'Legacy Room', '${workspacePath.replaceAll("'", "''")}', 'default-personal', '["personal","codex","agy"]', 0, 100, 100);
+    INSERT INTO tasks VALUES ('t-agy-legacy', 'r-legacy', 'agy', '${workspacePath.replaceAll("'", "''")}', 'hi', '[]', 'agy-ext-legacy', 'completed', 1, 'ok', NULL, '[]', 100, 200);
+    INSERT INTO acp_messages (room_id, task_id, external_session_id, direction, method, session_update, payload_json, created_at)
+    VALUES
+      ('r-legacy', 't-agy-legacy', 'agy-ext-legacy', 'in', 'session/update', 'usage_update', '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-ext-legacy","update":{"sessionUpdate":"usage_update","used":25861,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":3019,"outputTokens":599,"cachedReadTokens":22243,"cachedWriteTokens":0,"thoughtTokens":458,"totalTokens":25861}}}}}}', 150),
+      ('r-legacy', 't-agy-legacy', 'agy-ext-legacy', 'in', NULL, NULL, '{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":3019,"outputTokens":599,"cachedReadTokens":22243,"cachedWriteTokens":0,"thoughtTokens":458,"totalTokens":25861}},"id":5}', 190);
+  `);
+  legacy.close();
+
+  const migratedDb = initDatabase(config);
+  const migratedRepos = createRepositories(migratedDb);
+  const backfilledTask = migratedRepos.tasks.getById('t-agy-legacy');
+  assert.deepEqual(backfilledTask?.usage, {
+    inputTokens: 25262,
+    outputTokens: 599,
+    totalTokens: 25861,
+    cachedInputTokens: 22243,
+    cacheWriteTokens: 0,
+    reasoningTokens: 458,
+    contextUsed: 25861,
+    contextSize: 1048576,
+  });
+  migratedDb.close();
+
+  // Re-opening must be idempotent and skip backfill cleanly
+  const reopenedDb = initDatabase(config);
+  const reopenedRepos = createRepositories(reopenedDb);
+  assert.equal(reopenedRepos.settings.get('task_usage_backfilled_v1'), '1');
+  assert.deepEqual(reopenedRepos.tasks.getById('t-agy-legacy')?.usage, backfilledTask?.usage);
+  reopenedDb.close();
+
+  // 2. Live RoomHub usage_updated persistence + GET /api/rooms/:id/stats
+  const env = setup(t);
+  assert.equal((await env.app.request('/api/rooms/missing-room/stats')).status, 404);
+
+  const room = env.repos.rooms.create(
+    { title: 'Stats Room', workspacePath: env.workspacePath, participants: ['personal', 'codex', 'agy'] },
+    'default-personal',
+  );
+
+  // Older unrecorded personal task + older codex session in another workspace
+  env.repos.tasks.create({
+    id: 't-unrecorded',
+    roomId: room.id,
+    agent: 'personal',
+    workspacePath: env.workspacePath,
+    prompt: 'early',
+    inputArtifactIds: [],
+    status: 'completed',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1000,
+    finishedAt: 1100,
+  });
+  env.repos.tasks.create({
+    id: 't-codex-old-ws',
+    roomId: room.id,
+    agent: 'codex',
+    workspacePath: otherWs,
+    prompt: 'old ws',
+    inputArtifactIds: [],
+    externalSessionId: 'codex-other-ws-1',
+    usage: {
+      inputTokens: 100,
+      outputTokens: 25,
+      totalTokens: 125,
+      cachedInputTokens: 40,
+      reasoningTokens: 5,
+    },
+    status: 'completed',
+    round: 2,
+    outputArtifactIds: [],
+    startedAt: 2000,
+    finishedAt: 2100,
+  });
+
+  env.adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emit({ type: 'session_bound', externalSessionId: 'codex-curr-ws-1' });
+      emit({
+        type: 'usage_updated',
+        usage: {
+          inputTokens: 500,
+          outputTokens: 100,
+          totalTokens: 600,
+          cachedInputTokens: 200,
+          cacheWriteTokens: 10,
+          reasoningTokens: 30,
+        },
+      });
+      emit({ type: 'completed', finalText: 'codex done' });
+    },
+  });
+  env.adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emit({ type: 'session_bound', externalSessionId: 'agy-curr-ws-1' });
+      emit({
+        type: 'usage_updated',
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 200,
+          totalTokens: 1200,
+          cachedInputTokens: 700,
+          cacheWriteTokens: 0,
+          reasoningTokens: 50,
+          contextUsed: 1200,
+          contextSize: 1048576,
+        },
+      });
+      emit({ type: 'completed', finalText: 'agy done' });
+    },
+  });
+
+  env.hub.dispatchMessage(room.id, { content: '@codex check', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!env.hub.isRoomBusy(room.id)));
+
+  env.hub.dispatchMessage(room.id, { content: '@agy check', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!env.hub.isRoomBusy(room.id)));
+
+  const statsRes = await env.app.request(`/api/rooms/${room.id}/stats`);
+  assert.equal(statsRes.status, 200);
+  const { stats } = (await statsRes.json()) as {
+    stats: import('@l2y/shared').RoomSessionStats;
+  };
+
+  assert.equal(stats.roomId, room.id);
+  assert.equal(stats.externalSessions.codex?.sessionId, 'codex-curr-ws-1');
+  assert.equal(stats.externalSessions.codex?.workspacePath, env.workspacePath);
+  assert.equal(stats.externalSessions.agy?.sessionId, 'agy-curr-ws-1');
+  assert.equal(stats.externalSessionHistory.length, 3);
+
+  assert.deepEqual(stats.totals, {
+    taskCount: 4,
+    recordedTaskCount: 3,
+    inputTokens: 1600,
+    outputTokens: 325,
+    totalTokens: 1925,
+    cachedInputTokens: 940,
+    cacheWriteTokens: 10,
+    reasoningTokens: 85,
+  });
+
+  const personalStats = stats.byAgent.find((a) => a.agent === 'personal')!;
+  assert.equal(personalStats.taskCount, 1);
+  assert.equal(personalStats.recordedTaskCount, 0);
+  assert.equal(personalStats.totalTokens, 0);
+
+  const codexStats = stats.byAgent.find((a) => a.agent === 'codex')!;
+  assert.equal(codexStats.taskCount, 2);
+  assert.equal(codexStats.recordedTaskCount, 2);
+  assert.equal(codexStats.inputTokens, 600);
+  assert.equal(codexStats.outputTokens, 125);
+  assert.equal(codexStats.totalTokens, 725);
+
+  const agyStats = stats.byAgent.find((a) => a.agent === 'agy')!;
+  assert.equal(agyStats.taskCount, 1);
+  assert.equal(agyStats.recordedTaskCount, 1);
+  assert.equal(agyStats.latestContextUsed, 1200);
+  assert.equal(agyStats.latestContextSize, 1048576);
+
+  assert.equal(stats.recentTasks.length, 4);
+  assert.equal(stats.recentTasks[0].agent, 'agy');
 });

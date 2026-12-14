@@ -25,7 +25,7 @@ if (!wirePath) {
 }
 const send = (msg) => logLine(JSON.stringify({ jsonrpc: '2.0', ...msg }));
 const log = (msg) => fs.appendFileSync(wirePath, JSON.stringify(msg) + '\n');
-let sessionId, promptId, permissionReceived, unknownReceived;
+let sessionId, promptId, permissionReceived, unknownReceived, promptCount = 0;
 const update = (sessionUpdate, fields) => send({
   method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } },
 });
@@ -125,6 +125,112 @@ lines.on('line', (line) => {
   }
   if (method === 'session/close') return send({ id, result: {} });
   if (method === 'session/prompt') {
+    promptCount++;
+    if (scenario === 'steer-usage') {
+      if (promptCount === 1) {
+        promptId = id;
+        update('usage_update', { used: 0, size: 100000 });
+        update('usage_update', {
+          used: 1200,
+          size: 100000,
+          _meta: {
+            antigravity: {
+              turnUsage: {
+                inputTokens: 200,
+                cachedReadTokens: 800,
+                cachedWriteTokens: 50,
+                outputTokens: 150,
+                thoughtTokens: 40,
+                totalTokens: 1200,
+              },
+            },
+          },
+        });
+        update('agent_message_chunk', { content: { type: 'text', text: 'first-' } });
+      } else {
+        send({
+          id: promptId,
+          result: {
+            stopReason: 'cancelled',
+            usage: {
+              inputTokens: 200,
+              cachedReadTokens: 800,
+              cachedWriteTokens: 50,
+              outputTokens: 150,
+              thoughtTokens: 40,
+              totalTokens: 1200,
+            },
+          },
+        });
+        update('usage_update', {
+          used: 1800,
+          size: 100000,
+          _meta: {
+            antigravity: {
+              turnUsage: {
+                inputTokens: 100,
+                cachedReadTokens: 400,
+                cachedWriteTokens: 0,
+                outputTokens: 100,
+                thoughtTokens: 20,
+                totalTokens: 600,
+              },
+            },
+          },
+        });
+        update('agent_message_chunk', { content: { type: 'text', text: 'second' } });
+        send({
+          id,
+          result: {
+            stopReason: 'end_turn',
+            usage: {
+              inputTokens: 100,
+              cachedReadTokens: 400,
+              cachedWriteTokens: 0,
+              outputTokens: 100,
+              thoughtTokens: 20,
+              totalTokens: 600,
+            },
+          },
+        });
+      }
+      return;
+    }
+    if (scenario === 'steer-p1-cancelled') {
+      if (promptCount === 1) {
+        promptId = id;
+        update('agent_message_chunk', { content: { type: 'text', text: 'part1-' } });
+      } else {
+        send({ id: promptId, result: { stopReason: 'cancelled' } });
+        update('agent_message_chunk', { content: { type: 'text', text: 'steered2' } });
+        send({ id, result: { stopReason: 'end_turn' } });
+      }
+      return;
+    }
+    if (scenario === 'steer-ack-fast') {
+      if (promptCount === 1) {
+        promptId = id;
+        update('agent_message_chunk', { content: { type: 'text', text: 'alpha-' } });
+      } else {
+        send({ id, result: { stopReason: 'end_turn' } });
+        update('agent_message_chunk', { content: { type: 'text', text: 'beta' } });
+        send({ id: promptId, result: { stopReason: 'end_turn' } });
+      }
+      return;
+    }
+    if (scenario === 'steer-reject-32603') {
+      if (promptCount === 1) {
+        promptId = id;
+        update('agent_message_chunk', { content: { type: 'text', text: 'initial-' } });
+      } else {
+        send({ id, error: { code: -32603, message: 'Cannot steer right now' } });
+        setTimeout(() => {
+          update('agent_message_chunk', { content: { type: 'text', text: 'finished' } });
+          send({ id: promptId, result: { stopReason: 'end_turn' } });
+        }, 40);
+      }
+      return;
+    }
     promptId = id;
     if (scenario === 'progress-rich') {
       update('tool_call', {
@@ -241,6 +347,80 @@ lines.on('line', (line) => {
           text: '\n喜欢哪种饮品？\n- [1] (Recommended) 奶茶\n- [2] 咖啡\n\n周末想做什么？\n- [1] 写代码\n- [2] 打游戏\n',
         },
       });
+      return send({ id: promptId, result: { stopReason: 'end_turn' } });
+    }
+    if (scenario === 'exit-plan-mode') {
+      update('tool_call', {
+        toolCallId: 'call_read',
+        name: 'read_file',
+        status: 'in_progress',
+        kind: 'read',
+        rawInput: { Path: '/tmp/a.ts' },
+      });
+      update('tool_call_update', {
+        toolCallId: 'call_read',
+        name: 'read_file',
+        status: 'completed',
+        kind: 'read',
+        rawOutput: { output: 'ok' },
+      });
+      update('tool_call', {
+        toolCallId: 'call_plan_1',
+        name: 'exit_plan_mode',
+        status: 'in_progress',
+        kind: 'other',
+        title: 'Run exit_plan_mode',
+        args: { plan: '# Plan: Alpha\n\nStep 1' },
+        rawInput: { plan: '# Plan: Alpha\n\nStep 1' },
+      });
+      update('tool_call_update', {
+        toolCallId: 'call_plan_1',
+        name: 'exit_plan_mode',
+        status: 'completed',
+        kind: 'other',
+        title: 'Run exit_plan_mode',
+        args: { plan: '# Plan: Alpha\n\nStep 1' },
+        rawInput: { plan: '# Plan: Alpha\n\nStep 1' },
+      });
+      update('tool_call', {
+        toolCallId: 'call_plan_2',
+        name: 'exit_plan_mode',
+        status: 'completed',
+        kind: 'other',
+        title: 'Run exit_plan_mode',
+        args: { plan: '# Plan: Beta' },
+      });
+      update('tool_call', {
+        toolCallId: 'call_plan_3',
+        name: 'exit_plan_mode',
+        status: 'in_progress',
+        kind: 'other',
+        title: 'Run exit_plan_mode',
+        rawInput: {},
+      });
+      update('tool_call_update', {
+        toolCallId: 'call_plan_3',
+        status: 'completed',
+        kind: 'other',
+        title: 'Run exit_plan_mode',
+        rawInput: { plan: '# Plan: Gamma' },
+      });
+      update('tool_call', {
+        toolCallId: 'call_edit',
+        name: 'edit_file',
+        status: 'in_progress',
+        kind: 'edit',
+        rawInput: { Path: '/tmp/a.ts' },
+      });
+      update('tool_call_update', {
+        toolCallId: 'call_edit',
+        name: 'edit_file',
+        status: 'completed',
+        kind: 'edit',
+        rawOutput: {},
+        content: [{ type: 'diff', path: '/tmp/a.ts', oldText: 'a', newText: 'b' }],
+      });
+      update('agent_message_chunk', { content: { type: 'text', text: 'Done!' } });
       return send({ id: promptId, result: { stopReason: 'end_turn' } });
     }
     update('agent_message_chunk', { content: { type: 'text', text: '喵' } });
@@ -589,4 +769,142 @@ test('ACP extracts object rawOutput, diff content, live tool_output, update_step
   const editEnd = events.find((e) => e.type === 'tool_end' && e.toolCallId === 'call_edit');
   assert.ok(editEnd && editEnd.type === 'tool_end');
   assert.equal(editEnd.outputSummary, '--- /tmp/a.ts\n- old\n+ new');
+});
+
+test('AgyAcpAdapter.steer sends concurrent session/prompt without cancel for both early-cancel and fast-ACK peers', { timeout: 5000 }, async (t) => {
+  // Pattern A: P1 resolves with cancelled when P2 arrives, P2 continues streaming until end_turn
+  {
+    const { ctx, events, adapter, wire } = setup(t, 'steer-p1-cancelled');
+    let steeredPromise: ReturnType<AgyAcpAdapter['steer']> | undefined;
+    ctx.emit = (event) => {
+      events.push(event);
+      if (event.type === 'text_delta' && event.delta === 'part1-' && !steeredPromise) {
+        steeredPromise = adapter.steer(ctx.task.id, { prompt: 'follow up', inputArtifacts: [] });
+      }
+    };
+    await adapter.run(ctx);
+    assert.ok(steeredPromise);
+    const steerRes = await steeredPromise;
+    assert.deepEqual(steerRes, { steered: true });
+    const messages = wire();
+    assert.equal(messages.filter((m) => m.method === 'session/prompt').length, 2);
+    assert.equal(messages.some((m) => m.method === 'session/cancel'), false);
+    assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'part1-steered2' });
+  }
+
+  // Pattern B: P2 resolves immediately as ACK while P1 keeps streaming until end_turn
+  {
+    const { ctx, events, adapter, wire } = setup(t, 'steer-ack-fast');
+    let steeredPromise: ReturnType<AgyAcpAdapter['steer']> | undefined;
+    ctx.emit = (event) => {
+      events.push(event);
+      if (event.type === 'text_delta' && event.delta === 'alpha-' && !steeredPromise) {
+        steeredPromise = adapter.steer(ctx.task.id, { prompt: 'steer fast', inputArtifacts: [] });
+      }
+    };
+    await adapter.run(ctx);
+    assert.ok(steeredPromise);
+    const steerRes = await steeredPromise;
+    assert.deepEqual(steerRes, { steered: true });
+    const messages = wire();
+    assert.equal(messages.filter((m) => m.method === 'session/prompt').length, 2);
+    assert.equal(messages.some((m) => m.method === 'session/cancel'), false);
+    assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'alpha-beta' });
+  }
+});
+
+test('AgyAcpAdapter.steer rejects cleanly on ACP RPC error or pending permission without killing active turn', { timeout: 5000 }, async (t) => {
+  // ACP -32603 rejection during steer keeps P1 alive
+  {
+    const { ctx, events, adapter } = setup(t, 'steer-reject-32603');
+    let steeredPromise: ReturnType<AgyAcpAdapter['steer']> | undefined;
+    ctx.emit = (event) => {
+      events.push(event);
+      if (event.type === 'text_delta' && event.delta === 'initial-' && !steeredPromise) {
+        steeredPromise = adapter.steer(ctx.task.id, { prompt: 'blocked steer', inputArtifacts: [] });
+      }
+    };
+    await adapter.run(ctx);
+    assert.ok(steeredPromise);
+    const steerRes = await steeredPromise;
+    assert.equal(steerRes.steered, false);
+    assert.match(steerRes.reason ?? '', /Cannot steer right now/);
+    assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'initial-finished' });
+  }
+
+  // Pending permission rejects steer before sending second prompt
+  {
+    const { ctx, events, adapter, wire } = setup(t, 'new');
+    let permRejectRes: Awaited<ReturnType<AgyAcpAdapter['steer']>> | undefined;
+    ctx.requestApproval = async () => {
+      permRejectRes = await adapter.steer(ctx.task.id, { prompt: 'during perm', inputArtifacts: [] });
+      return true;
+    };
+    await adapter.run(ctx);
+    assert.equal(permRejectRes?.steered, false);
+    assert.match(permRejectRes?.reason ?? '', /审批/);
+    assert.equal(wire().filter((m) => m.method === 'session/prompt').length, 1);
+    assert.deepEqual(events.at(-1), { type: 'completed', finalText: '喵!' });
+  }
+});
+
+test('ACP intercepts exit_plan_mode as plan_exited without emitting tool_start or tool_end', { timeout: 5000 }, async (t) => {
+  const { ctx, events, adapter } = setup(t, 'exit-plan-mode');
+  await adapter.run(ctx);
+
+  const startedTools = events.filter((e) => e.type === 'tool_start').map((e) => e.toolName);
+  const endedTools = events.filter((e) => e.type === 'tool_end').map((e) => e.toolName);
+  assert.deepEqual(startedTools, ['read_file', 'edit_file']);
+  assert.deepEqual(endedTools, ['read_file', 'edit_file']);
+
+  const planEvents = events
+    .filter((e) => e.type === 'plan_exited')
+    .map((e) => ({ toolCallId: e.toolCallId, plan: e.plan }));
+  assert.deepEqual(planEvents, [
+    { toolCallId: 'call_plan_1', plan: '# Plan: Alpha\n\nStep 1' },
+    { toolCallId: 'call_plan_2', plan: '# Plan: Beta' },
+    { toolCallId: 'call_plan_3', plan: '' },
+    { toolCallId: 'call_plan_3', plan: '# Plan: Gamma' },
+  ]);
+  assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'Done!' });
+});
+
+test('ACP normalizes Agy turnUsage (uncached + cached), deduplicates result.usage, and accumulates steered prompts', { timeout: 5000 }, async (t) => {
+  const { ctx, events, adapter } = setup(t, 'steer-usage');
+  let steerPromise: ReturnType<AgyAcpAdapter['steer']> | undefined;
+  ctx.emit = (event) => {
+    events.push(event);
+    if (event.type === 'text_delta' && event.delta === 'first-' && !steerPromise) {
+      steerPromise = adapter.steer(ctx.task.id, { prompt: 'continue', inputArtifacts: [] });
+    }
+  };
+  await adapter.run(ctx);
+  assert.ok(steerPromise);
+  assert.deepEqual(await steerPromise, { steered: true });
+
+  const usageEvents = events.filter(
+    (e): e is Extract<typeof e, { type: 'usage_updated' }> => e.type === 'usage_updated',
+  );
+  assert.equal(usageEvents.length, 2);
+  assert.deepEqual(usageEvents[0].usage, {
+    inputTokens: 1050,
+    outputTokens: 150,
+    totalTokens: 1200,
+    cachedInputTokens: 800,
+    cacheWriteTokens: 50,
+    reasoningTokens: 40,
+    contextUsed: 1200,
+    contextSize: 100000,
+  });
+  assert.deepEqual(usageEvents[1].usage, {
+    inputTokens: 1550,
+    outputTokens: 250,
+    totalTokens: 1800,
+    cachedInputTokens: 1200,
+    cacheWriteTokens: 50,
+    reasoningTokens: 60,
+    contextUsed: 1800,
+    contextSize: 100000,
+  });
+  assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'first-second' });
 });

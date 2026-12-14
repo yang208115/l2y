@@ -1,5 +1,5 @@
 import type { AgentKind, Artifact, ChatMessage, CustomAgent, Memory, Skill } from '@l2y/shared';
-import type { FilePart, ImagePart, ModelMessage, TextPart } from 'ai';
+import type { FilePart, ImagePart, ModelMessage, TextPart, UserModelMessage } from 'ai';
 import type { ArtifactStore } from '../core/artifacts.js';
 import type { McpRuntimeSummary } from '../mcp/manager.js';
 import type {
@@ -485,6 +485,47 @@ export function buildPersonalInstructions(
   return sections.join('\n\n');
 }
 
+export function buildPersonalUserMessage(
+  prompt: string,
+  inputArtifacts: readonly Artifact[],
+  artifactStore: Pick<ArtifactStore, 'readContent'> & Partial<Pick<ArtifactStore, 'isTextArtifact' | 'readBuffer'>>,
+  options?: BuildAgentPromptOptions,
+): UserModelMessage {
+  const promptText = buildAgentPrompt(prompt, inputArtifacts, artifactStore, options);
+
+  const mediaParts: Array<ImagePart | FilePart> = [];
+  if (artifactStore.readBuffer) {
+    for (const artifact of inputArtifacts) {
+      if (artifact.byteSize > MAX_INLINE_MEDIA_BYTES) continue;
+      const mime = artifact.mimeType?.split(';')[0]?.trim().toLowerCase();
+      if (!mime) continue;
+      if (INLINE_IMAGE_MIMES.has(mime)) {
+        const data = artifactStore.readBuffer(artifact);
+        if (data) {
+          mediaParts.push({ type: 'image', image: data, mediaType: mime });
+        }
+      } else if (mime === 'application/pdf') {
+        const data = artifactStore.readBuffer(artifact);
+        if (data) {
+          mediaParts.push({ type: 'file', data, mediaType: 'application/pdf', filename: artifact.title });
+        }
+      }
+    }
+  }
+
+  if (mediaParts.length > 0) {
+    const contentParts: Array<TextPart | ImagePart | FilePart> = [
+      { type: 'text', text: promptText },
+      ...mediaParts,
+    ];
+    return { role: 'user', content: contentParts };
+  }
+  return {
+    role: 'user',
+    content: promptText,
+  };
+}
+
 export function buildPersonalModelMessages(ctx: AdapterRunContext): ModelMessage[] {
   const { prompt } = ctx.task;
   const excludeIds = getHandoffMessageIds(ctx.handoff);
@@ -517,43 +558,12 @@ export function buildPersonalModelMessages(ctx: AdapterRunContext): ModelMessage
     }
   }
 
-  const promptText = buildAgentPrompt(prompt, ctx.inputArtifacts, ctx.artifacts, {
-    currentAgent: 'personal',
-    collaboration: ctx.collaboration,
-    handoff: ctx.handoff,
-  });
-
-  const mediaParts: Array<ImagePart | FilePart> = [];
-  if (ctx.artifacts.readBuffer) {
-    for (const artifact of ctx.inputArtifacts) {
-      if (artifact.byteSize > MAX_INLINE_MEDIA_BYTES) continue;
-      const mime = artifact.mimeType?.split(';')[0]?.trim().toLowerCase();
-      if (!mime) continue;
-      if (INLINE_IMAGE_MIMES.has(mime)) {
-        const data = ctx.artifacts.readBuffer(artifact);
-        if (data) {
-          mediaParts.push({ type: 'image', image: data, mediaType: mime });
-        }
-      } else if (mime === 'application/pdf') {
-        const data = ctx.artifacts.readBuffer(artifact);
-        if (data) {
-          mediaParts.push({ type: 'file', data, mediaType: 'application/pdf', filename: artifact.title });
-        }
-      }
-    }
-  }
-
-  if (mediaParts.length > 0) {
-    const contentParts: Array<TextPart | ImagePart | FilePart> = [
-      { type: 'text', text: promptText },
-      ...mediaParts,
-    ];
-    messages.push({ role: 'user', content: contentParts });
-  } else {
-    messages.push({
-      role: 'user',
-      content: promptText,
-    });
-  }
+  messages.push(
+    buildPersonalUserMessage(prompt, ctx.inputArtifacts, ctx.artifacts, {
+      currentAgent: 'personal',
+      collaboration: ctx.collaboration,
+      handoff: ctx.handoff,
+    }),
+  );
   return messages;
 }

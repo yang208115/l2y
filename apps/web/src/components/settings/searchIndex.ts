@@ -3,6 +3,7 @@ import type { SettingsNavigateOptions, SettingsTab } from './types.js';
 export type SearchResultKind =
   | 'theme'
   | 'sound'
+  | 'pets'
   | 'default_persona'
   | 'openai_key'
   | 'openai_base_url'
@@ -40,6 +41,34 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     description: '控制工具审批、提问及任务完成时的提示音开关并支持试听',
     keywords: ['提示音', '音效', '声音', '静音', '通知', '试听', 'sound', 'audio', 'notification'],
     kind: 'sound',
+  },
+  {
+    id: 'general-pets',
+    tab: 'General',
+    categoryLabel: '通用',
+    title: '网页像素伙伴',
+    description: '开关全屏漫步的 Codex 风格像素宠物、暂停动作或召唤更多小伙伴',
+    keywords: [
+      '宠物',
+      '小宠物',
+      '桌宠',
+      '像素',
+      '智能伙伴',
+      '伙伴',
+      '芙宁娜',
+      '茜特菈莉',
+      '奶奶',
+      '艾玛',
+      '雪莉',
+      '芙提雅',
+      '娜娜莉',
+      '安魂曲',
+      '咲希',
+      'pet',
+      'pets',
+      'companion',
+    ],
+    kind: 'pets',
   },
   {
     id: 'general-default-persona',
@@ -124,6 +153,29 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     navigateOptions: { providerChannel: 'google' },
   },
   {
+    id: 'utility-ai',
+    tab: 'Utility AI',
+    categoryLabel: '辅助 AI',
+    title: '专业辅助 AI（思考/计划翻译与自动会话标题）',
+    description: '配置专用模型自动翻译 AI 思考过程、Agy 输出计划，并在 Agy 输出计划后结合上下文自动生成会话标题',
+    keywords: [
+      '辅助',
+      '专业ai',
+      '翻译',
+      '思考',
+      '计划',
+      '标题',
+      '会话标题',
+      'agy',
+      'plan',
+      'reasoning',
+      'translate',
+      'title',
+      'utility',
+    ],
+    kind: 'jump',
+  },
+  {
     id: 'personas-manage',
     tab: 'Personas',
     categoryLabel: '人设',
@@ -200,6 +252,8 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
 export const SEARCH_SUGGESTION_CHIPS: ReadonlyArray<string> = [
   '主题',
   '提示音',
+  '宠物',
+  '翻译',
   '密钥',
   '接力',
   'Codex',

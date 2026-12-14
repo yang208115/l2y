@@ -168,6 +168,107 @@ export function playNotificationSound(
   }
 }
 
+function playBlastSweep(ctx: AudioContext, charge: number): void {
+  const level = Math.max(0, charge);
+  const intensity = Math.min(1, level * 0.45 + Math.log1p(level) * 0.35);
+  const now = ctx.currentTime + 0.005;
+  const dur = Math.min(0.46, 0.16 + Math.log1p(level) * 0.16);
+  const peakGain = Math.min(0.14, 0.06 + intensity * 0.08);
+
+  // Punchy upward-to-downward sweep pop
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(190 + intensity * 190, now);
+  osc.frequency.exponentialRampToValueAtTime(520 + intensity * 520, now + 0.045);
+  osc.frequency.exponentialRampToValueAtTime(90 + intensity * 45, now + dur);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(peakGain, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.onended = () => {
+    osc.disconnect();
+    gain.disconnect();
+  };
+  osc.start(now);
+  osc.stop(now + dur + 0.01);
+
+  // Bright shimmer sparkle on stronger blasts
+  if (level >= 0.35) {
+    const chime = ctx.createOscillator();
+    const chimeGain = ctx.createGain();
+    const cStart = now + 0.025;
+    const cDur = Math.min(0.38, 0.14 + Math.log1p(level) * 0.12);
+    chime.type = 'sine';
+    chime.frequency.setValueAtTime(740 + intensity * 520, cStart);
+    chime.frequency.exponentialRampToValueAtTime(480 + intensity * 260, cStart + cDur);
+
+    chimeGain.gain.setValueAtTime(0.0001, cStart);
+    chimeGain.gain.linearRampToValueAtTime(Math.min(0.085, 0.045 + intensity * 0.04), cStart + 0.01);
+    chimeGain.gain.exponentialRampToValueAtTime(0.0001, cStart + cDur);
+
+    chime.connect(chimeGain);
+    chimeGain.connect(ctx.destination);
+    chime.onended = () => {
+      chime.disconnect();
+      chimeGain.disconnect();
+    };
+    chime.start(cStart);
+    chime.stop(cStart + cDur + 0.01);
+  }
+
+  // Sub-bass thump for overcharged blasts beyond 150%
+  if (level >= 1.5) {
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    const subDur = Math.min(0.42, 0.22 + Math.log1p(level - 1.5) * 0.1);
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(125 + Math.min(55, (level - 1.5) * 14), now);
+    sub.frequency.exponentialRampToValueAtTime(42, now + subDur);
+
+    subGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.linearRampToValueAtTime(Math.min(0.11, 0.065 + intensity * 0.045), now + 0.014);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + subDur);
+
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.onended = () => {
+      sub.disconnect();
+      subGain.disconnect();
+    };
+    sub.start(now);
+    sub.stop(now + subDur + 0.01);
+  }
+}
+
+/**
+ * Plays a crisp, charge-scaled Web Audio pop/shimmer when releasing the gravity vortex orb.
+ */
+export function playVortexBlastSound(charge: number): void {
+  if (!readStoredSoundEnabled()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  if (ctx.state === 'suspended') {
+    void ctx
+      .resume()
+      .then(() => {
+        if (ctx.state === 'running') {
+          playBlastSweep(ctx, charge);
+        }
+      })
+      .catch(() => {});
+    return;
+  }
+
+  if (ctx.state === 'running') {
+    playBlastSweep(ctx, charge);
+  }
+}
+
 /**
  * Manages the user's notification sound preference and unlocks browser audio on first interaction,
  * synchronizing changes across all components in the current tab and across storage events.

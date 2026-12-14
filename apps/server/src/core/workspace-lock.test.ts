@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { Hono } from 'hono';
 import { AdapterRegistry } from '../adapters/types.js';
 import { createRepositories } from '../db/repos.js';
 import { initDatabase } from '../db/sqlite.js';
+import { createRoomRoutes } from '../routes/rooms.js';
 import { ApprovalGate } from './approvals.js';
 import { ArtifactStore } from './artifacts.js';
 import { RoomEventBus } from './events.js';
@@ -158,8 +160,28 @@ test('RoomHub enforces symlink/parent-child workspace locks across rooms and rel
   await holdStarted;
 
   // Symlinked room & child room must be rejected while repo is active.
-  assert.throws(() => hub.dispatchMessage(roomLink.id, { content: '@agy link', inputArtifactIds: [] }), /conflicts with active task/);
-  assert.throws(() => hub.dispatchMessage(roomChild.id, { content: '@agy child', inputArtifactIds: [] }), /conflicts with active task/);
+  assert.throws(
+    () => hub.dispatchMessage(roomLink.id, { content: '@agy link', inputArtifactIds: [] }),
+    (err: unknown) =>
+      err instanceof WorkspaceLockError
+      && err.code === 'LOCK_CONFLICT'
+      && err.conflict?.roomId === roomRepo.id
+      && err.conflict?.roomTitle === 'Repo'
+      && err.conflict?.agentLabel === 'Agy'
+      && err.message.includes('Repo')
+      && err.message.includes('Agy'),
+  );
+  assert.throws(
+    () => hub.dispatchMessage(roomChild.id, { content: '@agy child', inputArtifactIds: [] }),
+    (err: unknown) =>
+      err instanceof WorkspaceLockError
+      && err.code === 'LOCK_CONFLICT'
+      && err.conflict?.roomId === roomRepo.id
+      && err.conflict?.roomTitle === 'Repo'
+      && err.conflict?.agentLabel === 'Agy'
+      && err.message.includes('Repo')
+      && err.message.includes('Agy'),
+  );
 
   // /repo-other room runs concurrently without conflict!
   mode = 'ok';
@@ -181,4 +203,89 @@ test('RoomHub enforces symlink/parent-child workspace locks across rooms and rel
   await t.waitFor(() => assert.equal(hub.isRoomBusy(roomLink.id), false));
   assert.equal(repos.tasks.listByRoom(roomLink.id)[0].status, 'completed');
   void releaseHold;
+});
+
+test('POST /api/rooms/:id/messages returns 409 with structured conflict and auto-updated room title', async (t) => {
+  const { root, repo } = createTempDirs(t);
+  const dataDir = path.join(root, 'data');
+  const artifactsDir = path.join(dataDir, 'artifacts');
+  fs.mkdirSync(artifactsDir, { recursive: true });
+  const db = initDatabase({
+    dataDir,
+    artifactsDir,
+    dbPath: ':memory:',
+    host: '127.0.0.1',
+    port: 4321,
+    defaultModel: 'test',
+    defaultProvider: 'openai',
+  });
+  t.after(() => db.close());
+
+  const repos = createRepositories(db);
+  const bus = new RoomEventBus();
+  const gate = new ApprovalGate(repos.approvals, bus);
+  const artifacts = new ArtifactStore(
+    { dataDir, artifactsDir, dbPath: ':memory:', host: '127.0.0.1', port: 4321, defaultModel: 'test', defaultProvider: 'openai' },
+    repos.artifacts,
+    bus,
+  );
+  const adapters = new AdapterRegistry();
+  const hub = new RoomHub(repos, bus, gate, artifacts, adapters);
+  const app = new Hono();
+  app.route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts));
+
+  const roomHolder = repos.rooms.create({ title: '新对话', workspacePath: repo, participants: ['codex'] }, 'default-personal');
+  const roomChallenger = repos.rooms.create({ title: '新会话2', workspacePath: repo, participants: ['agy'] }, 'default-personal');
+
+  let releaseHold!: () => void;
+  let startedHold!: () => void;
+  const holdStarted = new Promise<void>((r) => { startedHold = r; });
+
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit, signal }) => {
+      startedHold();
+      await new Promise<void>((resolve) => {
+        releaseHold = resolve;
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      if (!signal.aborted) emit({ type: 'completed', finalText: 'done' });
+    },
+  });
+
+  const firstRes = await app.request(`/api/rooms/${roomHolder.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: '想整些小宠物在网页上跑来跑去', targetAgent: 'codex', inputArtifactIds: [] }),
+  });
+  assert.equal(firstRes.status, 201);
+  const { task: holderTask } = (await firstRes.json()) as { task: { id: string } };
+  await holdStarted;
+
+  const conflictRes = await app.request(`/api/rooms/${roomChallenger.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: '查一下这个问题', targetAgent: 'agy', inputArtifactIds: [] }),
+  });
+  assert.equal(conflictRes.status, 409);
+  const body = (await conflictRes.json()) as {
+    error: string;
+    code: string;
+    conflict: { taskId: string; roomId: string; roomTitle: string; agent: string; agentLabel: string; workspacePath: string };
+  };
+  assert.equal(body.code, 'LOCK_CONFLICT');
+  assert.equal(body.conflict.taskId, holderTask.id);
+  assert.equal(body.conflict.roomId, roomHolder.id);
+  assert.equal(body.conflict.roomTitle, '想整些小宠物在网页上跑来跑去');
+  assert.equal(body.conflict.agent, 'codex');
+  assert.equal(body.conflict.agentLabel, 'Codex');
+  assert.match(body.error, /想整些小宠物在网页上跑来跑去/);
+  assert.match(body.error, /Codex/);
+  assert.doesNotMatch(body.error, /新对话/);
+
+  releaseHold();
+  await hub.cancelTask(holderTask.id);
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(roomHolder.id), false));
 });

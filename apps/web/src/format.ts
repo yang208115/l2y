@@ -30,6 +30,28 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
+ * Formats token counts in compact readable units (e.g., 12.4K, 1.25M).
+ */
+export function formatTokenCount(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return '0';
+  if (count < 1000) return String(Math.round(count));
+  if (count < 1_000_000) {
+    const k = count / 1000;
+    return `${k >= 100 ? k.toFixed(0) : k.toFixed(1).replace(/\.0$/, '')}K`;
+  }
+  const m = count / 1_000_000;
+  return `${m >= 100 ? m.toFixed(0) : m.toFixed(2).replace(/\.?0+$/, '')}M`;
+}
+
+/**
+ * Formats an integer with thousand separators for exact token inspection.
+ */
+export function formatExactNumber(count: number): string {
+  if (!Number.isFinite(count)) return '0';
+  return Math.round(count).toLocaleString('en-US');
+}
+
+/**
  * Extracts the leaf folder name from a POSIX or Windows workspace path.
  */
 export function folderName(path: string): string {

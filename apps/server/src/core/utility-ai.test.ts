@@ -1,0 +1,766 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { RoomStreamEvent } from '@l2y/shared';
+import { MockLanguageModelV4 } from 'ai/test';
+import { Hono } from 'hono';
+import { fixture } from '../adapters/test-support.js';
+import { AdapterRegistry } from '../adapters/types.js';
+import { createRepositories } from '../db/repos.js';
+import { initDatabase } from '../db/sqlite.js';
+import { createRoomRoutes } from '../routes/rooms.js';
+import { createSettingsRoutes } from '../routes/settings.js';
+import { ApprovalGate } from './approvals.js';
+import { ArtifactStore } from './artifacts.js';
+import { RoomEventBus } from './events.js';
+import { RoomHub } from './hub.js';
+import {
+  buildTitleContextPrompt,
+  buildUtilityNoThinkingOptions,
+  formatPlanPrefix,
+  sanitizeGeneratedTitle,
+  shouldSkipAutoTranslation,
+  splitLongPlanChunks,
+  UTILITY_PLAN_SHARED_INSTRUCTIONS,
+  UtilityAiService,
+  type UtilityAiServiceOptions,
+} from './utility-ai.js';
+
+function createHarness(
+  t: TestContext,
+  utilityOptions?: Partial<Omit<UtilityAiServiceOptions, 'settings'>>,
+) {
+  const { workspacePath } = fixture(t, 'personal');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-utility-ai-'));
+  const artifactsDir = path.join(dataDir, 'artifacts');
+  fs.mkdirSync(artifactsDir, { recursive: true });
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+  const config = {
+    dataDir,
+    artifactsDir,
+    dbPath: ':memory:',
+    host: '127.0.0.1',
+    port: 4321,
+    defaultModel: 'test',
+    defaultProvider: 'openai' as const,
+  };
+  const db = initDatabase(config);
+  t.after(() => db.close());
+
+  const repos = createRepositories(db);
+  const bus = new RoomEventBus();
+  const adapters = new AdapterRegistry();
+  const artifacts = new ArtifactStore(config, repos.artifacts, bus);
+  const utilityAi = new UtilityAiService({
+    settings: repos.settings,
+    ...utilityOptions,
+  });
+  const hub = new RoomHub(
+    repos,
+    bus,
+    new ApprovalGate(repos.approvals, bus),
+    artifacts,
+    adapters,
+    undefined,
+    undefined,
+    utilityAi,
+  );
+  const app = new Hono()
+    .route('/api/settings', createSettingsRoutes(repos.settings, utilityAi))
+    .route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts));
+
+  return { repos, bus, adapters, artifacts, utilityAi, hub, app, workspacePath };
+}
+
+test('Utility AI settings manage dedicated vs global/env keys without leaking secrets', async (t) => {
+  const { repos, app } = createHarness(t);
+  const prevOpenaiKey = process.env.OPENAI_API_KEY;
+  t.after(() => {
+    if (prevOpenaiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenaiKey;
+  });
+  delete process.env.OPENAI_API_KEY;
+
+  const res0 = await app.request('/api/settings/utility-ai');
+  assert.equal(res0.status, 200);
+  const s0 = (await res0.json()) as Record<string, unknown>;
+  assert.equal(s0.configured, false);
+  assert.equal(s0.apiKeySource, 'none');
+  assert.equal(s0.hasDedicatedApiKey, false);
+  assert.equal(s0.targetLanguage, '简体中文');
+
+  process.env.OPENAI_API_KEY = 'sk-env-secret-9999';
+  const resEnv = await app.request('/api/settings/utility-ai', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'openai-compatible',
+      model: 'gpt-4o-mini',
+      translateReasoning: true,
+      translatePlan: true,
+      autoTitleOnPlan: true,
+    }),
+  });
+  assert.equal(resEnv.status, 200);
+  const sEnv = (await resEnv.json()) as Record<string, unknown>;
+  assert.equal(sEnv.configured, true);
+  assert.equal(sEnv.apiKeySource, 'env');
+  assert.equal(sEnv.apiKeyHint, '••••9999');
+  assert.equal(JSON.stringify(sEnv).includes('sk-env-secret-9999'), false);
+
+  repos.settings.setMany({ openaiApiKey: 'sk-global-1234' });
+  const resGlobal = await app.request('/api/settings/utility-ai');
+  const sGlobal = (await resGlobal.json()) as Record<string, unknown>;
+  assert.equal(sGlobal.apiKeySource, 'global');
+  assert.equal(sGlobal.apiKeyHint, '••••1234');
+
+  const resDedicated = await app.request('/api/settings/utility-ai', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiKey: 'sk-dedicated-abcd',
+      baseUrl: 'https://proxy.example.com/v1/',
+    }),
+  });
+  assert.equal(resDedicated.status, 200);
+  const sDed = (await resDedicated.json()) as Record<string, unknown>;
+  assert.equal(sDed.hasDedicatedApiKey, true);
+  assert.equal(sDed.apiKeySource, 'dedicated');
+  assert.equal(sDed.apiKeyHint, '••••abcd');
+  assert.equal(sDed.baseUrl, 'https://proxy.example.com/v1');
+  assert.equal(JSON.stringify(sDed).includes('sk-dedicated-abcd'), false);
+
+  const resClear = await app.request('/api/settings/utility-ai', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ apiKey: '' }),
+  });
+  assert.equal(resClear.status, 200);
+  const sClear = (await resClear.json()) as Record<string, unknown>;
+  assert.equal(sClear.hasDedicatedApiKey, false);
+  assert.equal(sClear.apiKeySource, 'global');
+
+  const badUrlRes = await app.request('/api/settings/utility-ai', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ baseUrl: 'ftp://invalid.local' }),
+  });
+  assert.equal(badUrlRes.status, 400);
+});
+
+test('Utility AI models and connection test routes support live responses and fallback presets', async (t) => {
+  const { app } = createHarness(t, {
+    resolveModel: () => new MockLanguageModelV4({ modelId: 'mock-utility' }),
+    streamText: () => ({
+      fullStream: (async function* () {
+        yield { type: 'text-delta', id: 'u1', text: 'OK' };
+      })(),
+    }),
+    fetch: (async (url) => {
+      assert.equal(String(url), 'https://custom.local/v1/models');
+      return new Response(
+        JSON.stringify({ data: [{ id: 'fast-mini' }, { id: 'fast-lite' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof globalThis.fetch,
+  });
+
+  const modelsRes = await app.request('/api/settings/utility-ai/models', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'openai-compatible',
+      baseUrl: 'https://custom.local/v1',
+      apiKey: 'sk-inline',
+    }),
+  });
+  assert.equal(modelsRes.status, 200);
+  const modelsBody = (await modelsRes.json()) as {
+    source: string;
+    models: Array<{ id: string }>;
+  };
+  assert.equal(modelsBody.source, 'live');
+  assert.deepEqual(
+    modelsBody.models.map((m) => m.id),
+    ['fast-mini', 'fast-lite'],
+  );
+
+  const testRes = await app.request('/api/settings/utility-ai/test', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'openai-compatible',
+      model: 'fast-mini',
+      apiKey: 'sk-inline',
+    }),
+  });
+  assert.equal(testRes.status, 200);
+  const testBody = (await testRes.json()) as { ok: boolean; reply?: string };
+  assert.equal(testBody.ok, true);
+  assert.equal(testBody.reply, 'OK');
+});
+
+test('Utility AI pure helpers handle target-language skipping, title sanitization, context building, and plan chunking', () => {
+  assert.equal(shouldSkipAutoTranslation('我先检查路由配置，然后再修改数据库结构。', '简体中文'), true);
+  assert.equal(
+    shouldSkipAutoTranslation('I will inspect the router first and check how sessions are persisted.', '简体中文'),
+    false,
+  );
+  assert.equal(
+    shouldSkipAutoTranslation(
+      'The user asked "帮我重构这个模块", so let me inspect the repository structure and run tests first.',
+      '简体中文',
+    ),
+    false,
+  );
+  assert.equal(
+    shouldSkipAutoTranslation('```ts\nconst x = 1;\n```\n`apps/server/src/index.ts`', '简体中文'),
+    true,
+  );
+  assert.equal(
+    shouldSkipAutoTranslation('Checking how the database handles migrations.', 'English'),
+    true,
+  );
+
+  assert.equal(sanitizeGeneratedTitle('标题：「添加暗黑模式与快捷键」。'), '添加暗黑模式与快捷键');
+  assert.equal(sanitizeGeneratedTitle('# Plan: Refactor Auth Flow\nExtra line'), 'Plan: Refactor Auth Flow');
+  assert.equal(Array.from(sanitizeGeneratedTitle('一'.repeat(60))).length, 40);
+
+  const prompt = buildTitleContextPrompt({
+    workspacePath: '/home/yang/project/l2y',
+    messages: [
+      {
+        id: 'm1',
+        roomId: 'r1',
+        senderType: 'user',
+        senderName: '主人',
+        content: '帮我加一个专业 AI 来做思考翻译和计划标题',
+        artifactIds: [],
+        createdAt: 1,
+      },
+      {
+        id: 'm2',
+        roomId: 'r1',
+        senderType: 'system',
+        senderName: 'system',
+        content: 'system noise',
+        artifactIds: [],
+        createdAt: 2,
+      },
+    ],
+    currentPrompt: '请输出详细实施计划',
+    plan: '# Plan: Add Utility AI\n\n## Step 1\nUpdate shared schemas.',
+    targetLanguage: '简体中文',
+  });
+  assert.match(prompt, /工作区目录：l2y/);
+  assert.match(prompt, /帮我加一个专业 AI 来做思考翻译和计划标题/);
+  assert.doesNotMatch(prompt, /system noise/);
+  assert.match(prompt, /请输出详细实施计划/);
+  assert.match(prompt, /# Plan: Add Utility AI/);
+
+  const longPlan = `## Section A\n${'a'.repeat(120)}\n## Section B\n${'b'.repeat(120)}`;
+  const chunks = splitLongPlanChunks(longPlan, 150);
+  assert.equal(chunks.length, 2);
+});
+
+test('RoomHub auto-translates closed & trailing reasoning segments and reconciles post-completion arrivals', async (t) => {
+  const calls: Array<{ instructions: string; prompt: string }> = [];
+  let releaseSecondTranslation!: () => void;
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecondTranslation = resolve;
+  });
+
+  const { repos, bus, adapters, hub, workspacePath } = createHarness(t, {
+    resolveModel: () => new MockLanguageModelV4({ modelId: 'mock-utility' }),
+    streamText: (opts) => {
+      const instructions = String(opts.instructions ?? '');
+      const prompt = String((opts.messages?.[0] as { content?: unknown })?.content ?? '');
+      calls.push({ instructions, prompt });
+      const callIdx = calls.length;
+      return {
+        fullStream: (async function* () {
+          if (callIdx === 2) {
+            await secondGate;
+          }
+          yield {
+            type: 'text-delta',
+            id: `t-${callIdx}`,
+            text: `【译#${callIdx}】${prompt.slice(0, 20)}`,
+          };
+        })(),
+      };
+    },
+  });
+
+  repos.settings.setMany({
+    openaiApiKey: 'sk-test-key',
+    utilityAiProvider: 'openai-compatible',
+    utilityAiModel: 'fast-mini',
+    utilityAiTranslateReasoning: '1',
+    utilityAiTranslatePlan: '0',
+    utilityAiAutoTitleOnPlan: '0',
+  });
+
+  adapters.register({
+    kind: 'personal',
+    healthCheck: async () => ({ kind: 'personal', ok: true }),
+    run: async (ctx) => {
+      ctx.emit({ type: 'reasoning_delta', delta: 'First English thought block explaining architecture.' });
+      ctx.emit({ type: 'text_delta', delta: 'Middle status update.' });
+      // Allow the first mid-turn translation to resolve before completing.
+      await delay(30);
+      ctx.emit({ type: 'reasoning_delta', delta: 'Second English thought block checking edge cases.' });
+      ctx.emit({ type: 'completed', finalText: 'Middle status update.' });
+    },
+    cancel: async () => {},
+  });
+
+  const room = repos.rooms.create({ title: '新对话', workspacePath }, 'default-personal');
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  hub.dispatchMessage(room.id, { content: 'Inspect reasoning translation', inputArtifactIds: [] });
+
+  // Wait for message_created from completed turn before releasing the second translation.
+  while (!events.some((e) => e.type === 'message_created' && e.message.senderType === 'personal')) {
+    await delay(15);
+  }
+  const initialMsg = repos.messages.listByRoom(room.id).find((m) => m.senderType === 'personal')!;
+  const initialReasoningSegs = initialMsg.segments?.filter((s) => s.type === 'reasoning') ?? [];
+  assert.equal(initialReasoningSegs.length, 2);
+  assert.match(initialReasoningSegs[0].translatedContent ?? '', /^【译#1】/);
+  assert.equal(initialReasoningSegs[1].translatedContent, undefined);
+
+  // Release the second translation after completion and verify message_updated & DB persistence.
+  releaseSecondTranslation();
+  while (
+    !repos.messages
+      .getById(initialMsg.id)
+      ?.segments?.every((s) => s.type !== 'reasoning' || Boolean(s.translatedContent))
+  ) {
+    await delay(15);
+  }
+  const updatedMsg = repos.messages.getById(initialMsg.id)!;
+  const updatedReasoningSegs = updatedMsg.segments?.filter((s) => s.type === 'reasoning') ?? [];
+  assert.match(updatedReasoningSegs[0].translatedContent ?? '', /^【译#1】/);
+  assert.match(updatedReasoningSegs[1].translatedContent ?? '', /^【译#2】/);
+  assert.ok(updatedMsg.reasoningTranslated?.includes('【译#2】'));
+});
+
+test('RoomHub translates Agy plan and generates context-aware room title without overwriting manual or AI titles', async (t) => {
+  const titlePrompts: string[] = [];
+  const callSequence: Array<{ kind: 'plan' | 'title'; instructions: string; prompt: string }> = [];
+  const { repos, bus, adapters, app, workspacePath } = createHarness(t, {
+    resolveModel: () => new MockLanguageModelV4({ modelId: 'mock-utility' }),
+    streamText: (opts) => {
+      const instructions = String(opts.instructions ?? '');
+      const prompt = String((opts.messages?.[0] as { content?: unknown })?.content ?? '');
+      const isTitle = prompt.includes('session title');
+      callSequence.push({ kind: isTitle ? 'title' : 'plan', instructions, prompt });
+      return {
+        fullStream: (async function* () {
+          if (isTitle) {
+            titlePrompts.push(prompt);
+            yield { type: 'text-delta', id: 'title', text: '「认证模块重构与测试计划」' };
+          } else {
+            yield {
+              type: 'text-delta',
+              id: 'plan',
+              text: '# 实施计划：认证模块重构\n\n- 更新 `src/auth.ts` 并补充单元测试',
+            };
+          }
+        })(),
+      };
+    },
+  });
+
+  repos.settings.setMany({
+    openaiApiKey: 'sk-test-key',
+    utilityAiProvider: 'openai-compatible',
+    utilityAiModel: 'fast-mini',
+    utilityAiTranslateReasoning: '1',
+    utilityAiTranslatePlan: '1',
+    utilityAiAutoTitleOnPlan: '1',
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    run: async (ctx) => {
+      // Empty plan update should be ignored; full plan update triggers translation + title.
+      ctx.emit({ type: 'plan_exited', toolCallId: 'p_agy_1', plan: '' });
+      ctx.emit({
+        type: 'plan_exited',
+        toolCallId: 'p_agy_1',
+        plan: '# Plan: Refactor Auth Module\n\n- Update `src/auth.ts` and add unit tests',
+      });
+      ctx.emit({ type: 'completed', finalText: '' });
+    },
+    cancel: async () => {},
+  });
+
+  const room = repos.rooms.create({ title: '新对话', workspacePath }, 'default-personal');
+  // Seed earlier user/assistant context to verify full room context reaches title generation.
+  repos.messages.create({
+    roomId: room.id,
+    senderType: 'user',
+    senderName: '主人',
+    content: '我们先讨论下现有登录 token 过期逻辑的问题',
+    artifactIds: [],
+    createdAt: Date.now() - 2000,
+  });
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  const sendRes = await app.request(`/api/rooms/${room.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      content: '@agy 请基于上下文输出重构计划',
+      targetAgent: 'agy',
+      inputArtifactIds: [],
+    }),
+  });
+  assert.equal(sendRes.status, 201);
+
+  while (
+    repos.rooms.getById(room.id)?.title !== '认证模块重构与测试计划'
+    || !repos.messages
+      .listByRoom(room.id)
+      .some((m) =>
+        m.segments?.some((s) => s.type === 'plan_exit' && Boolean(s.translatedPlan)),
+      )
+  ) {
+    await delay(15);
+  }
+
+  assert.equal(titlePrompts.length, 1);
+  assert.match(titlePrompts[0], /我们先讨论下现有登录 token 过期逻辑的问题/);
+  assert.match(titlePrompts[0], /请基于上下文输出重构计划/);
+  assert.match(titlePrompts[0], /# Plan: Refactor Auth Module/);
+  assert.equal(repos.rooms.getTitleSource(room.id), 'ai');
+
+  // Verify translatePlan ran BEFORE generateSessionTitle and both share identical instructions & plan prefix.
+  assert.equal(callSequence.length >= 2, true);
+  assert.equal(callSequence[0].kind, 'plan');
+  assert.equal(callSequence[1].kind, 'title');
+  assert.equal(callSequence[0].instructions, UTILITY_PLAN_SHARED_INSTRUCTIONS);
+  assert.equal(callSequence[1].instructions, UTILITY_PLAN_SHARED_INSTRUCTIONS);
+  const expectedPrefix = formatPlanPrefix(
+    '# Plan: Refactor Auth Module\n\n- Update `src/auth.ts` and add unit tests',
+  );
+  assert.equal(callSequence[0].prompt.startsWith(expectedPrefix), true);
+  assert.equal(callSequence[1].prompt.startsWith(expectedPrefix), true);
+
+  const agyMsg = repos.messages.listByRoom(room.id).find((m) => m.senderType === 'agy')!;
+  const planSeg = agyMsg.segments?.find((s) => s.type === 'plan_exit');
+  assert.equal(planSeg?.type, 'plan_exit');
+  assert.match(planSeg.translatedPlan ?? '', /实施计划：认证模块重构/);
+
+  // A second plan in the same room should NOT overwrite the AI-generated title.
+  await app.request(`/api/rooms/${room.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      content: '@agy 再补充第二个阶段计划',
+      targetAgent: 'agy',
+      inputArtifactIds: [],
+    }),
+  });
+  await delay(60);
+  assert.equal(titlePrompts.length, 1);
+  assert.equal(repos.rooms.getById(room.id)?.title, '认证模块重构与测试计划');
+
+  // Manually renamed room must never be overwritten by autoTitleOnPlan.
+  const manualRoom = repos.rooms.create({ title: '我的固定标题', workspacePath }, 'default-personal');
+  assert.equal(repos.rooms.getTitleSource(manualRoom.id), 'manual');
+  await app.request(`/api/rooms/${manualRoom.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      content: '@agy 输出计划',
+      targetAgent: 'agy',
+      inputArtifactIds: [],
+    }),
+  });
+  await delay(60);
+  assert.equal(repos.rooms.getById(manualRoom.id)?.title, '我的固定标题');
+  assert.equal(repos.rooms.getTitleSource(manualRoom.id), 'manual');
+});
+
+test('Utility AI failure does not break agent tasks and on-demand endpoints work for legacy plans & manual title', async (t) => {
+  let shouldFail = true;
+  const { repos, bus, adapters, app, hub, workspacePath } = createHarness(t, {
+    resolveModel: () => new MockLanguageModelV4({ modelId: 'mock-utility' }),
+    streamText: (opts) => {
+      const prompt = String((opts.messages?.[0] as { content?: unknown })?.content ?? '');
+      return {
+        fullStream: (async function* () {
+          if (shouldFail) {
+            throw new Error('upstream utility rate limit');
+          }
+          if (prompt.includes('session title')) {
+            yield { type: 'text-delta', id: 't', text: '手动提炼的会话标题' };
+          } else {
+            yield { type: 'text-delta', id: 'x', text: '手动翻译完成内容' };
+          }
+        })(),
+      };
+    },
+  });
+
+  repos.settings.setMany({
+    openaiApiKey: 'sk-test-key',
+    utilityAiProvider: 'openai-compatible',
+    utilityAiModel: 'fast-mini',
+    utilityAiTranslateReasoning: '1',
+    utilityAiTranslatePlan: '1',
+    utilityAiAutoTitleOnPlan: '1',
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    run: async (ctx) => {
+      ctx.emit({ type: 'reasoning_delta', delta: 'English reasoning that will fail translation.' });
+      ctx.emit({ type: 'plan_exited', toolCallId: 'p_err', plan: '# Plan: Fail Isolation' });
+      ctx.emit({ type: 'completed', finalText: 'Agy finished cleanly.' });
+    },
+    cancel: async () => {},
+  });
+
+  const room = repos.rooms.create({ title: '新对话', workspacePath }, 'default-personal');
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  hub.dispatchMessage(room.id, { content: '@agy run', targetAgent: 'agy', inputArtifactIds: [] });
+
+  while (!events.some((e) => e.type === 'task_updated' && e.task.status === 'completed')) {
+    await delay(15);
+  }
+  await delay(40);
+  const agyMsg = repos.messages.listByRoom(room.id).find((m) => m.senderType === 'agy')!;
+  assert.equal(agyMsg.content, 'Agy finished cleanly.');
+  assert.ok(events.some((e) => e.type === 'translation_status' && e.status === 'error'));
+
+  // Now recover utility AI and test manual translation on legacy hydrated exit_plan_mode message + manual title.
+  shouldFail = false;
+  const legacyRoom = repos.rooms.create({ title: '旧计划房间', workspacePath }, 'default-personal');
+  repos.acpMessages.append({
+    roomId: legacyRoom.id,
+    taskId: 'legacy_task',
+    direction: 'in',
+    method: 'session/update',
+    sessionUpdate: 'tool_call',
+    payload: {
+      params: {
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_legacy_plan',
+          name: 'exit_plan_mode',
+          rawInput: { plan: '# Plan: Legacy Migration\n\nDetails here' },
+        },
+      },
+    },
+  });
+  const legacyMsg = repos.messages.create({
+    roomId: legacyRoom.id,
+    senderType: 'agy',
+    senderName: 'agy',
+    content: '',
+    reasoning: 'Legacy English thought',
+    toolCalls: [{ toolCallId: 'call_legacy_plan', toolName: 'exit_plan_mode', status: 'completed' }],
+    taskId: 'legacy_task',
+    artifactIds: [],
+  });
+
+  const translateLegacyPlanRes = await app.request(
+    `/api/rooms/${legacyRoom.id}/messages/${legacyMsg.id}/translate`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ target: 'plan', toolCallId: 'call_legacy_plan', force: true }),
+    },
+  );
+  assert.equal(translateLegacyPlanRes.status, 200);
+  const translatedBody = (await translateLegacyPlanRes.json()) as {
+    message: { segments?: Array<{ type: string; translatedPlan?: string }> };
+  };
+  assert.equal(
+    translatedBody.message.segments?.find((s) => s.type === 'plan_exit')?.translatedPlan,
+    '手动翻译完成内容',
+  );
+
+  const genTitleRes = await app.request(`/api/rooms/${legacyRoom.id}/generate-title`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(genTitleRes.status, 200);
+  const genTitleBody = (await genTitleRes.json()) as { room: { title: string } };
+  assert.equal(genTitleBody.room.title, '手动提炼的会话标题');
+});
+
+test('Utility AI disables thinking by default across providers, falls back on HTTP 400, and raises title maxOutputTokens', async (t) => {
+  assert.deepEqual(
+    buildUtilityNoThinkingOptions({
+      provider: 'openai-compatible',
+      model: 'qwen4-35b-a3b',
+      baseUrl: 'https://llm-509x.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    }),
+    {
+      providerOptions: {
+        'utility-openai-compatible': { enable_thinking: false },
+      },
+    },
+  );
+  assert.deepEqual(
+    buildUtilityNoThinkingOptions({
+      provider: 'openai-compatible',
+      model: 'doubao-seed-1.6',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    }),
+    {
+      providerOptions: {
+        'utility-openai-compatible': { thinking: { type: 'disabled' } },
+      },
+    },
+  );
+  assert.deepEqual(
+    buildUtilityNoThinkingOptions({
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+    }),
+    { reasoning: 'none' },
+  );
+  assert.deepEqual(
+    buildUtilityNoThinkingOptions({
+      provider: 'anthropic',
+      model: 'claude-3-5-haiku-latest',
+    }),
+    { reasoning: 'none' },
+  );
+  assert.deepEqual(
+    buildUtilityNoThinkingOptions({
+      provider: 'google',
+      model: 'gemini-2.5-flash',
+    }),
+    { reasoning: 'none' },
+  );
+  assert.deepEqual(
+    buildUtilityNoThinkingOptions({
+      provider: 'chatgpt-oauth',
+      model: 'gpt-5-mini',
+    }),
+    { reasoning: 'none' },
+  );
+
+  const observedCalls: Array<{
+    reasoning?: unknown;
+    providerOptions?: unknown;
+    maxOutputTokens?: number;
+  }> = [];
+
+  const { repos, utilityAi } = createHarness(t, {
+    resolveModel: () => new MockLanguageModelV4({ modelId: 'mock-utility' }),
+    streamText: (opts) => {
+      observedCalls.push({
+        reasoning: opts.reasoning,
+        providerOptions: opts.providerOptions,
+        maxOutputTokens: opts.maxOutputTokens,
+      });
+      const callIdx = observedCalls.length;
+      return {
+        fullStream: (async function* () {
+          if (callIdx === 1) {
+            const err = Object.assign(new Error('HTTP 400: extra_forbidden enable_thinking'), {
+              statusCode: 400,
+            });
+            throw err;
+          }
+          yield { type: 'text-delta', id: `ok-${callIdx}`, text: '精简标题结果' };
+        })(),
+      };
+    },
+  });
+
+  repos.settings.setMany({
+    openaiApiKey: 'sk-test-key',
+    utilityAiProvider: 'openai-compatible',
+    utilityAiModel: 'qwen4-35b-a3b',
+  });
+
+  // First call tries enable_thinking: false, hits HTTP 400, retries once without it and succeeds.
+  const title1 = await utilityAi.generateSessionTitle({
+    messages: [],
+    plan: '# Plan: Speed Optimization\n\n- Disable thinking',
+  });
+  assert.equal(title1, '精简标题结果');
+  assert.equal(observedCalls.length, 2);
+  assert.deepEqual(observedCalls[0].providerOptions, {
+    'utility-openai-compatible': { enable_thinking: false },
+  });
+  assert.equal(observedCalls[0].maxOutputTokens, 256);
+  assert.equal(observedCalls[1].providerOptions, undefined);
+  assert.equal(observedCalls[1].maxOutputTokens, 256);
+
+  // Subsequent call for the same target skips enable_thinking immediately due to cached fallback.
+  const translated = await utilityAi.translateReasoning('Checking cache bypass after 400 fallback.');
+  assert.equal(translated, '精简标题结果');
+  assert.equal(observedCalls.length, 3);
+  assert.equal(observedCalls[2].providerOptions, undefined);
+});
+
+test('RoomHub still runs autoTitleOnPlan even if translatePlan fails', async (t) => {
+  const { repos, bus, adapters, hub, workspacePath } = createHarness(t, {
+    resolveModel: () => new MockLanguageModelV4({ modelId: 'mock-utility' }),
+    streamText: (opts) => {
+      const prompt = String((opts.messages?.[0] as { content?: unknown })?.content ?? '');
+      const isTitle = prompt.includes('session title');
+      return {
+        fullStream: (async function* () {
+          if (!isTitle) {
+            throw new Error('plan translation failed');
+          }
+          yield { type: 'text-delta', id: 'title-ok', text: '容错后仍生成标题' };
+        })(),
+      };
+    },
+  });
+
+  repos.settings.setMany({
+    openaiApiKey: 'sk-test-key',
+    utilityAiProvider: 'openai-compatible',
+    utilityAiModel: 'fast-mini',
+    utilityAiTranslateReasoning: '0',
+    utilityAiTranslatePlan: '1',
+    utilityAiAutoTitleOnPlan: '1',
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    run: async (ctx) => {
+      ctx.emit({ type: 'plan_exited', toolCallId: 'p_resilient', plan: '# Plan: Resilient Title' });
+      ctx.emit({ type: 'completed', finalText: '' });
+    },
+    cancel: async () => {},
+  });
+
+  const room = repos.rooms.create({ title: '新对话', workspacePath }, 'default-personal');
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  hub.dispatchMessage(room.id, { content: '@agy plan', targetAgent: 'agy', inputArtifactIds: [] });
+
+  while (repos.rooms.getById(room.id)?.title !== '容错后仍生成标题') {
+    await delay(15);
+  }
+  assert.equal(repos.rooms.getTitleSource(room.id), 'ai');
+  assert.ok(events.some((e) => e.type === 'translation_status' && e.target === 'plan' && e.status === 'error'));
+});

@@ -7,7 +7,7 @@ import type { Readable } from 'node:stream';
 import { CodexStream } from './codex-stream.js';
 import { buildAgentPrompt } from './prompt-builder.js';
 import { captureChanges, readJsonLines, stderrTail, terminate } from './process.js';
-import type { AgentHealth } from '@l2y/shared';
+import { stripCodexDirectives, type AgentHealth } from '@l2y/shared';
 import type { AdapterRunContext, AgentAdapter } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -90,7 +90,7 @@ export class CodexAdapter implements AgentAdapter {
         throw new Error(`codex exec exited (${code ?? proc.signalCode}): ${stream.failure || diagnostics()}`);
       }
       if (!stream.text && fs.existsSync(output)) {
-        stream.text = fs.readFileSync(output, 'utf8').trim();
+        stream.text = stripCodexDirectives(fs.readFileSync(output, 'utf8')).trim();
         if (stream.text) emit({ type: 'text_delta', delta: stream.text });
       }
     } finally {

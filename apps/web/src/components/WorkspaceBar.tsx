@@ -11,11 +11,14 @@ import {
   FolderSearch,
   GitBranch,
   Home,
+  Loader2,
   PanelLeftOpen,
   PanelRight,
   Pencil,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { listDirectories, pickDirectory, type DirectoryListing } from '../api/client.js';
 import { folderName } from '../format.js';
@@ -29,9 +32,13 @@ interface Props {
   onExpand: () => void;
   onBind: () => void;
   onRename: (title: string) => Promise<void>;
+  utilityAiConfigured?: boolean;
+  generatingTitle?: boolean;
+  onGenerateTitle?: () => Promise<void>;
   onToggleAutoApprove: (next: boolean) => Promise<void> | void;
   onOpenArtifacts: () => void;
   onOpenCollaborators: () => void;
+  onOpenSessionSettings: () => void;
   artifactCount: number;
 }
 
@@ -43,9 +50,13 @@ export function WorkspaceBar({
   onExpand,
   onBind,
   onRename,
+  utilityAiConfigured = false,
+  generatingTitle = false,
+  onGenerateTitle,
   onToggleAutoApprove,
   onOpenArtifacts,
   onOpenCollaborators,
+  onOpenSessionSettings,
   artifactCount,
 }: Props) {
   const path = workspacePath;
@@ -53,6 +64,7 @@ export function WorkspaceBar({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const [manualGeneratingTitle, setManualGeneratingTitle] = useState(false);
   const [togglingAuto, setTogglingAuto] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -115,20 +127,44 @@ export function WorkspaceBar({
           }}
         />
       ) : (
-        <button
-          type="button"
-          className="session-title-btn"
-          disabled={!room || saving}
-          title={room ? '重命名会话' : path ? '新会话' : '新对话'}
-          onClick={() => {
-            if (!room) return;
-            setDraft(room.title);
-            setEditing(true);
-          }}
-        >
-          <span className="truncate">{room?.title ?? (path ? '新会话' : '新对话')}</span>
-          {room && <Pencil size={12} className="edit-hint" />}
-        </button>
+        <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            className="session-title-btn"
+            disabled={!room || saving}
+            title={room ? '重命名会话' : path ? '新会话' : '新对话'}
+            onClick={() => {
+              if (!room) return;
+              setDraft(room.title);
+              setEditing(true);
+            }}
+          >
+            <span className="truncate">{room?.title ?? (path ? '新会话' : '新对话')}</span>
+            {room && <Pencil size={12} className="edit-hint" />}
+          </button>
+          {room && onGenerateTitle && (utilityAiConfigured || generatingTitle || manualGeneratingTitle) && (
+            <button
+              type="button"
+              className="session-title-ai-btn"
+              disabled={generatingTitle || manualGeneratingTitle}
+              title={generatingTitle || manualGeneratingTitle ? '正在结合上下文生成会话标题...' : '使用辅助 AI 结合上下文生成会话标题'}
+              aria-label="生成会话标题"
+              onClick={() => {
+                if (generatingTitle || manualGeneratingTitle) return;
+                setManualGeneratingTitle(true);
+                void Promise.resolve(onGenerateTitle()).finally(() => {
+                  setManualGeneratingTitle(false);
+                });
+              }}
+            >
+              {generatingTitle || manualGeneratingTitle ? (
+                <Loader2 size={13} className="spin" />
+              ) : (
+                <Sparkles size={13} />
+              )}
+            </button>
+          )}
+        </div>
       )}
 
       <button
@@ -190,16 +226,29 @@ export function WorkspaceBar({
         </button>
       )}
 
-      <button
-        type="button"
-        className={artifactCount ? 'artifacts-btn has-items' : 'artifacts-btn'}
-        title="产物与协作者"
-        onClick={onOpenArtifacts}
-      >
-        <PanelRight size={15} />
-        <span className="hidden sm:inline">产物</span>
-        {artifactCount > 0 && <span className="count-badge">{artifactCount}</span>}
-      </button>
+      <div className="topbar-actions">
+        <button
+          type="button"
+          className={artifactCount ? 'artifacts-btn has-items' : 'artifacts-btn'}
+          title="产物与协作者"
+          onClick={onOpenArtifacts}
+        >
+          <PanelRight size={15} />
+          <span className="hidden sm:inline">产物</span>
+          {artifactCount > 0 && <span className="count-badge">{artifactCount}</span>}
+        </button>
+
+        <button
+          type="button"
+          className="session-settings-btn"
+          title="会话设置（外部会话 ID 与 Token 统计）"
+          aria-label="会话设置"
+          onClick={onOpenSessionSettings}
+        >
+          <SlidersHorizontal size={15} />
+          <span className="hidden sm:inline">会话设置</span>
+        </button>
+      </div>
     </header>
   );
 }

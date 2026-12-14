@@ -3,6 +3,7 @@ import {
   Bot,
   Brain,
   KeyRound,
+  Languages,
   Plug,
   SlidersHorizontal,
   Sparkles,
@@ -13,6 +14,7 @@ import {
 export const SETTINGS_TABS = [
   'General',
   'API & Models',
+  'Utility AI',
   'Personas',
   'Agents',
   'Collaborators',
@@ -56,7 +58,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       {
         id: 'General',
         label: '通用',
-        description: '外观主题、通知音效与新对话默认人设',
+        description: '外观主题、通知音效、网页像素伙伴与新对话默认人设',
         Icon: SlidersHorizontal,
       },
       {
@@ -64,6 +66,12 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         label: '接口与模型',
         description: 'ChatGPT OAuth 订阅授权、API 密钥与连接测试',
         Icon: KeyRound,
+      },
+      {
+        id: 'Utility AI',
+        label: '辅助 AI',
+        description: '专用翻译模型、思考/计划自动翻译与计划后自动生成会话标题',
+        Icon: Languages,
       },
     ],
   },

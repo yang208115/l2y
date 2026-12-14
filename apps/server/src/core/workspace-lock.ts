@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export interface WorkspaceLockEntry {
+export interface WorkspaceLockMetadata {
+  roomId?: string;
+  roomTitle?: string;
+  agent?: string;
+  agentLabel?: string;
+}
+
+export interface WorkspaceLockEntry extends WorkspaceLockMetadata {
   taskId: string;
   requestedPath: string;
   canonicalPath: string;
@@ -83,12 +90,13 @@ export class WorkspaceLockManager {
   /**
    * Synchronously validates and acquires an exclusive lock for a workspace and its ancestors/descendants.
    */
-  acquire(workspacePath: string, taskId: string): WorkspaceLockEntry {
+  acquire(workspacePath: string, taskId: string, metadata: WorkspaceLockMetadata = {}): WorkspaceLockEntry {
     const canonicalPath = this.canonicalize(workspacePath);
+    const requestedPath = path.resolve(workspacePath);
     const conflict = this.findConflict(canonicalPath);
     if (conflict) {
       throw new WorkspaceLockError(
-        `Workspace "${workspacePath}" conflicts with active task (${conflict.taskId}) on "${conflict.requestedPath}". Wait for it to finish or cancel it first.`,
+        formatWorkspaceConflictMessage(workspacePath, requestedPath, conflict),
         'LOCK_CONFLICT',
         conflict,
       );
@@ -96,12 +104,19 @@ export class WorkspaceLockManager {
 
     const entry: WorkspaceLockEntry = {
       taskId,
-      requestedPath: path.resolve(workspacePath),
+      requestedPath,
       canonicalPath,
       acquiredAt: Date.now(),
+      ...metadata,
     };
     this.locksByTaskId.set(taskId, entry);
     return entry;
+  }
+
+  updateMetadata(taskId: string, patch: Partial<WorkspaceLockMetadata>): void {
+    const entry = this.locksByTaskId.get(taskId);
+    if (!entry) return;
+    Object.assign(entry, patch);
   }
 
   release(taskId: string): boolean {
@@ -116,4 +131,25 @@ export class WorkspaceLockManager {
   listActive(): WorkspaceLockEntry[] {
     return Array.from(this.locksByTaskId.values());
   }
+}
+
+function formatWorkspaceConflictMessage(
+  workspacePath: string,
+  requestedPath: string,
+  conflict: WorkspaceLockEntry,
+): string {
+  const samePath = conflict.requestedPath === requestedPath;
+  if (conflict.roomTitle || conflict.agentLabel) {
+    const holder = conflict.roomTitle && conflict.agentLabel
+      ? `会话「${conflict.roomTitle}」的 ${conflict.agentLabel}`
+      : conflict.roomTitle
+        ? `会话「${conflict.roomTitle}」`
+        : `${conflict.agentLabel}`;
+    return samePath
+      ? `工作区 "${workspacePath}" 正被${holder}占用，请等待其完成或先停止该任务。`
+      : `工作区 "${workspacePath}" 与正在使用 "${conflict.requestedPath}" 的${holder}冲突，请等待其完成或先停止该任务。`;
+  }
+  return samePath
+    ? `工作区 "${workspacePath}" 正被运行中的任务（${conflict.taskId}）占用，请等待其完成或先停止该任务。`
+    : `工作区 "${workspacePath}" 与正在使用 "${conflict.requestedPath}" 的任务（${conflict.taskId}）冲突，请等待其完成或先停止该任务。`;
 }

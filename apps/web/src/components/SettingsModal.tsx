@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ProviderSettingsStatus, SiwcAuthStatus } from '@l2y/shared';
+import type { ProviderSettingsStatus, SiwcAuthStatus, UtilityAiSettingsStatus } from '@l2y/shared';
 import { ArrowLeft, Search, X } from 'lucide-react';
-import { getAgentsHealth, getSettings, getSiwcStatus, setDefaultPersona } from '../api/client.js';
+import {
+  getAgentsHealth,
+  getSettings,
+  getSiwcStatus,
+  getUtilityAiSettings,
+  setDefaultPersona,
+} from '../api/client.js';
 import { CustomAgentManager } from './CustomAgentManager.js';
 import { McpManager } from './McpManager.js';
 import { MemoryManager } from './MemoryManager.js';
@@ -12,6 +18,7 @@ import { CollaboratorsPanel, type AgentsHealthState } from './settings/Collabora
 import { GeneralSettings } from './settings/GeneralSettings.js';
 import { ProviderSettingsPanel } from './settings/ProviderSettingsPanel.js';
 import { SettingsSearch } from './settings/SettingsSearch.js';
+import { UtilityAiSettingsPanel } from './settings/UtilityAiSettingsPanel.js';
 import {
   SETTINGS_NAV_GROUPS,
   SETTINGS_TAB_META,
@@ -29,6 +36,7 @@ export function SettingsModal({
   onDeletePersona,
   onExtensionsChanged,
   onDefaultPersonaChange,
+  onUtilityAiChanged,
   onClose,
   ...options
 }: Omit<
@@ -40,6 +48,7 @@ export function SettingsModal({
   onDeletePersona?: (id: string, fallbackPersonaId: string) => void;
   onExtensionsChanged?: () => void;
   onDefaultPersonaChange?: (personaId: string) => Promise<void> | void;
+  onUtilityAiChanged?: (next: UtilityAiSettingsStatus) => void;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -53,6 +62,7 @@ export function SettingsModal({
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
   const [providerStatus, setProviderStatus] = useState<ProviderSettingsStatus>();
+  const [utilityAiStatus, setUtilityAiStatus] = useState<UtilityAiSettingsStatus>();
   const [siwcStatus, setSiwcStatus] = useState<SiwcAuthStatus | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -89,6 +99,7 @@ export function SettingsModal({
   useEffect(() => {
     void refreshHealth();
     void getSettings().then(setProviderStatus).catch(() => {});
+    void getUtilityAiSettings().then(setUtilityAiStatus).catch(() => {});
     void getSiwcStatus().then(setSiwcStatus).catch(() => {});
   }, [refreshHealth]);
 
@@ -321,6 +332,7 @@ export function SettingsModal({
                 onChangeDefaultPersona={handleDefaultPersonaChange}
                 providerStatus={providerStatus}
                 onProviderStatusUpdated={setProviderStatus}
+                utilityAiStatus={utilityAiStatus}
                 siwcStatus={siwcStatus}
                 health={health}
                 onRefreshHealth={refreshHealth}
@@ -351,6 +363,15 @@ export function SettingsModal({
                     currentId={options.currentId}
                     defaultId={effectiveDefaultId}
                     onApplyModel={options.onSave}
+                  />
+                )}
+                {tab === 'Utility AI' && (
+                  <UtilityAiSettingsPanel
+                    status={utilityAiStatus}
+                    onStatusUpdated={(next) => {
+                      setUtilityAiStatus(next);
+                      onUtilityAiChanged?.(next);
+                    }}
                   />
                 )}
                 {tab === 'Personas' && (

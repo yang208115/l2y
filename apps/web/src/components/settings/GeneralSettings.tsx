@@ -3,6 +3,7 @@ import type { Persona } from '@l2y/shared';
 import { Moon, RotateCcw, Sun, Volume2 } from 'lucide-react';
 import { DEFAULT_SOUND_ENABLED, playNotificationSound, useSoundEnabled } from '../../sound.js';
 import { DEFAULT_COLOR_SCHEME, useColorScheme, type ColorScheme } from '../../theme.js';
+import { PetSettingsControl } from './PetSettingsControl.js';
 
 export function ThemeSettingControl({ compact = false }: { compact?: boolean }) {
   const { override, setScheme } = useColorScheme();
@@ -251,6 +252,18 @@ export function GeneralSettings({
           </div>
         </div>
         <SoundSettingControl />
+      </section>
+
+      <section className="settings-row">
+        <div className="settings-row-head">
+          <div>
+            <h2 className="settings-row-title">网页像素伙伴</h2>
+            <p className="settings-row-desc">
+              召唤 Codex 风格像素小伙伴在网页上自由散步、玩玩具球，并实时播报思考与待审批状态。
+            </p>
+          </div>
+        </div>
+        <PetSettingsControl />
       </section>
 
       <section className="settings-row">

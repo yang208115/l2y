@@ -131,7 +131,32 @@ test('read_file executes automatically with a live trace and no artifact', async
       outputSummary: '[file] lines 1-1 of 1\n1: hello',
       isError: false,
     },
-    { type: 'text_delta', delta: 'done' }, { type: 'completed', finalText: 'done' },
+    {
+      type: 'usage_updated',
+      usage: {
+        inputTokens: 2,
+        outputTokens: 1,
+        totalTokens: 3,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        contextUsed: 3,
+      },
+    },
+    { type: 'text_delta', delta: 'done' },
+    {
+      type: 'usage_updated',
+      usage: {
+        inputTokens: 4,
+        outputTokens: 2,
+        totalTokens: 6,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        contextUsed: 3,
+      },
+    },
+    { type: 'completed', finalText: 'done' },
   ]);
   assert.match(JSON.stringify(model.doStreamCalls[1].prompt), /hello/);
   assert.equal(approve.mock.callCount(), 0);
@@ -371,6 +396,17 @@ test('chatgpt-oauth streams via Responses API with sanitized payload, ignored pe
   assert.equal(inputItems.some((item) => item.role === 'developer'), true);
   assert.deepEqual(events, [
     { type: 'text_delta', delta: 'Hello from ChatGPT' },
+    {
+      type: 'usage_updated',
+      usage: {
+        inputTokens: 5,
+        outputTokens: 3,
+        totalTokens: 8,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        contextUsed: 8,
+      },
+    },
     { type: 'completed', finalText: 'Hello from ChatGPT' },
   ]);
 });
@@ -1252,6 +1288,233 @@ test('chatgpt-oauth routes Codex profiles to /codex/responses with required Code
   assert.equal(capturedBody.stream, true);
   assert.deepEqual(events, [
     { type: 'text_delta', delta: 'Hello from Codex' },
+    {
+      type: 'usage_updated',
+      usage: {
+        inputTokens: 5,
+        outputTokens: 3,
+        totalTokens: 8,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        contextUsed: 8,
+      },
+    },
     { type: 'completed', finalText: 'Hello from Codex' },
   ]);
+});
+
+test('PersonalAgentAdapter.steer injects messages at step boundaries without aborting tools or active turns', async (t) => {
+  // 1. Steer while write_file tool approval is pending -> tool finishes and step 2 receives both tool result and steered message
+  {
+    const { ctx, events, workspacePath } = setup(t, ['write_file']);
+    const adapter = new PersonalAgentAdapter({
+      resolveModel: () => toolModel('write_file', { path: 'steered.txt', content: 'ok' }),
+    });
+    let steerResult: Awaited<ReturnType<PersonalAgentAdapter['steer']>> | undefined;
+    ctx.requestApproval = async () => {
+      steerResult = await adapter.steer(ctx.task.id, {
+        prompt: 'Also verify steered.txt',
+        inputArtifacts: [],
+      });
+      return true;
+    };
+    await adapter.run(ctx);
+    assert.equal(steerResult?.steered, true);
+    assert.equal(await steerResult?.delivery, 'delivered');
+    assert.equal(fs.readFileSync(path.join(workspacePath, 'steered.txt'), 'utf8'), 'ok');
+    assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'done' });
+  }
+
+  // 2. Steer during a text-only step -> streamText runs an extra step and separates text segments cleanly
+  {
+    const { ctx, events } = setup(t);
+    let notifyStep1Ready!: () => void;
+    const step1Ready = new Promise<void>((resolve) => {
+      notifyStep1Ready = resolve;
+    });
+    let releaseStep1!: () => void;
+    const step1Done = new Promise<void>((resolve) => {
+      releaseStep1 = resolve;
+    });
+
+    const finish = {
+      type: 'finish' as const,
+      finishReason: { unified: 'stop' as const, raw: 'stop' },
+      usage: {
+        inputTokens: { total: 2, noCache: 2, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 1, text: 1, reasoning: 0 },
+      },
+    };
+
+    let callIdx = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        const idx = callIdx++;
+        if (idx === 0) {
+          return {
+            stream: new ReadableStream({
+              async start(controller) {
+                controller.enqueue({ type: 'text-start', id: 'm1' });
+                controller.enqueue({ type: 'text-delta', id: 'm1', delta: 'first part' });
+                notifyStep1Ready();
+                await step1Done;
+                controller.enqueue({ type: 'text-end', id: 'm1' });
+                controller.enqueue(finish);
+                controller.close();
+              },
+            }),
+          };
+        }
+        return {
+          stream: convertArrayToReadableStream([
+            { type: 'text-start', id: 'm2' },
+            { type: 'text-delta', id: 'm2', delta: 'second part' },
+            { type: 'text-end', id: 'm2' },
+            finish,
+          ]),
+        };
+      },
+    });
+
+    const adapter = new PersonalAgentAdapter({ resolveModel: () => model });
+    const runPromise = adapter.run(ctx);
+    await step1Ready;
+    const steerResult = await adapter.steer(ctx.task.id, {
+      prompt: 'follow up steer',
+      inputArtifacts: [],
+    });
+    assert.equal(steerResult.steered, true);
+    releaseStep1();
+    await runPromise;
+
+    assert.equal(await steerResult.delivery, 'delivered');
+    assert.equal(model.doStreamCalls.length, 2);
+    assert.match(JSON.stringify(model.doStreamCalls[1].prompt), /follow up steer/);
+    assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'first part\n\nsecond part' });
+  }
+});
+
+test('PersonalAgentAdapter accumulates multi-step and custom subagent token usage without overwriting parent contextUsed', async (t) => {
+  const db = initDatabase({
+    dataDir: os.tmpdir(),
+    artifactsDir: os.tmpdir(),
+    dbPath: ':memory:',
+    host: '127.0.0.1',
+    port: 4321,
+    defaultModel: 'test',
+    defaultProvider: 'openai',
+  });
+  t.after(() => db.close());
+  const repos = createRepositories(db);
+  const subAgent = repos.customAgents.create({
+    slug: 'reviewer',
+    name: 'Reviewer',
+    description: 'Reviews code',
+    systemPrompt: 'Review carefully.',
+    enabledTools: [],
+  });
+
+  const { ctx, events } = setup(t, ['delegate_agent']);
+  ctx.persona!.enabledAgentIds = [subAgent.id];
+
+  const parentModel = new MockLanguageModelV4({
+    doStream: [
+      {
+        stream: convertArrayToReadableStream([
+          {
+            type: 'tool-call',
+            toolName: 'delegate_agent',
+            toolCallId: 'del-1',
+            input: JSON.stringify({ agent: 'reviewer', task: 'check src' }),
+          },
+          {
+            type: 'finish',
+            finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+            usage: {
+              inputTokens: { total: 40, noCache: 30, cacheRead: 10, cacheWrite: 0 },
+              outputTokens: { total: 15, text: 10, reasoning: 5 },
+            },
+          },
+        ]),
+      },
+      {
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'm-final' },
+          { type: 'text-delta', id: 'm-final', delta: 'all good' },
+          { type: 'text-end', id: 'm-final' },
+          {
+            type: 'finish',
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 60, noCache: 40, cacheRead: 20, cacheWrite: 0 },
+              outputTokens: { total: 20, text: 12, reasoning: 8 },
+            },
+          },
+        ]),
+      },
+    ],
+  });
+
+  const subModel = new MockLanguageModelV4({
+    doStream: [
+      {
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 's-1' },
+          { type: 'text-delta', id: 's-1', delta: 'looks clean' },
+          { type: 'text-end', id: 's-1' },
+          {
+            type: 'finish',
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 500, noCache: 450, cacheRead: 50, cacheWrite: 0 },
+              outputTokens: { total: 100, text: 80, reasoning: 20 },
+            },
+          },
+        ]),
+      },
+    ],
+  });
+
+  let callCount = 0;
+  await new PersonalAgentAdapter({
+    customAgents: repos.customAgents,
+    resolveModel: (selected) => {
+      callCount++;
+      if (selected?.id === `custom:${subAgent.id}`) return subModel;
+      return parentModel;
+    },
+  }).run(ctx);
+
+  assert.equal(callCount, 2);
+  const usageEvents = events.filter(
+    (e): e is Extract<typeof e, { type: 'usage_updated' }> => e.type === 'usage_updated',
+  );
+  assert.equal(usageEvents.length, 3);
+  assert.deepEqual(usageEvents[0].usage, {
+    inputTokens: 500,
+    outputTokens: 100,
+    totalTokens: 600,
+    cachedInputTokens: 50,
+    cacheWriteTokens: 0,
+    reasoningTokens: 20,
+  });
+  assert.equal('contextUsed' in usageEvents[0].usage, false);
+  assert.deepEqual(usageEvents[1].usage, {
+    inputTokens: 540,
+    outputTokens: 115,
+    totalTokens: 655,
+    cachedInputTokens: 60,
+    cacheWriteTokens: 0,
+    reasoningTokens: 25,
+    contextUsed: 55,
+  });
+  assert.deepEqual(usageEvents[2].usage, {
+    inputTokens: 600,
+    outputTokens: 135,
+    totalTokens: 735,
+    cachedInputTokens: 80,
+    cacheWriteTokens: 0,
+    reasoningTokens: 33,
+    contextUsed: 80,
+  });
 });

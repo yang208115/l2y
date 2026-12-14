@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Folder,
   FolderOpen,
   FolderPlus,
   Moon,
   PanelLeftClose,
+  PawPrint,
   Plus,
   Search,
   Settings,
@@ -29,9 +31,11 @@ interface Props {
   online: boolean;
   dark: boolean;
   soundEnabled: boolean;
+  petsEnabled: boolean;
   onToggleWorkspace: (path: string) => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
+  onTogglePets: () => void;
   onCollapse: () => void;
   onSettings: () => void;
   onNewChat: () => void;
@@ -50,6 +54,85 @@ interface WorkspaceGroup {
   lastActivity: number;
 }
 
+const DEFAULT_VISIBLE_SESSIONS = 5;
+
+interface CollapsibleSessionListProps {
+  rooms: Room[];
+  currentId?: string;
+  groupLabel: string;
+  expanded: boolean;
+  searching: boolean;
+  onToggleExpand: () => void;
+  onSelect: (id: string) => void;
+  onDelete: (room: Room) => void;
+}
+
+/** Render a session list capped at 5 rows unless expanded or filtering. */
+function CollapsibleSessionList({
+  rooms,
+  currentId,
+  groupLabel,
+  expanded,
+  searching,
+  onToggleExpand,
+  onSelect,
+  onDelete,
+}: CollapsibleSessionListProps) {
+  const hasOverflow = !searching && rooms.length > DEFAULT_VISIBLE_SESSIONS;
+  const visibleRooms =
+    hasOverflow && !expanded ? rooms.slice(0, DEFAULT_VISIBLE_SESSIONS) : rooms;
+  const hiddenCount = rooms.length - DEFAULT_VISIBLE_SESSIONS;
+  const toggleText = expanded ? '收起其余对话' : `展开其余 ${hiddenCount} 条对话`;
+
+  return (
+    <>
+      {visibleRooms.map((room) => {
+        const isCurrent = currentId === room.id;
+        return (
+          <div key={room.id} className={isCurrent ? 'session-row current' : 'session-row'}>
+            <button
+              type="button"
+              className="session-link"
+              title={room.title}
+              onClick={() => onSelect(room.id)}
+            >
+              <div className="session-link-top">
+                <span className="session-title">{room.title}</span>
+                <span className="session-time">{formatRelativeTime(room.updatedAt)}</span>
+              </div>
+            </button>
+            <button
+              type="button"
+              title="删除会话"
+              aria-label={`删除 ${room.title}`}
+              className="session-delete"
+              onClick={() => onDelete(room)}
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        );
+      })}
+      {hasOverflow && (
+        <button
+          type="button"
+          className="session-overflow-toggle"
+          aria-expanded={expanded}
+          aria-label={`${toggleText}（${groupLabel}）`}
+          onClick={onToggleExpand}
+        >
+          {expanded ? (
+            <ChevronUp size={13} aria-hidden="true" />
+          ) : (
+            <ChevronDown size={13} aria-hidden="true" />
+          )}
+          <span>{toggleText}</span>
+        </button>
+      )}
+    </>
+  );
+}
+
 export function Sidebar(props: Props) {
   const {
     rooms,
@@ -61,7 +144,40 @@ export function Sidebar(props: Props) {
     online,
   } = props;
   const [query, setQuery] = useState('');
+  const [expandedWorkspaces, setExpandedWorkspaces] = useState<Record<string, boolean>>({});
+  const [independentExpanded, setIndependentExpanded] = useState(false);
+  const prevCurrentIdRef = useRef<string | undefined>(undefined);
   const q = query.trim().toLowerCase();
+
+  useEffect(() => {
+    if (!current?.id) {
+      prevCurrentIdRef.current = undefined;
+      return;
+    }
+    if (prevCurrentIdRef.current === current.id) {
+      return;
+    }
+    prevCurrentIdRef.current = current.id;
+
+    if (current.workspacePath) {
+      const wsPath = current.workspacePath;
+      const groupRooms = rooms
+        .filter((r) => r.workspacePath === wsPath)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      const index = groupRooms.findIndex((r) => r.id === current.id);
+      if (index >= DEFAULT_VISIBLE_SESSIONS) {
+        setExpandedWorkspaces((prev) => (prev[wsPath] ? prev : { ...prev, [wsPath]: true }));
+      }
+    } else {
+      const indRooms = rooms
+        .filter((r) => !r.workspacePath)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      const index = indRooms.findIndex((r) => r.id === current.id);
+      if (index >= DEFAULT_VISIBLE_SESSIONS) {
+        setIndependentExpanded(true);
+      }
+    }
+  }, [current?.id, current?.workspacePath, rooms]);
 
   // Build workspace groups from both persisted workspaces and room paths.
   const workspaceMap = new Map<string, Workspace>();
@@ -87,6 +203,7 @@ export function Sidebar(props: Props) {
       independentRooms.push(room);
     }
   }
+  independentRooms.sort((a, b) => b.updatedAt - a.updatedAt);
 
   const allPaths = Array.from(workspaceMap.keys());
   const labels = workspaceDisplayLabels(allPaths);
@@ -285,33 +402,21 @@ export function Sidebar(props: Props) {
                       </div>
                     )}
 
-                    {group.rooms.map((room) => {
-                      const isCurrent = current?.id === room.id;
-                      return (
-                        <div key={room.id} className={isCurrent ? 'session-row current' : 'session-row'}>
-                          <button
-                            type="button"
-                            className="session-link"
-                            title={room.title}
-                            onClick={() => props.onSelect(room.id)}
-                          >
-                            <div className="session-link-top">
-                              <span className="session-title">{room.title}</span>
-                              <span className="session-time">{formatRelativeTime(room.updatedAt)}</span>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            title="删除会话"
-                            aria-label={`删除 ${room.title}`}
-                            className="session-delete"
-                            onClick={() => props.onDelete(room)}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      );
-                    })}
+                    <CollapsibleSessionList
+                      rooms={group.rooms}
+                      currentId={current?.id}
+                      groupLabel={group.label}
+                      expanded={Boolean(expandedWorkspaces[group.path])}
+                      searching={Boolean(q)}
+                      onToggleExpand={() =>
+                        setExpandedWorkspaces((prev) => ({
+                          ...prev,
+                          [group.path]: !prev[group.path],
+                        }))
+                      }
+                      onSelect={props.onSelect}
+                      onDelete={props.onDelete}
+                    />
 
                     {group.rooms.length === 0 && !isDraftHere && !q && (
                       <button
@@ -358,33 +463,16 @@ export function Sidebar(props: Props) {
             </div>
           )}
 
-          {visibleIndependent.map((room) => {
-            const isCurrent = current?.id === room.id;
-            return (
-              <div key={room.id} className={isCurrent ? 'session-row current' : 'session-row'}>
-                <button
-                  type="button"
-                  className="session-link"
-                  title={room.title}
-                  onClick={() => props.onSelect(room.id)}
-                >
-                  <div className="session-link-top">
-                    <span className="session-title">{room.title}</span>
-                    <span className="session-time">{formatRelativeTime(room.updatedAt)}</span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  title="删除会话"
-                  aria-label={`删除 ${room.title}`}
-                  className="session-delete"
-                  onClick={() => props.onDelete(room)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            );
-          })}
+          <CollapsibleSessionList
+            rooms={visibleIndependent}
+            currentId={current?.id}
+            groupLabel="独立对话"
+            expanded={independentExpanded}
+            searching={Boolean(q)}
+            onToggleExpand={() => setIndependentExpanded((prev) => !prev)}
+            onSelect={props.onSelect}
+            onDelete={props.onDelete}
+          />
 
           {visibleIndependent.length === 0 && (q ? visibleGroups.length === 0 : !isIndependentDraft) && (
             <p className="muted px-2 py-3 text-center text-xs">
@@ -398,6 +486,16 @@ export function Sidebar(props: Props) {
         <button type="button" className="sidebar-settings-btn" onClick={props.onSettings}>
           <Settings size={15} />
           <span>设置</span>
+        </button>
+        <button
+          type="button"
+          className={props.petsEnabled ? 'icon-btn active-pet-toggle' : 'icon-btn'}
+          onClick={props.onTogglePets}
+          aria-pressed={props.petsEnabled}
+          title={props.petsEnabled ? '隐藏网页像素伙伴' : '显示网页像素伙伴'}
+          aria-label="网页像素伙伴"
+        >
+          <PawPrint size={16} />
         </button>
         <button
           type="button"

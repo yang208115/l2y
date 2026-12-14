@@ -3,7 +3,10 @@ import { createGoogle } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import {
+  addTokenUsage,
   DEFAULT_PERSONAL_MAX_STEPS,
+  normalizeAiSdkUsage,
+  tokenUsageEquals,
   truncateToolOutput,
   type AgentHealth,
   type CustomAgent,
@@ -11,8 +14,10 @@ import {
   type Persona,
   type ProviderSettings,
   type Skill,
+  type TokenUsage,
 } from '@l2y/shared';
 import {
+  experimental_createSteering,
   hasToolCall,
   jsonSchema,
   stepCountIs,
@@ -36,8 +41,8 @@ import { createSiwcFetch, type SiwcAuthManager } from '../siwc/index.js';
 import { extractSlashSkillInvocation, resolveAvailableSkills } from '../skills/loader.js';
 import { executeToolWithApproval, TOOL_REGISTRY, type ToolExecContext } from '../tools/registry.js';
 import { captureChanges } from './process.js';
-import { buildPersonalInstructions, buildPersonalModelMessages } from './prompt-builder.js';
-import type { AdapterRunContext, AgentAdapter } from './types.js';
+import { buildPersonalInstructions, buildPersonalModelMessages, buildPersonalUserMessage } from './prompt-builder.js';
+import type { AdapterRunContext, AdapterSteerInput, AdapterSteerResult, AgentAdapter } from './types.js';
 
 const MAX_SUBAGENT_STEPS_DEFAULT = 15;
 const MCP_ARTIFACT_THRESHOLD_BYTES = 16 * 1024;
@@ -342,6 +347,10 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
 export class PersonalAgentAdapter implements AgentAdapter {
   readonly kind = 'personal' as const;
   private readonly ownMcpManager = new McpManager();
+  private readonly activeSteerings = new Map<
+    string,
+    { steering: ReturnType<typeof experimental_createSteering>; ctx: AdapterRunContext }
+  >();
 
   constructor(private readonly options: PersonalAgentOptions = {}) {}
 
@@ -395,6 +404,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
     availableAgents: readonly CustomAgent[];
     input: { agent: string; task: string; context?: string };
     onMutation: () => void;
+    onUsage?: (usage: TokenUsage) => void;
   }): Promise<string> {
     const { parentCtx, parentToolCtx, availableAgents, input, onMutation } = params;
     const { signal } = parentCtx;
@@ -489,6 +499,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
     });
 
     let subText = '';
+    let sawSubFinishStep = false;
     for await (const part of result.fullStream) {
       if (signal.aborted || part.type === 'abort') break;
       switch (part.type) {
@@ -506,6 +517,23 @@ export class PersonalAgentAdapter implements AgentAdapter {
             parentToolCtx.onOutput?.(`\n[${target.slug} ! ${part.toolName}: ${msg}]\n`);
           }
           break;
+        case 'finish-step': {
+          const stepUsage = normalizeAiSdkUsage(part.usage, { includeContextUsed: false });
+          if (stepUsage) {
+            sawSubFinishStep = true;
+            params.onUsage?.(stepUsage);
+          }
+          break;
+        }
+        case 'finish': {
+          if (!sawSubFinishStep) {
+            const total = normalizeAiSdkUsage(part.totalUsage, { includeContextUsed: false });
+            if (total) {
+              params.onUsage?.(total);
+            }
+          }
+          break;
+        }
         case 'error':
           throw part.error;
       }
@@ -572,6 +600,29 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const maxSteps = effectivePersona?.maxSteps ?? DEFAULT_PERSONAL_MAX_STEPS;
     let mutated = false;
     let finalText = '';
+    let mainStepsUsage: TokenUsage | undefined;
+    let subAgentsUsage: TokenUsage | undefined;
+    let sawFinishStep = false;
+    let lastEmittedUsage: TokenUsage | undefined;
+    const emitCombinedUsage = () => {
+      const combined =
+        mainStepsUsage && subAgentsUsage
+          ? addTokenUsage(mainStepsUsage, subAgentsUsage)
+          : (mainStepsUsage ?? subAgentsUsage);
+      if (!combined) return;
+      const normalized: TokenUsage = {
+        ...combined,
+        ...(mainStepsUsage?.contextUsed !== undefined
+          ? { contextUsed: mainStepsUsage.contextUsed }
+          : {}),
+      };
+      if (mainStepsUsage?.contextUsed === undefined) {
+        delete normalized.contextUsed;
+      }
+      if (tokenUsageEquals(normalized, lastEmittedUsage)) return;
+      lastEmittedUsage = normalized;
+      emit({ type: 'usage_updated', usage: normalized });
+    };
     const isSiwc = effectivePersona?.provider === 'chatgpt-oauth';
     const sdkReasoning =
       effectivePersona?.reasoningEffort === 'ultra' ? 'max' : effectivePersona?.reasoningEffort;
@@ -600,40 +651,56 @@ export class PersonalAgentAdapter implements AgentAdapter {
               onMutation: () => {
                 mutated = true;
               },
+              onUsage: (subDelta) => {
+                subAgentsUsage = subAgentsUsage
+                  ? addTokenUsage(subAgentsUsage, subDelta)
+                  : subDelta;
+                emitCombinedUsage();
+              },
             })
         : undefined,
     });
 
-    const result = (this.options.streamText ?? streamText)({
-      model,
-      instructions: instructions || undefined,
-      messages: buildPersonalModelMessages(effectiveCtx),
-      tools,
-      stopWhen: customAgent
-        ? stepCountIs(maxSteps)
-        : [stepCountIs(maxSteps), hasToolCall('ask_question')],
-      abortSignal: signal,
-      ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
-      ...(effectivePersona?.temperature !== undefined && !isSiwc
-        ? { temperature: effectivePersona.temperature }
-        : {}),
-      ...(isSiwc
-        ? {
-            maxRetries: 0,
-            providerOptions: {
-              openai: {
-                store: false,
-                systemMessageMode: 'developer' as const,
-              },
-            },
-          }
-        : {}),
-    });
+    const steering = experimental_createSteering();
+    this.activeSteerings.set(ctx.task.id, { steering, ctx });
 
     try {
+      const result = (this.options.streamText ?? streamText)({
+        model,
+        instructions: instructions || undefined,
+        messages: buildPersonalModelMessages(effectiveCtx),
+        tools,
+        stopWhen: customAgent
+          ? stepCountIs(maxSteps)
+          : [stepCountIs(maxSteps), hasToolCall('ask_question')],
+        abortSignal: signal,
+        experimental_steering: steering,
+        ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
+        ...(effectivePersona?.temperature !== undefined && !isSiwc
+          ? { temperature: effectivePersona.temperature }
+          : {}),
+        ...(isSiwc
+          ? {
+              maxRetries: 0,
+              providerOptions: {
+                openai: {
+                  store: false,
+                  systemMessageMode: 'developer' as const,
+                },
+              },
+            }
+          : {}),
+      });
+
       for await (const part of result.fullStream) {
         if (signal.aborted || part.type === 'abort') return;
         switch (part.type) {
+          case 'steering-message':
+            if (finalText.length > 0 && !finalText.endsWith('\n')) {
+              finalText += '\n\n';
+              emit({ type: 'text_delta', delta: '\n\n' });
+            }
+            break;
           case 'reasoning-delta':
             emit({ type: 'reasoning_delta', delta: part.text });
             break;
@@ -656,6 +723,25 @@ export class PersonalAgentAdapter implements AgentAdapter {
             });
             break;
           }
+          case 'finish-step': {
+            const stepUsage = normalizeAiSdkUsage(part.usage, { includeContextUsed: true });
+            if (stepUsage) {
+              sawFinishStep = true;
+              mainStepsUsage = mainStepsUsage ? addTokenUsage(mainStepsUsage, stepUsage) : stepUsage;
+              emitCombinedUsage();
+            }
+            break;
+          }
+          case 'finish': {
+            if (!sawFinishStep) {
+              const total = normalizeAiSdkUsage(part.totalUsage, { includeContextUsed: true });
+              if (total) {
+                mainStepsUsage = total;
+                emitCombinedUsage();
+              }
+            }
+            break;
+          }
           case 'error':
             throw part.error;
         }
@@ -663,9 +749,39 @@ export class PersonalAgentAdapter implements AgentAdapter {
     } catch (error) {
       if (!signal.aborted) throw error;
     } finally {
+      this.activeSteerings.delete(ctx.task.id);
       if (mutated && ctx.task.workspacePath) await captureChanges(ctx);
     }
     if (!signal.aborted) emit({ type: 'completed', finalText });
+  }
+
+  async steer(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult> {
+    const active = this.activeSteerings.get(taskId);
+    if (!active || active.ctx.signal.aborted) {
+      return { steered: false, reason: 'No active Personal task to steer.' };
+    }
+    const userMessage = buildPersonalUserMessage(
+      input.prompt,
+      input.inputArtifacts,
+      active.ctx.artifacts,
+    );
+    const outcomePromise = active.steering.steer(userMessage);
+    const immediate = await Promise.race([
+      outcomePromise,
+      Promise.resolve('pending' as const),
+    ]);
+    if (immediate !== 'pending' && immediate.type === 'not-delivered') {
+      return {
+        steered: false,
+        reason: `Steering not delivered (${immediate.reason}).`,
+      };
+    }
+    return {
+      steered: true,
+      delivery: outcomePromise.then((outcome) =>
+        outcome.type === 'delivered' ? 'delivered' : 'not_delivered',
+      ),
+    };
   }
 
   async cancel(_taskId: string): Promise<void> {

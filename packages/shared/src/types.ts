@@ -6,6 +6,7 @@ import type {
   AgentHandoffSchema,
   AgentHealthSchema,
   AgentKindSchema,
+  AgentTokenStatsSchema,
   AgyCapabilitiesSchema,
   AgyModelOptionSchema,
   AgyThoughtLevelOptionSchema,
@@ -24,6 +25,7 @@ import type {
   CreateCustomAgentInputSchema,
   CustomAgentSchema,
   EditMessageInputSchema,
+  ExternalSessionBindingSchema,
   ImportMcpJsonInputSchema,
   ImportSkillInputSchema,
   McpApprovalModeSchema,
@@ -44,6 +46,8 @@ import type {
   ProviderConnectionTestResultSchema,
   ProviderSettingsSchema,
   ProviderSettingsStatusSchema,
+  QueuedMessageSchema,
+  RoomSessionStatsSchema,
   SettingValueSourceSchema,
   ReasoningEffortSchema,
   UpdateProviderSettingsInputSchema,
@@ -60,16 +64,27 @@ import type {
   StreamingToolCallSchema,
   TaskSchema,
   TaskStatusSchema,
+  TaskTokenSummarySchema,
+  TokenUsageSchema,
   ToolCategorySchema,
   ToolMetadataSchema,
   ToolScopeSchema,
+  TranslateDraftInputSchema,
+  TranslateMessageInputSchema,
   UpdateAgyConfigInputSchema,
   UpdateCustomAgentInputSchema,
   UpdateMcpServerInputSchema,
   UpdateMemoryInputSchema,
   UpdatePersonaInputSchema,
+  UpdateQueuedMessageInputSchema,
   UpdateRoomInputSchema,
   UpdateSkillInputSchema,
+  UpdateUtilityAiSettingsInputSchema,
+  UtilityAiKeySourceSchema,
+  UtilityAiModelsRequestSchema,
+  UtilityAiSettingsStatusSchema,
+  UtilityAiTestRequestSchema,
+  UtilityAiTestResultSchema,
   WorkspaceSchema,
 } from './schemas.js';
 
@@ -125,6 +140,14 @@ export type SettingValueSource = z.infer<typeof SettingValueSourceSchema>;
 export type ProviderSettings = z.infer<typeof ProviderSettingsSchema>;
 export type ProviderSettingsStatus = z.infer<typeof ProviderSettingsStatusSchema>;
 export type UpdateProviderSettingsInput = z.infer<typeof UpdateProviderSettingsInputSchema>;
+export type UtilityAiKeySource = z.infer<typeof UtilityAiKeySourceSchema>;
+export type UtilityAiSettingsStatus = z.infer<typeof UtilityAiSettingsStatusSchema>;
+export type UpdateUtilityAiSettingsInput = z.infer<typeof UpdateUtilityAiSettingsInputSchema>;
+export type UtilityAiModelsRequest = z.infer<typeof UtilityAiModelsRequestSchema>;
+export type UtilityAiTestRequest = z.infer<typeof UtilityAiTestRequestSchema>;
+export type UtilityAiTestResult = z.infer<typeof UtilityAiTestResultSchema>;
+export type TranslateMessageInput = z.infer<typeof TranslateMessageInputSchema>;
+export type TranslateDraftInput = z.infer<typeof TranslateDraftInputSchema>;
 
 export type Room = z.infer<typeof RoomSchema>;
 export type CreateRoomInput = z.input<typeof CreateRoomInputSchema>;
@@ -142,9 +165,16 @@ export type AskQuestionPrompt = z.infer<typeof AskQuestionPromptSchema>;
 export type AcpMessageRecord = z.infer<typeof AcpMessageRecordSchema>;
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
 export type EditMessageInput = z.infer<typeof EditMessageInputSchema>;
+export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
+export type UpdateQueuedMessageInput = z.infer<typeof UpdateQueuedMessageInputSchema>;
 
 export type StreamingDraft = z.infer<typeof StreamingDraftSchema>;
+export type TokenUsage = z.infer<typeof TokenUsageSchema>;
 export type Task = z.infer<typeof TaskSchema>;
+export type ExternalSessionBinding = z.infer<typeof ExternalSessionBindingSchema>;
+export type AgentTokenStats = z.infer<typeof AgentTokenStatsSchema>;
+export type TaskTokenSummary = z.infer<typeof TaskTokenSummarySchema>;
+export type RoomSessionStats = z.infer<typeof RoomSessionStatsSchema>;
 export type Artifact = z.infer<typeof ArtifactSchema>;
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;

@@ -13,6 +13,7 @@ import { ArtifactStore } from './core/artifacts.js';
 import { RoomEventBus } from './core/events.js';
 import { RoomHub } from './core/hub.js';
 import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
+import { UtilityAiService } from './core/utility-ai.js';
 import { createRepositories } from './db/repos.js';
 import { initDatabase } from './db/sqlite.js';
 import { createAgentRoutes } from './routes/agents.js';
@@ -96,7 +97,12 @@ adapters.register(agyAdapter);
 
 const host = config.host === '0.0.0.0' ? '127.0.0.1' : config.host === '::' ? '::1' : config.host;
 const callbackUrl = `http://${host.includes(':') ? '[' + host + ']' : host}:${config.port}/internal/hooks/codex`;
-const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl);
+const utilityAi = new UtilityAiService({
+  settings: repos.settings,
+  siwc,
+  siwcModels,
+});
+const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl, undefined, utilityAi);
 
 const app = new Hono();
 
@@ -132,7 +138,7 @@ app.get('/api/health', (c) => {
   });
 });
 
-app.route('/api/settings', createSettingsRoutes(repos.settings));
+app.route('/api/settings', createSettingsRoutes(repos.settings, utilityAi));
 app.route('/api/personas', createPersonaRoutes(repos.personas, repos.settings));
 app.route('/api/memories', createMemoryRoutes(repos.memories));
 app.route(

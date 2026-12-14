@@ -1,16 +1,34 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { advanceDraft, finalizeDraftSegments, resolveCompletedText, startDraft, truncateToolOutput } from '@l2y/shared';
+import {
+  advanceDraft,
+  finalizeDraftSegments,
+  planTranslationKey,
+  reasoningTranslationKey,
+  resolveCompletedText,
+  splitDraftAtSteer,
+  startDraft,
+  stripCodexDirectives,
+  titleTranslationKey,
+  truncateToolOutput,
+} from '@l2y/shared';
 import type {
   AgentHandoff,
   AgentKind,
   ApprovalRequest,
+  Artifact,
   CustomAgent,
+  MessageSegment,
+  QueuedMessage,
+  Room,
   StreamingDraft,
   ChatMessage,
   EditMessageInput,
   SendMessageInput,
   Task,
+  TranslateDraftInput,
+  TranslateMessageInput,
+  UpdateQueuedMessageInput,
 } from '@l2y/shared';
 import { firstString, object } from '../adapters/process.js';
 import {
@@ -23,20 +41,50 @@ import type {
   AdapterRunContext,
   ResolvedHandoffContext,
 } from '../adapters/types.js';
-import type { Repositories } from '../db/repos.js';
+import { hydrateLegacyPlanExitMessages, type Repositories } from '../db/repos.js';
 import type { ApprovalGate } from './approvals.js';
 import type { ArtifactStore } from './artifacts.js';
 import type { RoomEventBus } from './events.js';
 import { resolveMaxHandoffs } from './provider-settings.js';
+import { shouldSkipAutoTranslation, type UtilityAiService } from './utility-ai.js';
 import { WorkspaceLockManager } from './workspace-lock.js';
+
+export type SendQueuedNowResult =
+  | { mode: 'steered'; userMessage: ChatMessage; task: Task }
+  | { mode: 'dispatched'; userMessage: ChatMessage; task: Task }
+  | { mode: 'interrupted_and_dispatched'; userMessage: ChatMessage; task: Task };
+
+function formatLockAgentLabel(agent: AgentKind, customAgent?: CustomAgent): string {
+  if (customAgent) return customAgent.name;
+  if (agent === 'codex') return 'Codex';
+  if (agent === 'agy') return 'Agy';
+  return '个人助手';
+}
+
+interface PendingSteerEntry {
+  userMessage: ChatMessage;
+  content: string;
+  targetAgent: AgentKind;
+  customAgentId?: string;
+  inputArtifactIds: string[];
+  status: 'pending' | 'delivered' | 'not_delivered';
+  delivery: Promise<'delivered' | 'not_delivered'>;
+}
 
 interface RunningTaskHandle {
   ctx: AdapterRunContext;
   draft: StreamingDraft;
+  senderDisplayName: string;
   controller: AbortController;
   run?: Promise<void>;
   lastMessage?: string;
   pendingApprovals: number;
+  pendingSteers: PendingSteerEntry[];
+  pendingOutputArtifactIds: string[];
+  allOutputArtifactIds: string[];
+  hasFlushedCheckpoint: boolean;
+  flushedRawParts: string[];
+  createdMessageIds: string[];
 }
 
 export class RoomHub {
@@ -44,6 +92,8 @@ export class RoomHub {
   private readonly activeRoomIds = new Set<string>();
   private readonly workspaceLocks = new WorkspaceLockManager();
   private readonly dispatchedHandoffs = new Set<string>();
+  private readonly suppressAutoDrainRooms = new Set<string>();
+  private readonly sendNowInFlightRooms = new Set<string>();
 
   constructor(
     private readonly repos: Repositories,
@@ -53,6 +103,7 @@ export class RoomHub {
     private readonly adapters: AdapterRegistry,
     private readonly callbackUrl = 'http://127.0.0.1:4321/internal/hooks/codex',
     private readonly maxHandoffsOverride?: number,
+    private readonly utilityAi?: UtilityAiService,
   ) {}
 
   private getMaxHandoffs(): number {
@@ -147,7 +198,7 @@ export class RoomHub {
       }
       case 'Stop':
       case 'Interrupt': {
-        const message = firstString(payload.last_assistant_message);
+        const message = stripCodexDirectives(firstString(payload.last_assistant_message));
         if (message) {
           handle.lastMessage = message.slice(0, 20_000);
           this.repos.tasks.update(taskId, { summary: message.slice(0, 200) });
@@ -168,12 +219,477 @@ export class RoomHub {
     }
   }
 
+  private getActiveTaskId(roomId: string): string | undefined {
+    for (const [taskId, handle] of this.runningTasks.entries()) {
+      if (handle.ctx.task.roomId === roomId) return taskId;
+    }
+    return undefined;
+  }
+
+  private emitQueueUpdated(roomId: string): QueuedMessage[] {
+    const queuedMessages = this.repos.queuedMessages.listByRoom(roomId);
+    this.bus.emit(roomId, {
+      type: 'queue_updated',
+      roomId,
+      queuedMessages,
+    });
+    return queuedMessages;
+  }
+
+  private resolveAndValidateTarget(
+    room: Room,
+    content: string,
+    targetAgent?: AgentKind,
+    customAgentId?: string,
+  ): { targetAgent: AgentKind; customAgent?: CustomAgent } {
+    const customAgent = this.resolveCustomAgentTarget(content, targetAgent, customAgentId);
+    const resolved = customAgent ? 'personal' : this.resolveTargetAgent(content, targetAgent);
+    if (!room.workspacePath && resolved !== 'personal') {
+      throw new Error(`Bind a local project workspace folder before using @${resolved}.`);
+    }
+    if (!room.participants.includes(resolved)) {
+      throw new Error(`Agent "${resolved}" is not enabled in room "${room.title}"`);
+    }
+    return { targetAgent: resolved, customAgent };
+  }
+
   isRoomBusy(roomId: string): boolean {
     return this.activeRoomIds.has(roomId) || this.getDraft(roomId) !== undefined;
   }
 
   approveAllForRoom(roomId: string): ApprovalRequest[] {
     return this.approvals.approveAllForRoom(roomId);
+  }
+
+  listQueuedMessages(roomId: string): QueuedMessage[] {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    return this.repos.queuedMessages.listByRoom(roomId);
+  }
+
+  enqueueMessage(
+    roomId: string,
+    input: SendMessageInput,
+  ):
+    | { queued: true; queuedMessage: QueuedMessage }
+    | { queued: false; userMessage: ChatMessage; task: Task } {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+
+    const content = input.content.trim();
+    if (content.length === 0 && input.inputArtifactIds.length === 0) {
+      throw new Error('Message content or at least one attachment is required.');
+    }
+
+    const resolved = this.resolveAndValidateTarget(
+      room,
+      content,
+      input.targetAgent,
+      input.customAgentId,
+    );
+
+    if (
+      !this.isRoomBusy(roomId)
+      && !this.sendNowInFlightRooms.has(roomId)
+      && this.repos.queuedMessages.listByRoom(roomId).length === 0
+    ) {
+      const dispatched = this.dispatchMessage(roomId, {
+        ...input,
+        content,
+      });
+      return { queued: false, ...dispatched };
+    }
+
+    const queuedMessage = this.repos.queuedMessages.create({
+      roomId,
+      content,
+      targetAgent: resolved.targetAgent,
+      customAgentId: resolved.customAgent?.id,
+      inputArtifactIds: input.inputArtifactIds,
+    });
+    this.emitQueueUpdated(roomId);
+    return { queued: true, queuedMessage };
+  }
+
+  updateQueuedMessage(
+    roomId: string,
+    queuedId: string,
+    input: UpdateQueuedMessageInput,
+  ): QueuedMessage {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    const existing = this.repos.queuedMessages.getById(queuedId);
+    if (!existing || existing.roomId !== roomId) {
+      throw new Error(`Queued message not found: ${queuedId}`);
+    }
+
+    const nextContent = input.content !== undefined ? input.content.trim() : existing.content;
+    const nextArtifactIds = input.inputArtifactIds ?? existing.inputArtifactIds;
+    if (nextContent.length === 0 && nextArtifactIds.length === 0) {
+      throw new Error('Message content or at least one attachment is required.');
+    }
+
+    const hadBuiltInPrefix = /^@(codex|agy|personal)\b/i.test(existing.content.trim());
+    const nextBuiltInMatch = /^@(codex|agy|personal)\b/i.exec(nextContent);
+    const nextBuiltInPrefix = nextBuiltInMatch
+      ? (nextBuiltInMatch[1].toLowerCase() as AgentKind)
+      : undefined;
+    const nextCustomFromText = !nextBuiltInPrefix
+      ? this.resolveCustomAgentTarget(nextContent)
+      : undefined;
+
+    let candidateCustomId: string | undefined;
+    if (input.customAgentId !== undefined) {
+      candidateCustomId = input.customAgentId ?? undefined;
+    } else if (nextCustomFromText) {
+      candidateCustomId = nextCustomFromText.id;
+    } else if (nextBuiltInPrefix) {
+      candidateCustomId = undefined;
+    } else if (
+      existing.customAgentId
+      && /^@[a-z0-9][a-z0-9_-]*\b/i.test(existing.content.trim())
+    ) {
+      candidateCustomId = undefined;
+    } else {
+      candidateCustomId = existing.customAgentId;
+    }
+
+    let candidateTarget: AgentKind | undefined;
+    if (input.targetAgent !== undefined) {
+      candidateTarget = input.targetAgent;
+    } else if (nextBuiltInPrefix) {
+      candidateTarget = nextBuiltInPrefix;
+    } else if (candidateCustomId) {
+      candidateTarget = 'personal';
+    } else if (hadBuiltInPrefix) {
+      candidateTarget = 'personal';
+    } else {
+      candidateTarget = existing.targetAgent;
+    }
+
+    const resolved = this.resolveAndValidateTarget(
+      room,
+      nextContent,
+      candidateTarget,
+      candidateCustomId,
+    );
+
+    const updated = this.repos.queuedMessages.update(queuedId, {
+      content: nextContent,
+      targetAgent: resolved.targetAgent,
+      customAgentId: resolved.customAgent?.id ?? null,
+      inputArtifactIds: nextArtifactIds,
+    });
+    if (!updated) {
+      throw new Error(`Queued message not found: ${queuedId}`);
+    }
+    this.emitQueueUpdated(roomId);
+    return updated;
+  }
+
+  deleteQueuedMessage(roomId: string, queuedId: string): boolean {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    const existing = this.repos.queuedMessages.getById(queuedId);
+    if (!existing || existing.roomId !== roomId) {
+      throw new Error(`Queued message not found: ${queuedId}`);
+    }
+    const deleted = this.repos.queuedMessages.delete(queuedId);
+    if (deleted) {
+      this.emitQueueUpdated(roomId);
+    }
+    return deleted;
+  }
+
+  async sendQueuedMessageNow(
+    roomId: string,
+    queuedId: string,
+  ): Promise<SendQueuedNowResult> {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    const row = this.repos.queuedMessages.getRowById(queuedId);
+    if (!row || row.item.roomId !== roomId) {
+      throw new Error(`Queued message not found: ${queuedId}`);
+    }
+    if (this.sendNowInFlightRooms.has(roomId)) {
+      throw new Error('Another queued message is already being dispatched in this session.');
+    }
+
+    const resolvedInitial = this.resolveAndValidateTarget(
+      room,
+      row.item.content,
+      row.item.targetAgent,
+      row.item.customAgentId,
+    );
+
+    this.sendNowInFlightRooms.add(roomId);
+    try {
+      const activeTaskId = this.getActiveTaskId(roomId);
+      const activeHandle = activeTaskId ? this.runningTasks.get(activeTaskId) : undefined;
+
+      if (activeHandle) {
+        const sameAgent =
+          activeHandle.ctx.task.agent === resolvedInitial.targetAgent
+          && (activeHandle.ctx.task.customAgentId ?? '') === (resolvedInitial.customAgent?.id ?? '');
+        const adapter = this.adapters.get(activeHandle.ctx.task.agent);
+
+        if (sameAgent && typeof adapter.steer === 'function') {
+          const inputArtifacts = this.resolveRoomInputArtifacts(roomId, row.item.inputArtifactIds);
+          const steerPrompt = row.item.content.trim() || '请查看并分析我附加的文件。';
+          const steerResult = await adapter.steer(activeHandle.ctx.task.id, {
+            prompt: steerPrompt,
+            inputArtifacts,
+          });
+
+          if (steerResult.steered) {
+            this.repos.queuedMessages.delete(row.item.id);
+            this.emitQueueUpdated(roomId);
+
+            const now = Date.now();
+            const { flushed, nextDraft } = splitDraftAtSteer(activeHandle.draft, now);
+            let flushedMsg: ChatMessage | undefined;
+
+            if (flushed) {
+              const flushedArtifactIds = activeHandle.pendingOutputArtifactIds.splice(0);
+              flushedMsg = this.repos.messages.create({
+                roomId,
+                senderType: activeHandle.ctx.task.agent,
+                senderName: activeHandle.senderDisplayName,
+                content: flushed.content,
+                reasoning: flushed.reasoning,
+                ...(flushed.reasoningTranslated ? { reasoningTranslated: flushed.reasoningTranslated } : {}),
+                reasoningDurationMs: flushed.reasoningDurationMs,
+                toolCalls: flushed.toolCalls.length ? flushed.toolCalls : undefined,
+                segments: flushed.segments,
+                questions: flushed.questions,
+                taskId: activeHandle.ctx.task.id,
+                artifactIds: flushedArtifactIds,
+                createdAt: now,
+              });
+              activeHandle.createdMessageIds.push(flushedMsg.id);
+              activeHandle.hasFlushedCheckpoint = true;
+              if (flushed.rawContent) {
+                activeHandle.flushedRawParts.push(flushed.rawContent);
+              }
+              this.bus.emit(roomId, {
+                type: 'message_created',
+                message: flushedMsg,
+                keepStreaming: true,
+              });
+            }
+
+            const userCreatedAt = flushedMsg ? Math.max(Date.now(), flushedMsg.createdAt) : now;
+            const userMessage = this.repos.messages.create({
+              roomId,
+              senderType: 'user',
+              senderName: '主人',
+              targetAgent: resolvedInitial.targetAgent,
+              content: row.item.content,
+              artifactIds: row.item.inputArtifactIds,
+              createdAt: userCreatedAt,
+            });
+            this.repos.rooms.touch(roomId);
+            const updatedRoom = this.repos.rooms.getById(roomId);
+            if (updatedRoom) {
+              this.bus.emit(roomId, { type: 'room_updated', room: updatedRoom });
+            }
+            this.bus.emit(roomId, {
+              type: 'message_created',
+              message: userMessage,
+              keepStreaming: true,
+            });
+
+            const statusDetail =
+              !activeHandle.pendingApprovals && !activeHandle.ctx.signal.aborted
+                ? '已引导当前任务（当前步骤后生效）'
+                : nextDraft.statusDetail;
+            activeHandle.draft = {
+              ...nextDraft,
+              ...(nextDraft.status !== 'waiting_approval' && !activeHandle.pendingApprovals
+                ? { status: 'running' as const }
+                : {}),
+              statusDetail,
+            };
+            this.bus.emit(roomId, {
+              type: 'draft_updated',
+              roomId,
+              draft: activeHandle.draft,
+            });
+
+            if (steerResult.delivery) {
+              const entry: PendingSteerEntry = {
+                userMessage,
+                content: row.item.content,
+                targetAgent: resolvedInitial.targetAgent,
+                customAgentId: resolvedInitial.customAgent?.id,
+                inputArtifactIds: row.item.inputArtifactIds,
+                status: 'pending',
+                delivery: steerResult.delivery,
+              };
+              activeHandle.pendingSteers.push(entry);
+              void steerResult.delivery.then((status) => {
+                entry.status = status;
+              });
+            }
+
+            const currentTask = this.repos.tasks.getById(activeHandle.ctx.task.id) ?? activeHandle.ctx.task;
+            return { mode: 'steered', userMessage, task: currentTask };
+          }
+
+          if (this.isRoomBusy(roomId)) {
+            throw new Error(
+              steerResult.reason || '当前任务暂时无法中途引导，请等待当前步骤完成后重试。',
+            );
+          }
+        } else {
+          this.suppressAutoDrainRooms.add(roomId);
+          try {
+            await this.cancelTask(activeHandle.ctx.task.id);
+          } finally {
+            this.suppressAutoDrainRooms.delete(roomId);
+          }
+          return {
+            mode: 'interrupted_and_dispatched',
+            ...this.dispatchQueuedRowNow(roomId, queuedId),
+          };
+        }
+      }
+
+      return {
+        mode: 'dispatched',
+        ...this.dispatchQueuedRowNow(roomId, queuedId),
+      };
+    } finally {
+      this.sendNowInFlightRooms.delete(roomId);
+    }
+  }
+
+  private dispatchQueuedRowNow(
+    roomId: string,
+    queuedId: string,
+  ): { userMessage: ChatMessage; task: Task } {
+    const freshRoom = this.repos.rooms.getById(roomId);
+    if (!freshRoom) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    const fresh = this.repos.queuedMessages.getRowById(queuedId);
+    if (!fresh || fresh.item.roomId !== roomId) {
+      throw new Error(`Queued message not found: ${queuedId}`);
+    }
+
+    const resolved = this.resolveAndValidateTarget(
+      freshRoom,
+      fresh.item.content,
+      fresh.item.targetAgent,
+      fresh.item.customAgentId,
+    );
+
+    this.repos.queuedMessages.delete(fresh.item.id);
+    this.emitQueueUpdated(roomId);
+
+    try {
+      return this.dispatchMessage(roomId, {
+        content: fresh.item.content,
+        targetAgent: resolved.targetAgent,
+        customAgentId: resolved.customAgent?.id,
+        inputArtifactIds: fresh.item.inputArtifactIds,
+      });
+    } catch (error) {
+      this.repos.queuedMessages.restore(fresh.item, fresh.position);
+      this.emitQueueUpdated(roomId);
+      throw error;
+    }
+  }
+
+  private resolveRoomInputArtifacts(roomId: string, artifactIds: string[]): Artifact[] {
+    if (artifactIds.length === 0) return [];
+    const byId = new Map(this.repos.artifacts.listByIds(artifactIds).map((a) => [a.id, a]));
+    return artifactIds.flatMap((id) => {
+      const artifact = byId.get(id);
+      return artifact?.roomId === roomId ? [artifact] : [];
+    });
+  }
+
+  private dispatchForExistingUserMessage(
+    roomId: string,
+    userMessage: ChatMessage,
+    options: {
+      content: string;
+      targetAgent: AgentKind;
+      customAgentId?: string;
+      inputArtifactIds: string[];
+    },
+  ): Task {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    const { targetAgent, customAgent } = this.resolveAndValidateTarget(
+      room,
+      options.content,
+      options.targetAgent,
+      options.customAgentId,
+    );
+    if (this.isRoomBusy(roomId)) {
+      throw new Error('This session already has an active task. Wait for it to finish or stop it first.');
+    }
+
+    const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
+    const taskId = crypto.randomUUID();
+    if (normalizedWorkspace) {
+      this.workspaceLocks.acquire(normalizedWorkspace, taskId, {
+        roomId: room.id,
+        roomTitle: room.title,
+        agent: targetAgent,
+        agentLabel: formatLockAgentLabel(targetAgent, customAgent),
+      });
+    }
+    this.activeRoomIds.add(roomId);
+
+    let task: Task;
+    try {
+      const existingSessionId = this.repos.tasks.getLatestExternalSessionId(
+        roomId,
+        targetAgent,
+        normalizedWorkspace,
+      );
+      const existingTasks = this.repos.tasks.listByRoom(roomId, 1);
+      const nextRound = existingTasks.length > 0 ? existingTasks[0].round + 1 : 1;
+      const taskPrompt = options.content.trim() || '请查看并分析我附加的文件。';
+
+      task = this.repos.tasks.create({
+        id: taskId,
+        roomId,
+        agent: targetAgent,
+        customAgentId: customAgent?.id,
+        workspacePath: normalizedWorkspace,
+        prompt: taskPrompt,
+        inputArtifactIds: options.inputArtifactIds,
+        externalSessionId: existingSessionId,
+        status: 'queued',
+        round: nextRound,
+        outputArtifactIds: [],
+        startedAt: Date.now(),
+      });
+      this.bus.emit(roomId, { type: 'task_updated', task });
+    } catch (error) {
+      this.workspaceLocks.release(taskId);
+      this.activeRoomIds.delete(roomId);
+      throw error;
+    }
+
+    void this.executeTask(task, { triggerMessageId: userMessage.id, handoffDepth: 0 });
+    return task;
   }
 
   dispatchMessage(
@@ -185,20 +701,12 @@ export class RoomHub {
       throw new Error(`Room not found: ${roomId}`);
     }
 
-    const customAgent = this.resolveCustomAgentTarget(
+    const { targetAgent, customAgent } = this.resolveAndValidateTarget(
+      room,
       input.content,
       input.targetAgent,
       input.customAgentId,
     );
-    const targetAgent = customAgent
-      ? 'personal'
-      : this.resolveTargetAgent(input.content, input.targetAgent);
-    if (!room.workspacePath && targetAgent !== 'personal') {
-      throw new Error(`Bind a local project workspace folder before using @${targetAgent}.`);
-    }
-    if (!room.participants.includes(targetAgent)) {
-      throw new Error(`Agent "${targetAgent}" is not enabled in room "${room.title}"`);
-    }
 
     if (this.isRoomBusy(roomId)) {
       throw new Error('This session already has an active task. Wait for it to finish or stop it first.');
@@ -206,7 +714,12 @@ export class RoomHub {
     const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
     const taskId = crypto.randomUUID();
     if (normalizedWorkspace) {
-      this.workspaceLocks.acquire(normalizedWorkspace, taskId);
+      this.workspaceLocks.acquire(normalizedWorkspace, taskId, {
+        roomId: room.id,
+        roomTitle: room.title,
+        agent: targetAgent,
+        agentLabel: formatLockAgentLabel(targetAgent, customAgent),
+      });
     }
     this.activeRoomIds.add(roomId);
 
@@ -230,8 +743,11 @@ export class RoomHub {
           rawTitle = firstArt ? `文件：${firstArt.title}` : '附件消息';
         }
         const title = Array.from(rawTitle || '新对话').slice(0, 28).join('');
-        const updated = this.repos.rooms.update(roomId, { title });
-        if (updated) this.bus.emit(roomId, { type: 'room_updated', room: updated });
+        const updated = this.repos.rooms.update(roomId, { title }, { titleSource: 'first_message' });
+        if (updated) {
+          this.workspaceLocks.updateMetadata(taskId, { roomTitle: updated.title });
+          this.bus.emit(roomId, { type: 'room_updated', room: updated });
+        }
       } else {
         this.repos.rooms.touch(roomId);
         this.bus.emit(roomId, { type: 'room_updated', room: this.repos.rooms.getById(roomId)! });
@@ -292,6 +808,12 @@ export class RoomHub {
       throw new Error(`Message not found: ${messageId}`);
     }
     this.repos.tasks.deleteFromRollback(roomId, target.createdAt, deleted.removedTaskIds);
+    if (
+      this.repos.messages.listByRoom(roomId, 1).length === 0
+      && this.repos.rooms.getTitleSource(roomId) !== 'manual'
+    ) {
+      this.repos.rooms.setTitleSource(roomId, 'default');
+    }
     this.repos.rooms.touch(roomId);
 
     this.bus.emit(roomId, {
@@ -480,15 +1002,12 @@ export class RoomHub {
           remainingHops: Math.max(0, maxHandoffs - handoffDepth),
         }
       : undefined;
-    const byId = new Map(this.repos.artifacts.listByIds(task.inputArtifactIds).map((a) => [a.id, a]));
-    const inputArtifacts = task.inputArtifactIds.flatMap((id) => {
-      const artifact = byId.get(id);
-      return artifact?.roomId === task.roomId ? [artifact] : [];
-    });
+    const inputArtifacts = this.resolveRoomInputArtifacts(task.roomId, task.inputArtifactIds);
 
-    const outputArtifactIds: string[] = [];
     let boundSession: string | undefined;
     let settled = false;
+    let completedNormally = false;
+    let askedQuestions = false;
     let pendingHandoff: AgentHandoff | undefined;
     let blockedFeedback: string | undefined;
 
@@ -504,7 +1023,301 @@ export class RoomHub {
         ? (customAgent?.name || persona?.name || 'Personal Agent')
         : task.agent;
 
+    const taskMessageIds: string[] = [];
+    const scheduledReasoning = new Set<string>();
+    const scheduledPlans = new Set<string>();
+    let titleTriggeredForTask = false;
+
+    const computeAggregatedReasoningTranslated = (segments: MessageSegment[]): string | undefined => {
+      const parts = segments
+        .filter((seg): seg is Extract<MessageSegment, { type: 'reasoning' }> => seg.type === 'reasoning')
+        .map((seg) => seg.translatedContent?.trim() || '')
+        .filter(Boolean);
+      return parts.length > 0 ? parts.join('\n\n') : undefined;
+    };
+
+    const applyReasoningTranslation = (sourceContent: string, translatedContent: string): void => {
+      const liveHandle = this.runningTasks.get(taskId);
+      if (liveHandle?.draft.segments) {
+        const idx = liveHandle.draft.segments.findIndex(
+          (seg) => seg.type === 'reasoning' && seg.content === sourceContent && !seg.translatedContent,
+        );
+        if (idx >= 0) {
+          const nextSegments = [...liveHandle.draft.segments];
+          const current = nextSegments[idx];
+          if (current.type === 'reasoning') {
+            nextSegments[idx] = { ...current, translatedContent };
+            const reasoningTranslated = computeAggregatedReasoningTranslated(nextSegments);
+            liveHandle.draft = {
+              ...liveHandle.draft,
+              segments: nextSegments,
+              ...(reasoningTranslated ? { reasoningTranslated } : {}),
+            };
+            this.bus.emit(task.roomId, {
+              type: 'draft_updated',
+              roomId: task.roomId,
+              draft: liveHandle.draft,
+            });
+            return;
+          }
+        }
+      }
+
+      for (let i = taskMessageIds.length - 1; i >= 0; i--) {
+        const msg = this.repos.messages.getById(taskMessageIds[i]);
+        if (!msg) continue;
+        if (msg.segments?.length) {
+          const idx = msg.segments.findIndex(
+            (seg) => seg.type === 'reasoning' && seg.content === sourceContent && !seg.translatedContent,
+          );
+          if (idx >= 0) {
+            const nextSegments = [...msg.segments];
+            const current = nextSegments[idx];
+            if (current.type === 'reasoning') {
+              nextSegments[idx] = { ...current, translatedContent };
+              const reasoningTranslated = computeAggregatedReasoningTranslated(nextSegments);
+              const updated = this.repos.messages.updateTranslations(msg.id, {
+                segments: nextSegments,
+                ...(reasoningTranslated ? { reasoningTranslated } : {}),
+              });
+              if (updated) {
+                this.bus.emit(task.roomId, { type: 'message_updated', message: updated });
+              }
+              return;
+            }
+          }
+        } else if (msg.reasoning === sourceContent && !msg.reasoningTranslated) {
+          const updated = this.repos.messages.updateTranslations(msg.id, {
+            reasoningTranslated: translatedContent,
+          });
+          if (updated) {
+            this.bus.emit(task.roomId, { type: 'message_updated', message: updated });
+          }
+          return;
+        }
+      }
+    };
+
+    const applyPlanTranslation = (toolCallId: string, sourcePlan: string, translatedPlan: string): void => {
+      const liveHandle = this.runningTasks.get(taskId);
+      if (liveHandle?.draft.segments) {
+        const idx = liveHandle.draft.segments.findIndex(
+          (seg) => seg.type === 'plan_exit' && seg.toolCallId === toolCallId && seg.plan === sourcePlan,
+        );
+        if (idx >= 0) {
+          const nextSegments = [...liveHandle.draft.segments];
+          const current = nextSegments[idx];
+          if (current.type === 'plan_exit') {
+            nextSegments[idx] = { ...current, translatedPlan };
+            liveHandle.draft = {
+              ...liveHandle.draft,
+              segments: nextSegments,
+            };
+            this.bus.emit(task.roomId, {
+              type: 'draft_updated',
+              roomId: task.roomId,
+              draft: liveHandle.draft,
+            });
+            return;
+          }
+        }
+      }
+
+      for (let i = taskMessageIds.length - 1; i >= 0; i--) {
+        const msg = this.repos.messages.getById(taskMessageIds[i]);
+        if (!msg?.segments?.length) continue;
+        const idx = msg.segments.findIndex(
+          (seg) => seg.type === 'plan_exit' && seg.toolCallId === toolCallId && seg.plan === sourcePlan,
+        );
+        if (idx >= 0) {
+          const nextSegments = [...msg.segments];
+          const current = nextSegments[idx];
+          if (current.type === 'plan_exit') {
+            nextSegments[idx] = { ...current, translatedPlan };
+            const updated = this.repos.messages.updateTranslations(msg.id, {
+              segments: nextSegments,
+            });
+            if (updated) {
+              this.bus.emit(task.roomId, { type: 'message_updated', message: updated });
+            }
+            return;
+          }
+        }
+      }
+    };
+
+    const scheduleReasoningTranslation = (content: string): void => {
+      const utilityAi = this.utilityAi;
+      if (!utilityAi) return;
+      const status = utilityAi.getStatus();
+      if (!status.configured || !status.translateReasoning) return;
+      if (shouldSkipAutoTranslation(content, status.targetLanguage)) return;
+
+      const key = reasoningTranslationKey(content);
+      if (scheduledReasoning.has(key)) return;
+      scheduledReasoning.add(key);
+
+      this.bus.emit(task.roomId, {
+        type: 'translation_status',
+        roomId: task.roomId,
+        key,
+        target: 'reasoning',
+        status: 'running',
+      });
+
+      void utilityAi
+        .translateReasoning(content, { signal })
+        .then((translated) => {
+          if (translated && !signal.aborted) {
+            applyReasoningTranslation(content, translated);
+          }
+          this.bus.emit(task.roomId, {
+            type: 'translation_status',
+            roomId: task.roomId,
+            key,
+            target: 'reasoning',
+            status: 'done',
+          });
+        })
+        .catch((err) => {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          this.bus.emit(task.roomId, {
+            type: 'translation_status',
+            roomId: task.roomId,
+            key,
+            target: 'reasoning',
+            status: 'error',
+            error: errorMsg.slice(0, 200),
+          });
+        });
+    };
+
+    const schedulePlanTranslation = (toolCallId: string, plan: string): Promise<void> | undefined => {
+      const utilityAi = this.utilityAi;
+      if (!utilityAi || !plan.trim()) return undefined;
+      const status = utilityAi.getStatus();
+      if (!status.configured || !status.translatePlan) return undefined;
+      if (shouldSkipAutoTranslation(plan, status.targetLanguage)) return undefined;
+
+      const dedupeKey = `${toolCallId}:${plan}`;
+      if (scheduledPlans.has(dedupeKey)) return undefined;
+      scheduledPlans.add(dedupeKey);
+
+      const key = planTranslationKey(toolCallId);
+      this.bus.emit(task.roomId, {
+        type: 'translation_status',
+        roomId: task.roomId,
+        key,
+        target: 'plan',
+        status: 'running',
+      });
+
+      return utilityAi
+        .translatePlan(plan, { signal })
+        .then((translated) => {
+          if (translated && !signal.aborted) {
+            applyPlanTranslation(toolCallId, plan, translated);
+          }
+          this.bus.emit(task.roomId, {
+            type: 'translation_status',
+            roomId: task.roomId,
+            key,
+            target: 'plan',
+            status: 'done',
+          });
+        })
+        .catch((err) => {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          this.bus.emit(task.roomId, {
+            type: 'translation_status',
+            roomId: task.roomId,
+            key,
+            target: 'plan',
+            status: 'error',
+            error: errorMsg.slice(0, 200),
+          });
+        });
+    };
+
+    const schedulePlanAutoTitle = (plan: string, waitFor?: Promise<void>): void => {
+      const utilityAi = this.utilityAi;
+      if (!utilityAi || task.agent !== 'agy' || titleTriggeredForTask || !plan.trim()) return;
+      const status = utilityAi.getStatus();
+      if (!status.configured || !status.autoTitleOnPlan) return;
+
+      const currentRoom = this.repos.rooms.getById(task.roomId);
+      if (!currentRoom) return;
+      const source = this.repos.rooms.getTitleSource(task.roomId);
+      if (source !== 'default' && source !== 'first_message') return;
+
+      titleTriggeredForTask = true;
+      const key = titleTranslationKey(task.roomId);
+
+      void (async () => {
+        if (waitFor) {
+          await waitFor.catch(() => {});
+        }
+        if (signal.aborted) return;
+
+        const freshRoom = this.repos.rooms.getById(task.roomId);
+        if (!freshRoom) return;
+        const freshSource = this.repos.rooms.getTitleSource(task.roomId);
+        if (freshSource !== 'default' && freshSource !== 'first_message') return;
+
+        this.bus.emit(task.roomId, {
+          type: 'translation_status',
+          roomId: task.roomId,
+          key,
+          target: 'title',
+          status: 'running',
+        });
+
+        const contextMessages = this.repos.messages.listByRoom(task.roomId, 20);
+        try {
+          const title = await utilityAi.generateSessionTitle({
+            workspacePath: freshRoom.workspacePath,
+            messages: contextMessages,
+            currentPrompt: task.prompt,
+            plan,
+            signal,
+          });
+          if (title && !signal.aborted) {
+            const latestRoom = this.repos.rooms.getById(task.roomId);
+            if (latestRoom && this.repos.rooms.getTitleSource(task.roomId) !== 'manual') {
+              const updatedRoom = this.repos.rooms.update(
+                task.roomId,
+                { title },
+                { titleSource: 'ai' },
+              );
+              if (updatedRoom) {
+                this.workspaceLocks.updateMetadata(taskId, { roomTitle: updatedRoom.title });
+                this.bus.emit(task.roomId, { type: 'room_updated', room: updatedRoom });
+              }
+            }
+          }
+          this.bus.emit(task.roomId, {
+            type: 'translation_status',
+            roomId: task.roomId,
+            key,
+            target: 'title',
+            status: 'done',
+          });
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          this.bus.emit(task.roomId, {
+            type: 'translation_status',
+            roomId: task.roomId,
+            key,
+            target: 'title',
+            status: 'error',
+            error: errorMsg.slice(0, 200),
+          });
+        }
+      })();
+    };
+
     let ctx: AdapterRunContext | undefined;
+    let handle: RunningTaskHandle | undefined;
     try {
       updateTaskStatus({ status: 'running' });
 
@@ -528,7 +1341,14 @@ export class RoomHub {
             if (event.externalSessionId === boundSession) return;
             boundSession = event.externalSessionId;
           }
-          handle.draft = advanceDraft(handle.draft, event, Date.now());
+          const prevLastSegment = handle!.draft.segments?.at(-1);
+          const closedReasoningContent =
+            event.type !== 'reasoning_delta'
+            && prevLastSegment?.type === 'reasoning'
+            && prevLastSegment.startedAt !== undefined
+              ? prevLastSegment.content
+              : undefined;
+          handle!.draft = advanceDraft(handle!.draft, event, Date.now());
           this.bus.emit(task.roomId, {
             type: 'agent_event',
             roomId: task.roomId,
@@ -536,19 +1356,62 @@ export class RoomHub {
             agent: task.agent,
             event,
           });
+          if (closedReasoningContent?.trim()) {
+            scheduleReasoningTranslation(closedReasoningContent);
+          }
+          if (event.type === 'plan_exited' && event.plan.trim()) {
+            const planTranslationPromise = schedulePlanTranslation(event.toolCallId, event.plan);
+            schedulePlanAutoTitle(event.plan, planTranslationPromise);
+          }
 
           if (event.type === 'session_bound') {
             updateTaskStatus({ externalSessionId: event.externalSessionId });
+          } else if (event.type === 'usage_updated') {
+            updateTaskStatus({ usage: event.usage });
           } else if (event.type === 'status') {
             updateTaskStatus({ status: event.status });
           } else if (event.type === 'artifact_created') {
-            outputArtifactIds.push(event.artifact.id);
+            handle!.pendingOutputArtifactIds.push(event.artifact.id);
+            handle!.allOutputArtifactIds.push(event.artifact.id);
           } else if (event.type === 'completed') {
             settled = true;
+            completedNormally = true;
+            askedQuestions = Boolean(handle!.draft.questions?.questions.length);
             const now = Date.now();
-            const finalText = resolveCompletedText(handle.draft, event.finalText, handle.lastMessage);
-            const { reasoning, reasoningDurationMs } = handle.draft;
-            const toolCalls = handle.draft.toolCalls
+            const postArtifactIds = handle!.pendingOutputArtifactIds.splice(0);
+            const allArtifactIds = [...handle!.allOutputArtifactIds];
+
+            let effectiveEventFinalText = event.finalText;
+            if (handle!.hasFlushedCheckpoint) {
+              if (handle!.draft.content.trim().length > 0) {
+                // Pre-steer text was already flushed; draft holds post-steer text deltas cleanly.
+                effectiveEventFinalText = '';
+              } else if (handle!.flushedRawParts.length > 0) {
+                let remainder = event.finalText;
+                let matchedAll = true;
+                for (const part of handle!.flushedRawParts) {
+                  if (!part) continue;
+                  const candidate = remainder.startsWith(part) ? remainder : remainder.trimStart();
+                  if (candidate.startsWith(part)) {
+                    remainder = candidate.slice(part.length);
+                  } else {
+                    matchedAll = false;
+                    break;
+                  }
+                }
+                if (matchedAll) {
+                  effectiveEventFinalText = remainder.trimStart();
+                }
+              }
+            }
+
+            const finalText = resolveCompletedText(
+              handle!.draft,
+              effectiveEventFinalText,
+              handle!.hasFlushedCheckpoint ? undefined : handle!.lastMessage,
+            );
+            const { reasoning, reasoningDurationMs } = handle!.draft;
+            const toolCalls = handle!.draft.toolCalls
               .filter((call) => call.status !== 'running')
               .map((call): NonNullable<ChatMessage['toolCalls']>[number] => ({
                 toolCallId: call.toolCallId,
@@ -557,29 +1420,62 @@ export class RoomHub {
                 ...(call.inputSummary ? { inputSummary: call.inputSummary } : {}),
                 ...(call.outputSummary !== undefined ? { outputSummary: call.outputSummary } : {}),
               }));
-            const segments = finalizeDraftSegments(handle.draft, finalText, now);
+            const segments = finalizeDraftSegments(handle!.draft, finalText, now);
+            const hasPostSteerContent =
+              finalText.trim().length > 0
+              || reasoning.trim().length > 0
+              || toolCalls.length > 0
+              || Boolean(handle!.draft.questions?.questions.length)
+              || postArtifactIds.length > 0
+              || Boolean(segments && segments.length > 0);
+
+            if (handle!.hasFlushedCheckpoint && !hasPostSteerContent) {
+              updateTaskStatus({
+                status: 'completed',
+                summary: '',
+                outputArtifactIds: allArtifactIds,
+                finishedAt: Date.now(),
+              });
+              return;
+            }
+
+            const hasPlanExit = Boolean(segments?.some((seg) => seg.type === 'plan_exit'));
+            const { reasoningTranslated } = handle!.draft;
             const assistantMsg = this.repos.messages.create({
               roomId: task.roomId,
               senderType: task.agent,
               senderName: senderDisplayName,
-              content: finalText || (handle.draft.questions ? '' : '(completed with empty response)'),
+              content:
+                finalText
+                || (handle!.hasFlushedCheckpoint || handle!.draft.questions || hasPlanExit ? '' : '(completed with empty response)'),
               reasoning: reasoning || undefined,
+              ...(reasoningTranslated ? { reasoningTranslated } : {}),
               reasoningDurationMs: reasoning.length ? reasoningDurationMs : undefined,
               toolCalls: toolCalls.length ? toolCalls : undefined,
               segments,
-              questions: handle.draft.questions,
+              questions: handle!.draft.questions,
               taskId,
-              artifactIds: outputArtifactIds,
+              artifactIds: postArtifactIds,
             });
+            taskMessageIds.push(assistantMsg.id);
             this.repos.rooms.touch(task.roomId);
             this.bus.emit(task.roomId, { type: 'message_created', message: assistantMsg });
+            if (assistantMsg.segments?.length) {
+              for (const seg of assistantMsg.segments) {
+                if (seg.type === 'reasoning' && seg.content.trim() && !seg.translatedContent) {
+                  scheduleReasoningTranslation(seg.content);
+                }
+              }
+            } else if (assistantMsg.reasoning?.trim() && !assistantMsg.reasoningTranslated) {
+              scheduleReasoningTranslation(assistantMsg.reasoning);
+            }
             updateTaskStatus({
               status: 'completed',
               summary: finalText.slice(0, 200),
-              outputArtifactIds,
+              outputArtifactIds: allArtifactIds,
               finishedAt: Date.now(),
             });
-            if (!signal.aborted && !handle.draft.questions?.questions.length) {
+            if (!signal.aborted && !handle!.draft.questions?.questions.length) {
               const directive = parseHandoffDirective(finalText);
               if (directive) {
                 if (directive.targetAgent === task.agent) {
@@ -600,7 +1496,7 @@ export class RoomHub {
                     targetAgent: directive.targetAgent,
                     instruction: directive.prompt,
                     contextMessageIds: [assistantMsg.id],
-                    artifactIds: [...outputArtifactIds],
+                    artifactIds: [...allArtifactIds],
                     depth: handoffDepth + 1,
                   };
                 }
@@ -608,19 +1504,21 @@ export class RoomHub {
             }
           } else if (event.type === 'failed') {
             settled = true;
+            const errArtifactIds = handle!.pendingOutputArtifactIds.splice(0);
+            const allArtifactIds = [...handle!.allOutputArtifactIds];
             const errMsg = this.repos.messages.create({
               roomId: task.roomId,
               senderType: 'system',
               senderName: 'system',
               content: `Task failed (${task.agent}): ${event.error}`,
               taskId,
-              artifactIds: outputArtifactIds,
+              artifactIds: errArtifactIds,
             });
             this.bus.emit(task.roomId, { type: 'message_created', message: errMsg });
             updateTaskStatus({
               status: 'failed',
               error: event.error,
-              outputArtifactIds,
+              outputArtifactIds: allArtifactIds,
               finishedAt: Date.now(),
             });
           }
@@ -631,7 +1529,7 @@ export class RoomHub {
             this.approvals.autoApprove(req);
             return !signal.aborted && !settled;
           }
-          handle.pendingApprovals++;
+          handle!.pendingApprovals++;
           const detail = (req.description
             ? `等待审批 ${req.toolName} · ${req.description}`
             : `等待审批 ${req.toolName}`
@@ -641,38 +1539,53 @@ export class RoomHub {
             const approved = await this.approvals.request(req);
             return approved && !signal.aborted && !settled;
           } finally {
-            handle.pendingApprovals--;
-            if (!handle.pendingApprovals && !signal.aborted && !settled) {
+            handle!.pendingApprovals--;
+            if (!handle!.pendingApprovals && !signal.aborted && !settled) {
               ctx?.emit({ type: 'status', status: 'running', detail: undefined });
             }
           }
         },
       };
-      const handle: RunningTaskHandle = { ctx, controller, pendingApprovals: 0, draft: startDraft(task) };
-      this.runningTasks.set(taskId, handle);
+      const createdHandle: RunningTaskHandle = {
+        ctx,
+        senderDisplayName,
+        controller,
+        pendingApprovals: 0,
+        pendingSteers: [],
+        pendingOutputArtifactIds: [],
+        allOutputArtifactIds: [],
+        hasFlushedCheckpoint: false,
+        flushedRawParts: [],
+        createdMessageIds: taskMessageIds,
+        draft: startDraft(task),
+      };
+      handle = createdHandle;
+      this.runningTasks.set(taskId, createdHandle);
       const activeCtx = ctx;
-      handle.run = (async () => {
+      createdHandle.run = (async () => {
         if (normalizedWorkspace) activeCtx.baseline = await this.artifacts.snapshotWorkspace(normalizedWorkspace);
         if (!signal.aborted) return adapter.run(activeCtx);
       })();
-      await handle.run;
+      await createdHandle.run;
       if (!settled && !signal.aborted) ctx.emit({ type: 'completed', finalText: '' });
     } catch (error) {
       if (!signal.aborted) {
         const message = error instanceof Error ? error.message : String(error);
+        const errArtifactIds = handle?.pendingOutputArtifactIds.splice(0) ?? [];
+        const allArtifactIds = handle ? [...handle.allOutputArtifactIds] : [];
         const errMsg = this.repos.messages.create({
           roomId: task.roomId,
           senderType: 'system',
           senderName: 'system',
           content: `Task error (${task.agent}): ${message}`,
           taskId,
-          artifactIds: outputArtifactIds,
+          artifactIds: errArtifactIds,
         });
         this.bus.emit(task.roomId, { type: 'message_created', message: errMsg });
         updateTaskStatus({
           status: 'failed',
           error: message,
-          outputArtifactIds,
+          outputArtifactIds: allArtifactIds,
           finishedAt: Date.now(),
         });
       }
@@ -680,16 +1593,62 @@ export class RoomHub {
       settled = true;
       this.approvals.denyAllForTask(taskId);
       ctx?.baseline?.cleanup();
-      if (signal.aborted && outputArtifactIds.length) updateTaskStatus({ outputArtifactIds });
+      if (signal.aborted && handle?.allOutputArtifactIds.length) {
+        updateTaskStatus({ outputArtifactIds: [...handle.allOutputArtifactIds] });
+      }
       this.workspaceLocks.release(taskId);
       this.runningTasks.delete(taskId);
       this.activeRoomIds.delete(task.roomId);
       if (blockedFeedback && !signal.aborted) {
         this.emitSystemFeedback(task.roomId, blockedFeedback, taskId);
       }
+      let handoffStarted = false;
       if (pendingHandoff && !signal.aborted) {
-        this.dispatchHandoffTask(task.roomId, pendingHandoff);
+        handoffStarted = Boolean(this.dispatchHandoffTask(task.roomId, pendingHandoff));
       }
+      if (
+        !handoffStarted
+        && !signal.aborted
+        && completedNormally
+        && !askedQuestions
+        && !this.suppressAutoDrainRooms.has(task.roomId)
+      ) {
+        const undelivered = handle?.pendingSteers.filter((entry) => entry.status === 'not_delivered') ?? [];
+        if (undelivered.length > 0) {
+          const fallbackSteer = undelivered[0];
+          try {
+            this.dispatchForExistingUserMessage(task.roomId, fallbackSteer.userMessage, fallbackSteer);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            this.emitSystemFeedback(task.roomId, `引导消息未能自动续接发送：${reason}`);
+          }
+        } else {
+          this.drainNextQueuedMessage(task.roomId);
+        }
+      }
+    }
+  }
+
+  private drainNextQueuedMessage(roomId: string): void {
+    if (this.isRoomBusy(roomId)) return;
+    const next = this.repos.queuedMessages.peekFirst(roomId);
+    if (!next) return;
+
+    this.repos.queuedMessages.delete(next.item.id);
+    this.emitQueueUpdated(roomId);
+
+    try {
+      this.dispatchMessage(roomId, {
+        content: next.item.content,
+        targetAgent: next.item.targetAgent,
+        customAgentId: next.item.customAgentId,
+        inputArtifactIds: next.item.inputArtifactIds,
+      });
+    } catch (error) {
+      this.repos.queuedMessages.restore(next.item, next.position);
+      this.emitQueueUpdated(roomId);
+      const reason = error instanceof Error ? error.message : String(error);
+      this.emitSystemFeedback(roomId, `排队消息未能自动发送：${reason}`);
     }
   }
 
@@ -789,7 +1748,12 @@ export class RoomHub {
       }
 
       if (normalizedWorkspace) {
-        this.workspaceLocks.acquire(normalizedWorkspace, nextTaskId);
+        this.workspaceLocks.acquire(normalizedWorkspace, nextTaskId, {
+          roomId: room.id,
+          roomTitle: room.title,
+          agent: handoff.targetAgent,
+          agentLabel: formatLockAgentLabel(handoff.targetAgent),
+        });
         lockAcquired = true;
       }
       this.activeRoomIds.add(roomId);
@@ -837,6 +1801,451 @@ export class RoomHub {
         handoff.sourceTaskId,
       );
       return undefined;
+    }
+  }
+
+  async translateMessage(
+    roomId: string,
+    messageId: string,
+    input: TranslateMessageInput,
+  ): Promise<ChatMessage> {
+    if (!this.utilityAi?.getStatus().configured) {
+      throw new Error('请先在「设置 → 辅助 AI」中配置可用模型与密钥');
+    }
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    const rawMsg = this.repos.messages.getById(messageId);
+    if (!rawMsg || rawMsg.roomId !== roomId) {
+      throw new Error(`Message not found: ${messageId}`);
+    }
+
+    const hydrated = hydrateLegacyPlanExitMessages(
+      [rawMsg],
+      () => this.repos.acpMessages.findExitPlansByRoom(roomId),
+    )[0];
+
+    if (input.target === 'reasoning') {
+      const segments = hydrated.segments ? [...hydrated.segments] : undefined;
+      if (segments?.length) {
+        const targetIndex =
+          input.segmentIndex !== undefined
+            ? input.segmentIndex
+            : segments.findIndex((seg) => seg.type === 'reasoning');
+        const targetSeg = targetIndex >= 0 ? segments[targetIndex] : undefined;
+        if (!targetSeg || targetSeg.type !== 'reasoning' || !targetSeg.content.trim()) {
+          throw new Error('Reasoning content not found in message');
+        }
+        const key = reasoningTranslationKey(targetSeg.content);
+        this.bus.emit(roomId, {
+          type: 'translation_status',
+          roomId,
+          key,
+          target: 'reasoning',
+          status: 'running',
+        });
+        try {
+          const translated = await this.utilityAi.translateReasoning(targetSeg.content, {
+            force: input.force,
+          });
+          if (!translated) {
+            this.bus.emit(roomId, {
+              type: 'translation_status',
+              roomId,
+              key,
+              target: 'reasoning',
+              status: 'done',
+            });
+            return hydrated;
+          }
+          segments[targetIndex] = { ...targetSeg, translatedContent: translated };
+          const reasoningTranslated = segments
+            .filter((seg): seg is Extract<MessageSegment, { type: 'reasoning' }> => seg.type === 'reasoning')
+            .map((seg) => seg.translatedContent?.trim() || '')
+            .filter(Boolean)
+            .join('\n\n');
+          const updated = this.repos.messages.updateTranslations(messageId, {
+            segments,
+            ...(reasoningTranslated ? { reasoningTranslated } : {}),
+          })!;
+          this.bus.emit(roomId, { type: 'message_updated', message: updated });
+          this.bus.emit(roomId, {
+            type: 'translation_status',
+            roomId,
+            key,
+            target: 'reasoning',
+            status: 'done',
+          });
+          return updated;
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          this.bus.emit(roomId, {
+            type: 'translation_status',
+            roomId,
+            key,
+            target: 'reasoning',
+            status: 'error',
+            error: errorMsg.slice(0, 200),
+          });
+          throw err;
+        }
+      }
+
+      if (!hydrated.reasoning?.trim()) {
+        throw new Error('Reasoning content not found in message');
+      }
+      const key = reasoningTranslationKey(hydrated.reasoning);
+      this.bus.emit(roomId, {
+        type: 'translation_status',
+        roomId,
+        key,
+        target: 'reasoning',
+        status: 'running',
+      });
+      try {
+        const translated = await this.utilityAi.translateReasoning(hydrated.reasoning, {
+          force: input.force,
+        });
+        if (!translated) {
+          this.bus.emit(roomId, {
+            type: 'translation_status',
+            roomId,
+            key,
+            target: 'reasoning',
+            status: 'done',
+          });
+          return hydrated;
+        }
+        const updated = this.repos.messages.updateTranslations(messageId, {
+          reasoningTranslated: translated,
+        })!;
+        this.bus.emit(roomId, { type: 'message_updated', message: updated });
+        this.bus.emit(roomId, {
+          type: 'translation_status',
+          roomId,
+          key,
+          target: 'reasoning',
+          status: 'done',
+        });
+        return updated;
+      } catch (err) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        this.bus.emit(roomId, {
+          type: 'translation_status',
+          roomId,
+          key,
+          target: 'reasoning',
+          status: 'error',
+          error: errorMsg.slice(0, 200),
+        });
+        throw err;
+      }
+    }
+
+    const segments = hydrated.segments ? [...hydrated.segments] : [];
+    let targetIndex = -1;
+    if (input.toolCallId) {
+      targetIndex = segments.findIndex(
+        (seg) => seg.type === 'plan_exit' && seg.toolCallId === input.toolCallId,
+      );
+    } else if (input.segmentIndex !== undefined) {
+      targetIndex = input.segmentIndex;
+    } else {
+      targetIndex = segments.findIndex((seg) => seg.type === 'plan_exit');
+    }
+
+    const targetSeg = targetIndex >= 0 ? segments[targetIndex] : undefined;
+    if (!targetSeg || targetSeg.type !== 'plan_exit' || !targetSeg.plan.trim()) {
+      throw new Error('Plan content not found in message');
+    }
+
+    const key = planTranslationKey(targetSeg.toolCallId);
+    this.bus.emit(roomId, {
+      type: 'translation_status',
+      roomId,
+      key,
+      target: 'plan',
+      status: 'running',
+    });
+    try {
+      const translated = await this.utilityAi.translatePlan(targetSeg.plan, {
+        force: input.force,
+      });
+      if (!translated) {
+        this.bus.emit(roomId, {
+          type: 'translation_status',
+          roomId,
+          key,
+          target: 'plan',
+          status: 'done',
+        });
+        return hydrated;
+      }
+      segments[targetIndex] = { ...targetSeg, translatedPlan: translated };
+      const updated = this.repos.messages.updateTranslations(messageId, { segments })!;
+      this.bus.emit(roomId, { type: 'message_updated', message: updated });
+      this.bus.emit(roomId, {
+        type: 'translation_status',
+        roomId,
+        key,
+        target: 'plan',
+        status: 'done',
+      });
+      return updated;
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      this.bus.emit(roomId, {
+        type: 'translation_status',
+        roomId,
+        key,
+        target: 'plan',
+        status: 'error',
+        error: errorMsg.slice(0, 200),
+      });
+      throw err;
+    }
+  }
+
+  async translateDraft(
+    roomId: string,
+    input: TranslateDraftInput,
+  ): Promise<{ draft?: StreamingDraft; message?: ChatMessage }> {
+    if (!this.utilityAi?.getStatus().configured) {
+      throw new Error('请先在「设置 → 辅助 AI」中配置可用模型与密钥');
+    }
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+
+    const activeTaskId = this.getActiveTaskId(roomId);
+    const activeHandle = activeTaskId ? this.runningTasks.get(activeTaskId) : undefined;
+    const planSeg = activeHandle?.draft.segments?.find(
+      (seg): seg is Extract<MessageSegment, { type: 'plan_exit' }> =>
+        seg.type === 'plan_exit' && seg.toolCallId === input.toolCallId,
+    );
+
+    if (!planSeg) {
+      // Fallback if the task finished right before the user clicked translate.
+      const recent = this.repos.messages.listByRoom(roomId, 30);
+      for (let i = recent.length - 1; i >= 0; i--) {
+        const msg = recent[i];
+        if (msg.segments?.some((seg) => seg.type === 'plan_exit' && seg.toolCallId === input.toolCallId)) {
+          const updated = await this.translateMessage(roomId, msg.id, {
+            target: 'plan',
+            toolCallId: input.toolCallId,
+            force: input.force,
+          });
+          return { message: updated };
+        }
+      }
+      throw new Error('Plan content not found in active draft');
+    }
+
+    if (!planSeg.plan.trim()) {
+      throw new Error('Plan content is empty');
+    }
+
+    const key = planTranslationKey(input.toolCallId);
+    this.bus.emit(roomId, {
+      type: 'translation_status',
+      roomId,
+      key,
+      target: 'plan',
+      status: 'running',
+    });
+
+    try {
+      const translated = await this.utilityAi.translatePlan(planSeg.plan, {
+        force: input.force,
+      });
+      if (!translated) {
+        this.bus.emit(roomId, {
+          type: 'translation_status',
+          roomId,
+          key,
+          target: 'plan',
+          status: 'done',
+        });
+        return { draft: this.getDraft(roomId) };
+      }
+
+      const currentHandle = activeTaskId ? this.runningTasks.get(activeTaskId) : undefined;
+      if (currentHandle?.draft.segments) {
+        const idx = currentHandle.draft.segments.findIndex(
+          (seg) => seg.type === 'plan_exit' && seg.toolCallId === input.toolCallId && seg.plan === planSeg.plan,
+        );
+        if (idx >= 0) {
+          const nextSegments = [...currentHandle.draft.segments];
+          const current = nextSegments[idx];
+          if (current.type === 'plan_exit') {
+            nextSegments[idx] = { ...current, translatedPlan: translated };
+            currentHandle.draft = {
+              ...currentHandle.draft,
+              segments: nextSegments,
+            };
+            this.bus.emit(roomId, {
+              type: 'draft_updated',
+              roomId,
+              draft: currentHandle.draft,
+            });
+            this.bus.emit(roomId, {
+              type: 'translation_status',
+              roomId,
+              key,
+              target: 'plan',
+              status: 'done',
+            });
+            return { draft: currentHandle.draft };
+          }
+        }
+      }
+
+      // If the task finished while translating, persist to the saved message.
+      const recent = this.repos.messages.listByRoom(roomId, 20);
+      for (let i = recent.length - 1; i >= 0; i--) {
+        const msg = recent[i];
+        if (!msg.segments?.length) continue;
+        const idx = msg.segments.findIndex(
+          (seg) => seg.type === 'plan_exit' && seg.toolCallId === input.toolCallId && seg.plan === planSeg.plan,
+        );
+        if (idx >= 0) {
+          const nextSegments = [...msg.segments];
+          const current = nextSegments[idx];
+          if (current.type === 'plan_exit') {
+            nextSegments[idx] = { ...current, translatedPlan: translated };
+            const updated = this.repos.messages.updateTranslations(msg.id, {
+              segments: nextSegments,
+            });
+            if (updated) {
+              this.bus.emit(roomId, { type: 'message_updated', message: updated });
+              this.bus.emit(roomId, {
+                type: 'translation_status',
+                roomId,
+                key,
+                target: 'plan',
+                status: 'done',
+              });
+              return { message: updated };
+            }
+          }
+        }
+      }
+
+      this.bus.emit(roomId, {
+        type: 'translation_status',
+        roomId,
+        key,
+        target: 'plan',
+        status: 'done',
+      });
+      return {};
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      this.bus.emit(roomId, {
+        type: 'translation_status',
+        roomId,
+        key,
+        target: 'plan',
+        status: 'error',
+        error: errorMsg.slice(0, 200),
+      });
+      throw err;
+    }
+  }
+
+  async generateRoomTitle(roomId: string): Promise<Room> {
+    if (!this.utilityAi?.getStatus().configured) {
+      throw new Error('请先在「设置 → 辅助 AI」中配置可用模型与密钥');
+    }
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+
+    const rawMessages = this.repos.messages.listByRoom(roomId, 30);
+    const messages = hydrateLegacyPlanExitMessages(
+      rawMessages,
+      () => this.repos.acpMessages.findExitPlansByRoom(roomId),
+    );
+    const nonSystem = messages.filter((m) => m.senderType !== 'system');
+    const activeTaskId = this.getActiveTaskId(roomId);
+    const activeHandle = activeTaskId ? this.runningTasks.get(activeTaskId) : undefined;
+
+    let latestPlan: string | undefined;
+    if (activeHandle?.draft.segments) {
+      for (let i = activeHandle.draft.segments.length - 1; i >= 0; i--) {
+        const seg = activeHandle.draft.segments[i];
+        if (seg.type === 'plan_exit' && seg.plan.trim()) {
+          latestPlan = seg.plan;
+          break;
+        }
+      }
+    }
+    if (!latestPlan) {
+      for (let i = messages.length - 1; i >= 0 && !latestPlan; i--) {
+        const segs = messages[i].segments ?? [];
+        for (let j = segs.length - 1; j >= 0; j--) {
+          const seg = segs[j];
+          if (seg.type === 'plan_exit' && seg.plan.trim()) {
+            latestPlan = seg.plan;
+            break;
+          }
+        }
+      }
+    }
+
+    if (nonSystem.length === 0 && !latestPlan) {
+      throw new Error('当前会话暂无足够上下文用于生成标题');
+    }
+
+    const key = titleTranslationKey(roomId);
+    this.bus.emit(roomId, {
+      type: 'translation_status',
+      roomId,
+      key,
+      target: 'title',
+      status: 'running',
+    });
+
+    try {
+      const title = await this.utilityAi.generateSessionTitle({
+        workspacePath: room.workspacePath,
+        messages: nonSystem,
+        currentPrompt: activeHandle?.ctx.task.prompt,
+        plan: latestPlan,
+      });
+      if (!title) {
+        throw new Error('辅助 AI 未能生成有效标题');
+      }
+      const updated = this.repos.rooms.update(roomId, { title }, { titleSource: 'ai' });
+      if (!updated) {
+        throw new Error(`Room not found: ${roomId}`);
+      }
+      if (activeTaskId) {
+        this.workspaceLocks.updateMetadata(activeTaskId, { roomTitle: updated.title });
+      }
+      this.bus.emit(roomId, { type: 'room_updated', room: updated });
+      this.bus.emit(roomId, {
+        type: 'translation_status',
+        roomId,
+        key,
+        target: 'title',
+        status: 'done',
+      });
+      return updated;
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      this.bus.emit(roomId, {
+        type: 'translation_status',
+        roomId,
+        key,
+        target: 'title',
+        status: 'error',
+        error: errorMsg.slice(0, 200),
+      });
+      throw err;
     }
   }
 }

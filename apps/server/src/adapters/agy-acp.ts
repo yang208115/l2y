@@ -6,7 +6,7 @@ import type { AcpMessageRepo, SettingsRepo } from '../db/repos.js';
 import { AcpClient, type AcpOptions, type AcpProbeResult, probeAcpModels } from './acp-client.js';
 import { buildAgentPrompt } from './prompt-builder.js';
 import { captureChanges } from './process.js';
-import type { AdapterRunContext, AgentAdapter } from './types.js';
+import type { AdapterRunContext, AdapterSteerInput, AdapterSteerResult, AgentAdapter } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -17,7 +17,7 @@ export interface AgyAcpAdapterOptions extends AcpOptions {
 
 export class AgyAcpAdapter implements AgentAdapter {
   readonly kind = 'agy' as const;
-  private readonly clients = new Map<string, AcpClient>();
+  private readonly clients = new Map<string, { client: AcpClient; artifacts: AdapterRunContext['artifacts'] }>();
   private cachedProbe?: AcpProbeResult;
   private inFlightProbe?: Promise<AcpProbeResult>;
 
@@ -148,7 +148,7 @@ export class AgyAcpAdapter implements AgentAdapter {
         this.options.onRawMessage?.(message, meta);
       },
     });
-    this.clients.set(task.id, client);
+    this.clients.set(task.id, { client, artifacts: ctx.artifacts });
     const abort = () => { void client.cancel(); };
     signal.addEventListener('abort', abort, { once: true });
     let finalText: string | undefined;
@@ -162,7 +162,16 @@ export class AgyAcpAdapter implements AgentAdapter {
     if (!signal.aborted && finalText !== undefined) ctx.emit({ type: 'completed', finalText });
   }
 
+  async steer(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult> {
+    const entry = this.clients.get(taskId);
+    if (!entry) {
+      return { steered: false, reason: 'No active ACP task to steer.' };
+    }
+    const promptText = buildAgentPrompt(input.prompt, input.inputArtifacts, entry.artifacts);
+    return entry.client.steer(promptText);
+  }
+
   async cancel(taskId: string): Promise<void> {
-    await this.clients.get(taskId)?.cancel();
+    await this.clients.get(taskId)?.client.cancel();
   }
 }

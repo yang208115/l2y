@@ -1,10 +1,31 @@
-import type { AgentEvent, MessageSegment, StreamingDraft, StreamingToolCall, Task } from './types.js';
+import type { AgentEvent, ChatMessage, MessageSegment, StreamingDraft, StreamingToolCall, Task } from './types.js';
 
 const LARGE_INPUT_BODY_KEYS = new Set(['content', 'oldText', 'newText', 'Target', 'Replacement']);
 const IGNORED_SHELL_INPUT_KEYS = new Set(['WaitMsBeforeAsync', 'NotificationTimeoutSeconds', 'IsDaemon']);
 const SHELL_TOOL_NAMES = new Set(['run_command', 'command_execution', 'shell']);
 
 export const MAX_TOOL_OUTPUT_CHARS = 4000;
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function reasoningTranslationKey(content: string): string {
+  return `reasoning:${fnv1aHex(content)}:${content.length}`;
+}
+
+export function planTranslationKey(toolCallId: string): string {
+  return `plan:${toolCallId}`;
+}
+
+export function titleTranslationKey(roomId: string): string {
+  return `title:${roomId}`;
+}
 
 /** Normalize line endings and keep the tail of a tool output within maxChars. */
 export function truncateToolOutput(text: string, maxChars = MAX_TOOL_OUTPUT_CHARS): string {
@@ -81,6 +102,7 @@ function closeActiveReasoning(draft: StreamingDraft, now: number): StreamingDraf
     segments[segments.length - 1] = {
       type: 'reasoning',
       content: last.content,
+      ...(last.translatedContent ? { translatedContent: last.translatedContent } : {}),
       durationMs: last.durationMs + Math.max(0, now - last.startedAt),
     };
     updatedSegments = true;
@@ -305,6 +327,33 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
       return { ...draft, steps: event.steps };
     case 'questions_asked':
       return { ...draft, questions: event.prompt };
+    case 'plan_exited': {
+      const segments = draft.segments ? [...draft.segments] : [];
+      const existingIdx = segments.findIndex(
+        (seg) => seg.type === 'plan_exit' && seg.toolCallId === event.toolCallId,
+      );
+      if (existingIdx >= 0) {
+        const existing = segments[existingIdx];
+        if (existing.type === 'plan_exit' && event.plan && event.plan !== existing.plan) {
+          segments[existingIdx] = {
+            type: 'plan_exit',
+            toolCallId: event.toolCallId,
+            plan: event.plan,
+          };
+        }
+      } else {
+        segments.push({
+          type: 'plan_exit',
+          toolCallId: event.toolCallId,
+          plan: event.plan,
+        });
+      }
+      return {
+        ...draft,
+        segments,
+        ...(draft.status !== 'waiting_approval' ? { status: 'running', statusDetail: undefined } : {}),
+      };
+    }
     default:
       return draft;
   }
@@ -342,23 +391,177 @@ export function finalizeDraftSegments(
       cleaned.push({
         type: 'reasoning',
         content: seg.content,
+        ...(seg.translatedContent ? { translatedContent: seg.translatedContent } : {}),
         durationMs: seg.durationMs,
       });
     } else if (seg.type === 'tools') {
       const completedCalls = seg.calls.filter((call) => call.status !== 'running');
       if (completedCalls.length === 0) continue;
       cleaned.push({ type: 'tools', calls: completedCalls });
+    } else if (seg.type === 'plan_exit') {
+      cleaned.push({
+        type: 'plan_exit',
+        toolCallId: seg.toolCallId,
+        plan: seg.plan,
+        ...(seg.translatedPlan ? { translatedPlan: seg.translatedPlan } : {}),
+      });
     } else if (seg.type === 'text') {
       if (!seg.content) continue;
       cleaned.push({ type: 'text', content: seg.content });
     }
   }
 
-  const hasTrace = cleaned.some((seg) => seg.type === 'reasoning' || seg.type === 'tools');
+  const hasTrace = cleaned.some(
+    (seg) => seg.type === 'reasoning' || seg.type === 'tools' || seg.type === 'plan_exit',
+  );
   const hasText = cleaned.some((seg) => seg.type === 'text');
   if (hasTrace && !hasText && finalText.trim().length > 0) {
     cleaned.push({ type: 'text', content: finalText });
   }
 
   return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export interface SteerSplitFlushed {
+  content: string;
+  rawContent: string;
+  reasoning?: string;
+  reasoningTranslated?: string;
+  reasoningDurationMs?: number;
+  toolCalls: NonNullable<ChatMessage['toolCalls']>;
+  segments?: MessageSegment[];
+  questions?: StreamingDraft['questions'];
+}
+
+/**
+ * Split an active StreamingDraft at a mid-turn steering checkpoint:
+ * - Returns `flushed: null` when no completed pre-steer content/reasoning/tools exist.
+ * - Otherwise extracts completed pre-steer content into `flushed` and returns a clean `nextDraft`
+ *   retaining only still-running tool calls (and steps) for the post-steer continuation.
+ */
+export function splitDraftAtSteer(
+  draft: StreamingDraft,
+  now: number,
+): { flushed: SteerSplitFlushed | null; nextDraft: StreamingDraft } {
+  const closed = closeActiveReasoning(draft, now);
+  const flushedText = resolveCompletedText(closed, '');
+
+  const completedCalls: NonNullable<ChatMessage['toolCalls']> = [];
+  const runningCalls: StreamingToolCall[] = [];
+  for (const call of closed.toolCalls) {
+    if (call.status === 'running') {
+      runningCalls.push(call);
+    } else {
+      completedCalls.push({
+        toolCallId: call.toolCallId,
+        toolName: call.toolName,
+        status: call.status,
+        ...(call.inputSummary ? { inputSummary: call.inputSummary } : {}),
+        ...(call.outputSummary ? { outputSummary: call.outputSummary } : {}),
+      });
+    }
+  }
+
+  const flushedSegments = finalizeDraftSegments(closed, flushedText, now);
+  const hasPreSteerContent =
+    flushedText.trim().length > 0
+    || closed.reasoning.trim().length > 0
+    || completedCalls.length > 0
+    || Boolean(closed.questions)
+    || Boolean(flushedSegments && flushedSegments.length > 0);
+
+  if (!hasPreSteerContent) {
+    return { flushed: null, nextDraft: draft };
+  }
+
+  const flushed: SteerSplitFlushed = {
+    content: flushedText,
+    rawContent: closed.content,
+    ...(closed.reasoning ? { reasoning: closed.reasoning } : {}),
+    ...(closed.reasoningTranslated ? { reasoningTranslated: closed.reasoningTranslated } : {}),
+    ...(closed.reasoningDurationMs > 0 ? { reasoningDurationMs: closed.reasoningDurationMs } : {}),
+    toolCalls: completedCalls,
+    ...(flushedSegments ? { segments: flushedSegments } : {}),
+    ...(closed.questions ? { questions: closed.questions } : {}),
+  };
+
+  const nextDraft: StreamingDraft = {
+    taskId: closed.taskId,
+    startedAt: closed.startedAt,
+    agent: closed.agent,
+    ...(closed.status ? { status: closed.status } : {}),
+    content: '',
+    reasoning: '',
+    reasoningDurationMs: 0,
+    toolCalls: runningCalls,
+    segments: runningCalls.length > 0 ? [{ type: 'tools', calls: runningCalls }] : [],
+    ...(closed.steps ? { steps: closed.steps } : {}),
+    ...(closed.statusDetail ? { statusDetail: closed.statusDetail } : {}),
+  };
+
+  return { flushed, nextDraft };
+}
+
+const CODEX_BROWSER_COMPLETE_PREFIX = '::browser-complete{';
+const CODEX_BROWSER_COMPLETE_LINE = /^[ \t]*::browser-complete\{[^\r\n]*\}[ \t]*$/;
+const FENCE_LINE = /^[ \t]*(`{3,}|~{3,})/;
+
+/** Return true when a partial line could still turn into a standalone Codex directive. */
+export function couldBeCodexDirectivePrefix(line: string): boolean {
+  const trimmedStart = line.replace(/^[ \t]+/, '');
+  if (!trimmedStart.startsWith(':')) return false;
+  if (CODEX_BROWSER_COMPLETE_PREFIX.startsWith(trimmedStart)) return true;
+  return trimmedStart.startsWith(CODEX_BROWSER_COMPLETE_PREFIX) && !trimmedStart.includes('\n');
+}
+
+/** Strip Codex Desktop-only `::browser-complete{...}` lines outside fenced code blocks. */
+export function stripCodexDirectives(text: string): string {
+  if (!text.includes(CODEX_BROWSER_COMPLETE_PREFIX)) return text;
+
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let activeFence: { char: string; len: number } | null = null;
+  let dropped = false;
+
+  for (const line of lines) {
+    const cleanLine = line.endsWith('\r') ? line.slice(0, -1) : line;
+    const fenceMatch = FENCE_LINE.exec(cleanLine);
+
+    if (activeFence) {
+      kept.push(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        if (
+          marker[0] === activeFence.char
+          && marker.length >= activeFence.len
+          && cleanLine.trim() === marker
+        ) {
+          activeFence = null;
+        }
+      }
+      continue;
+    }
+
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      activeFence = { char: marker[0], len: marker.length };
+      kept.push(line);
+      continue;
+    }
+
+    if (CODEX_BROWSER_COMPLETE_LINE.test(cleanLine)) {
+      dropped = true;
+      continue;
+    }
+
+    kept.push(line);
+  }
+
+  if (!dropped) return text;
+
+  return kept
+    .join('\n')
+    .replace(/(?:\r?\n){3,}/g, '\n\n')
+    .replace(/^(?:[ \t]*\r?\n)+/, '')
+    .replace(/(?:\r?\n[ \t]*)+$/, '');
 }

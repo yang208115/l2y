@@ -1,8 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
 import { advanceDraft, startDraft } from '@l2y/shared';
-import type { ApprovalRequest, Artifact, ChatMessage, Room, RoomStreamEvent, StreamingDraft } from '@l2y/shared';
-import { listArtifacts, listMessages, listPendingApprovals, subscribeRoomEvents } from './api/client.js';
+import type {
+  AgentKind,
+  ApprovalRequest,
+  Artifact,
+  ChatMessage,
+  QueuedMessage,
+  Room,
+  RoomStreamEvent,
+  StreamingDraft,
+} from '@l2y/shared';
+import {
+  listArtifacts,
+  listMessages,
+  listPendingApprovals,
+  listQueuedMessages,
+  subscribeRoomEvents,
+} from './api/client.js';
 import { playNotificationSound } from './sound.js';
+
+export interface SessionOutcome {
+  kind: 'completed' | 'failed';
+  at: number;
+  agent?: AgentKind;
+}
+
+export interface TranslationStatusEntry {
+  status: 'running' | 'done' | 'error';
+  error?: string;
+}
 
 function updateDraft(prev: StreamingDraft | null, evt: RoomStreamEvent, now: number): StreamingDraft | null {
   if (evt.type === 'task_updated') {
@@ -30,24 +56,41 @@ export function useSession(
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const [streaming, setStreaming] = useState<StreamingDraft | null>(null);
+  const [translationStatuses, setTranslationStatuses] = useState<Record<string, TranslationStatusEntry>>({});
+  const [lastOutcome, setLastOutcome] = useState<SessionOutcome | null>(null);
+  const [taskUpdateSeq, setTaskUpdateSeq] = useState(0);
   const [loaded, setLoaded] = useState(!id);
   const [connected, setConnected] = useState(!id);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
+  const queuedCountRef = useRef(0);
+  queuedCountRef.current = queuedMessages.length;
 
   useEffect(() => {
-    if (!id) return;
+    setLastOutcome(null);
+    setTaskUpdateSeq(0);
+    setTranslationStatuses({});
+    if (!id) {
+      setQueuedMessages([]);
+      return;
+    }
     let generation = 0;
     let pending: RoomStreamEvent[] | undefined;
     const notifiedApprovals = new Set<string>();
     const notifiedQuestions = new Set<string>();
     const notifiedTasks = new Set<string>();
+    const outcomeTasks = new Set<string>();
 
     function apply(evt: RoomStreamEvent) {
       if (evt.type === 'message_created') {
         setMessages((prev) => prev.some((m) => m.id === evt.message.id) ? prev : [...prev, evt.message]);
-        setStreaming((prev) => prev?.taskId === evt.message.taskId ? null : prev);
+        if (!evt.keepStreaming) {
+          setStreaming((prev) => prev?.taskId === evt.message.taskId ? null : prev);
+        }
+      } else if (evt.type === 'message_updated') {
+        setMessages((prev) => prev.map((m) => (m.id === evt.message.id ? evt.message : m)));
       } else if (evt.type === 'messages_truncated') {
         const removed = new Set(evt.removedIds);
         setMessages((prev) => prev.filter((m) => !removed.has(m.id)));
@@ -62,6 +105,8 @@ export function useSession(
       } else if (evt.type === 'approval_resolved') {
         notifiedApprovals.delete(evt.approval.id);
         setApprovals((prev) => prev.filter((a) => a.id !== evt.approval.id));
+      } else if (evt.type === 'queue_updated') {
+        setQueuedMessages(evt.queuedMessages);
       }
     }
 
@@ -69,15 +114,24 @@ export function useSession(
       if (evt.type === 'connected') {
         setConnected(true);
         setStreaming(evt.draft ?? null);
+        if (evt.queuedMessages) {
+          setQueuedMessages(evt.queuedMessages);
+        }
         // Subscribe first. Replay changes that raced the history fetch on connect or reconnect.
         const request = ++generation;
         pending = [];
-        void Promise.all([listMessages(id), listArtifacts(id), listPendingApprovals(id)])
-          .then(([history, files, approvals]) => {
+        void Promise.all([
+          listMessages(id),
+          listArtifacts(id),
+          listPendingApprovals(id),
+          listQueuedMessages(id),
+        ])
+          .then(([history, files, approvals, queued]) => {
             if (request !== generation) return;
             setMessages(history);
             setArtifacts(files);
             setApprovals(approvals);
+            setQueuedMessages(queued);
           })
           .catch((err: Error) => { if (request === generation) onError(err); })
           .finally(() => {
@@ -88,22 +142,62 @@ export function useSession(
           });
       } else if (evt.type === 'room_updated') {
         onRoom(evt.room);
-      } else if (evt.type === 'agent_event' || evt.type === 'task_updated') {
-        if (evt.type === 'agent_event' && soundEnabledRef.current) {
-          if (evt.event.type === 'questions_asked') {
-            const key = `${evt.taskId}:${evt.event.prompt.toolCallId}`;
-            if (!notifiedQuestions.has(key)) {
-              notifiedQuestions.add(key);
-              playNotificationSound('question');
-            }
-          } else if (
-            (evt.event.type === 'completed' || evt.event.type === 'failed') &&
-            document.hidden &&
-            !notifiedTasks.has(evt.taskId)
-          ) {
-            notifiedTasks.add(evt.taskId);
-            playNotificationSound(evt.event.type === 'failed' ? 'error' : 'done');
+      } else if (evt.type === 'translation_status') {
+        setTranslationStatuses((prev) => {
+          if (evt.status === 'done') {
+            if (!(evt.key in prev)) return prev;
+            const next = { ...prev };
+            delete next[evt.key];
+            return next;
           }
+          return {
+            ...prev,
+            [evt.key]: { status: evt.status, error: evt.error },
+          };
+        });
+      } else if (evt.type === 'draft_updated') {
+        setStreaming(evt.draft);
+      } else if (evt.type === 'agent_event' || evt.type === 'task_updated') {
+        if (evt.type === 'agent_event') {
+          if (evt.event.type === 'completed' || evt.event.type === 'failed') {
+            if (!outcomeTasks.has(evt.taskId)) {
+              outcomeTasks.add(evt.taskId);
+              setLastOutcome({
+                kind: evt.event.type,
+                at: Date.now(),
+                agent: evt.agent,
+              });
+            }
+          }
+          if (soundEnabledRef.current) {
+            if (evt.event.type === 'questions_asked') {
+              const key = `${evt.taskId}:${evt.event.prompt.toolCallId}`;
+              if (!notifiedQuestions.has(key)) {
+                notifiedQuestions.add(key);
+                playNotificationSound('question');
+              }
+            } else if (
+              (evt.event.type === 'failed' || (evt.event.type === 'completed' && queuedCountRef.current === 0)) &&
+              document.hidden &&
+              !notifiedTasks.has(evt.taskId)
+            ) {
+              notifiedTasks.add(evt.taskId);
+              playNotificationSound(evt.event.type === 'failed' ? 'error' : 'done');
+            }
+          }
+        } else if (
+          (evt.task.status === 'completed' || evt.task.status === 'failed') &&
+          !outcomeTasks.has(evt.task.id)
+        ) {
+          outcomeTasks.add(evt.task.id);
+          setLastOutcome({
+            kind: evt.task.status,
+            at: Date.now(),
+            agent: evt.task.agent,
+          });
+        }
+        if (evt.type === 'task_updated') {
+          setTaskUpdateSeq((n) => n + 1);
         }
         const now = Date.now();
         setStreaming((prev) => updateDraft(prev, evt, now));
@@ -112,5 +206,16 @@ export function useSession(
     }, () => setConnected(false));
     return () => { generation++; unsubscribe(); };
   }, [id, onRoom, onError]);
-  return { messages, artifacts, approvals, streaming, connected, loaded };
+  return {
+    messages,
+    artifacts,
+    approvals,
+    queuedMessages,
+    streaming,
+    translationStatuses,
+    connected,
+    loaded,
+    lastOutcome,
+    taskUpdateSeq,
+  };
 }

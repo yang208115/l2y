@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type {
-  AgentKind,
-  Artifact,
-  ArtifactType,
-  AskQuestionPrompt,
-  ChatMessage,
-  MessageSegment,
-  Persona,
-  PlanStep,
-  StreamingDraft,
+import {
+  planTranslationKey,
+  reasoningTranslationKey,
+  stripCodexDirectives,
+  type AgentKind,
+  type Artifact,
+  type ArtifactType,
+  type AskQuestionPrompt,
+  type ChatMessage,
+  type MessageSegment,
+  type Persona,
+  type PlanStep,
+  type StreamingDraft,
+  type TranslateDraftInput,
+  type TranslateMessageInput,
 } from '@l2y/shared';
 import {
   ArrowDown,
@@ -24,17 +29,21 @@ import {
   FileJson,
   FileText,
   Image as ImageIcon,
+  Languages,
   Loader2,
   MinusCircle,
   Pencil,
+  RefreshCw,
   TerminalSquare,
   Undo2,
   Wrench,
   XCircle,
 } from 'lucide-react';
 import { formatBytes, formatClockTime, formatRelativeTime } from '../format.js';
+import type { TranslationStatusEntry } from '../useSession.js';
 import { AgentAvatar } from './Avatar.js';
 import { MarkdownContent } from './MarkdownContent.js';
+import { PlanExitBar, PlanModal, type ActivePlanLocator } from './PlanModal.js';
 import { QuestionCard, stripFallbackQuestionText } from './QuestionCard.js';
 import { groupMessagesIntoTurns, TurnJumpRail } from './TurnJumpRail.js';
 
@@ -82,16 +91,69 @@ function toolStatusLabel(status: string): string {
   return status;
 }
 
+type TraceViewMode = 'translated' | 'original' | 'bilingual';
+
 function ReasoningTrace({
   reasoning,
+  translatedReasoning,
   durationMs,
   active = false,
+  translating = false,
+  translationError,
+  canTranslate = false,
+  onTranslate,
 }: {
   reasoning: string;
+  translatedReasoning?: string;
   durationMs: number;
   active?: boolean;
+  translating?: boolean;
+  translationError?: string;
+  canTranslate?: boolean;
+  onTranslate?: () => Promise<void>;
 }) {
+  const [mode, setMode] = useState<TraceViewMode>(() =>
+    translatedReasoning ? 'translated' : 'original',
+  );
+  const [localError, setLocalError] = useState('');
+  const [manualTranslating, setManualTranslating] = useState(false);
+  const userPickedModeRef = useRef(false);
+  const prevHasTranslationRef = useRef(Boolean(translatedReasoning));
+
+  useEffect(() => {
+    const hasTranslation = Boolean(translatedReasoning);
+    if (!prevHasTranslationRef.current && hasTranslation && !userPickedModeRef.current) {
+      setMode('translated');
+    } else if (!hasTranslation && mode !== 'original') {
+      setMode('original');
+    }
+    prevHasTranslationRef.current = hasTranslation;
+  }, [translatedReasoning, mode]);
+
   if (!reasoning) return null;
+
+  const isBusy = translating || manualTranslating;
+  const effectiveMode: TraceViewMode = translatedReasoning ? mode : 'original';
+  const combinedError = localError || translationError;
+  const showToolbar = Boolean(
+    translatedReasoning || (canTranslate && onTranslate) || isBusy || combinedError,
+  );
+
+  async function handleTranslate() {
+    if (!onTranslate || isBusy) return;
+    setLocalError('');
+    setManualTranslating(true);
+    try {
+      await onTranslate();
+      userPickedModeRef.current = false;
+      setMode('translated');
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '翻译思考失败');
+    } finally {
+      setManualTranslating(false);
+    }
+  }
+
   return (
     <details className="trace">
       <summary>
@@ -99,10 +161,94 @@ function ReasoningTrace({
         <span>
           {active ? '思考中' : '思考了'} {seconds(durationMs)}
         </span>
+        {isBusy && (
+          <span className="trace-status-badge">
+            <Loader2 size={11} className="spin" aria-hidden="true" />
+            <span>翻译中...</span>
+          </span>
+        )}
+        {!isBusy && translatedReasoning && (
+          <span className="trace-status-badge" data-done="true">
+            <Languages size={11} aria-hidden="true" />
+            <span>已译</span>
+          </span>
+        )}
         <ChevronRight size={14} className="chevron" />
       </summary>
-      <div className="trace-body whitespace-pre-wrap leading-relaxed text-[var(--ink-secondary)]">
-        {reasoning}
+      <div className="trace-body">
+        {showToolbar && (
+          <div className="trace-toolbar">
+            {translatedReasoning && (
+              <div className="trace-mode-group" role="group" aria-label="思考显示语言">
+                {(
+                  [
+                    ['translated', '译文'],
+                    ['original', '原文'],
+                    ['bilingual', '双语'],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className="trace-mode-btn"
+                    aria-pressed={effectiveMode === value}
+                    onClick={() => {
+                      userPickedModeRef.current = true;
+                      setMode(value);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {canTranslate && onTranslate && (
+              <button
+                type="button"
+                className="trace-action-btn"
+                disabled={isBusy}
+                onClick={() => void handleTranslate()}
+              >
+                {isBusy ? (
+                  <Loader2 size={12} className="spin" />
+                ) : translatedReasoning ? (
+                  <RefreshCw size={11} />
+                ) : (
+                  <Languages size={12} />
+                )}
+                <span>{isBusy ? '翻译中...' : translatedReasoning ? '重新翻译' : '翻译思考'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {combinedError && (
+          <div role="alert" className="trace-error">
+            {combinedError}
+          </div>
+        )}
+
+        {effectiveMode === 'bilingual' && translatedReasoning ? (
+          <div className="trace-bilingual">
+            <div className="trace-bilingual-block">
+              <div className="trace-bilingual-label">译文</div>
+              <div className="whitespace-pre-wrap leading-relaxed text-[var(--ink-secondary)]">
+                {translatedReasoning}
+              </div>
+            </div>
+            <div className="trace-bilingual-block">
+              <div className="trace-bilingual-label">原文</div>
+              <div className="whitespace-pre-wrap leading-relaxed text-[var(--ink-secondary)]">
+                {reasoning}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="whitespace-pre-wrap leading-relaxed text-[var(--ink-secondary)]">
+            {effectiveMode === 'translated' && translatedReasoning ? translatedReasoning : reasoning}
+          </div>
+        )}
       </div>
     </details>
   );
@@ -176,16 +322,17 @@ function ToolsTrace({
   liveNow?: number;
   agent?: AgentKind;
 }) {
-  if (!toolCalls?.length) return null;
+  const visibleCalls = toolCalls?.filter((call) => call.toolName !== 'exit_plan_mode') ?? [];
+  if (!visibleCalls.length) return null;
   return (
     <details className="trace">
       <summary>
         <Wrench size={14} />
-        <span>{toolCalls.length} 次工具调用</span>
+        <span>{visibleCalls.length} 次工具调用</span>
         <ChevronRight size={14} className="chevron" />
       </summary>
       <div className="trace-body">
-        {toolCalls.map((call) => {
+        {visibleCalls.map((call) => {
           const isRunning = call.status === 'running';
           const elapsedMs =
             call.startedAt !== undefined
@@ -234,21 +381,43 @@ function ToolsTrace({
 
 function Trace({
   reasoning,
+  translatedReasoning,
   reasoningDurationMs = 0,
   toolCalls,
   liveNow,
   agent,
+  translationStatuses,
+  canTranslate,
+  onTranslateReasoning,
 }: {
   reasoning?: string;
+  translatedReasoning?: string;
   reasoningDurationMs?: number;
   toolCalls?: StreamingDraft['toolCalls'];
   liveNow?: number;
   agent?: AgentKind;
+  translationStatuses?: Record<string, TranslationStatusEntry>;
+  canTranslate?: boolean;
+  onTranslateReasoning?: () => Promise<void>;
 }) {
-  if (!reasoning && !toolCalls?.length) return null;
+  const hasVisibleTools = Boolean(toolCalls?.some((call) => call.toolName !== 'exit_plan_mode'));
+  if (!reasoning && !hasVisibleTools) return null;
+  const statusEntry = reasoning
+    ? translationStatuses?.[reasoningTranslationKey(reasoning)]
+    : undefined;
   return (
     <>
-      {reasoning && <ReasoningTrace reasoning={reasoning} durationMs={reasoningDurationMs} />}
+      {reasoning && (
+        <ReasoningTrace
+          reasoning={reasoning}
+          translatedReasoning={translatedReasoning}
+          durationMs={reasoningDurationMs}
+          translating={statusEntry?.status === 'running'}
+          translationError={statusEntry?.status === 'error' ? statusEntry.error : undefined}
+          canTranslate={canTranslate}
+          onTranslate={onTranslateReasoning}
+        />
+      )}
       <ToolsTrace
         toolCalls={toolCalls}
         liveNow={liveNow}
@@ -258,9 +427,17 @@ function Trace({
   );
 }
 
+function cleanAgentText(content: string, agent?: AgentKind, questions?: AskQuestionPrompt): string {
+  const withoutDirectives = agent === 'codex' ? stripCodexDirectives(content) : content;
+  return questions ? stripFallbackQuestionText(withoutDirectives, questions) : withoutDirectives;
+}
+
 function TurnSegments({
+  messageId,
+  taskId,
   segments,
   reasoning,
+  translatedReasoning,
   reasoningDurationMs = 0,
   toolCalls,
   content,
@@ -268,9 +445,16 @@ function TurnSegments({
   dark,
   liveNow,
   agent,
+  utilityAiConfigured,
+  translationStatuses,
+  onTranslateMessage,
+  onOpenPlan,
 }: {
+  messageId?: string;
+  taskId?: string;
   segments?: MessageSegment[];
   reasoning?: string;
+  translatedReasoning?: string;
   reasoningDurationMs?: number;
   toolCalls?: StreamingDraft['toolCalls'];
   content: string;
@@ -278,18 +462,31 @@ function TurnSegments({
   dark: boolean;
   liveNow?: number;
   agent?: AgentKind;
+  utilityAiConfigured?: boolean;
+  translationStatuses?: Record<string, TranslationStatusEntry>;
+  onTranslateMessage?: (messageId: string, input: TranslateMessageInput) => Promise<void>;
+  onOpenPlan?: (locator: ActivePlanLocator) => void;
 }) {
-  const displayContent = questions ? stripFallbackQuestionText(content, questions) : content;
+  const displayContent = cleanAgentText(content, agent, questions);
+  const canTranslateMessage = Boolean(utilityAiConfigured && messageId && onTranslateMessage);
 
   if (!segments?.length) {
     return (
       <>
         <Trace
           reasoning={reasoning}
+          translatedReasoning={translatedReasoning}
           reasoningDurationMs={reasoningDurationMs}
           toolCalls={toolCalls}
           liveNow={liveNow}
           agent={agent}
+          translationStatuses={translationStatuses}
+          canTranslate={canTranslateMessage}
+          onTranslateReasoning={
+            messageId && onTranslateMessage
+              ? () => onTranslateMessage(messageId, { target: 'reasoning', force: true })
+              : undefined
+          }
         />
         {displayContent && <MarkdownContent content={displayContent} dark={dark} />}
       </>
@@ -304,12 +501,29 @@ function TurnSegments({
         (seg.startedAt !== undefined && liveNow !== undefined
           ? Math.max(0, liveNow - seg.startedAt)
           : 0);
+      const statusEntry = seg.content
+        ? translationStatuses?.[reasoningTranslationKey(seg.content)]
+        : undefined;
       return (
         <ReasoningTrace
           key={`r-${idx}`}
           reasoning={seg.content}
+          translatedReasoning={seg.translatedContent}
           durationMs={durationMs}
           active={seg.startedAt !== undefined && liveNow !== undefined}
+          translating={statusEntry?.status === 'running'}
+          translationError={statusEntry?.status === 'error' ? statusEntry.error : undefined}
+          canTranslate={canTranslateMessage}
+          onTranslate={
+            messageId && onTranslateMessage
+              ? () =>
+                  onTranslateMessage(messageId, {
+                    target: 'reasoning',
+                    segmentIndex: idx,
+                    force: true,
+                  })
+              : undefined
+          }
         />
       );
     }
@@ -323,7 +537,27 @@ function TurnSegments({
         />
       );
     }
-    const cleaned = questions ? stripFallbackQuestionText(seg.content, questions) : seg.content;
+    if (seg.type === 'plan_exit') {
+      const statusEntry = translationStatuses?.[planTranslationKey(seg.toolCallId)];
+      return (
+        <PlanExitBar
+          key={`p-${idx}-${seg.toolCallId}`}
+          plan={seg.plan}
+          translatedPlan={seg.translatedPlan}
+          translating={statusEntry?.status === 'running'}
+          onOpenPlan={() =>
+            onOpenPlan?.({
+              toolCallId: seg.toolCallId,
+              messageId,
+              taskId,
+              fallbackPlan: seg.plan,
+              fallbackTranslatedPlan: seg.translatedPlan,
+            })
+          }
+        />
+      );
+    }
+    const cleaned = cleanAgentText(seg.content, agent, questions);
     if (!cleaned.trim()) return null;
     renderedTextCount++;
     return (
@@ -396,10 +630,16 @@ function LiveAnswer({
   draft,
   persona,
   dark,
+  utilityAiConfigured,
+  translationStatuses,
+  onOpenPlan,
 }: {
   draft: StreamingDraft;
   persona?: Persona;
   dark: boolean;
+  utilityAiConfigured?: boolean;
+  translationStatuses?: Record<string, TranslationStatusEntry>;
+  onOpenPlan: (locator: ActivePlanLocator) => void;
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -472,8 +712,10 @@ function LiveAnswer({
           persona={persona}
         />
         <TurnSegments
+          taskId={draft.taskId}
           segments={draft.segments}
           reasoning={draft.reasoning}
+          translatedReasoning={draft.reasoningTranslated}
           toolCalls={draft.toolCalls}
           reasoningDurationMs={
             draft.reasoningDurationMs +
@@ -484,6 +726,9 @@ function LiveAnswer({
           dark={dark}
           liveNow={now}
           agent={draft.agent}
+          utilityAiConfigured={utilityAiConfigured}
+          translationStatuses={translationStatuses}
+          onOpenPlan={onOpenPlan}
         />
         {draft.questions && (
           <QuestionCard prompt={draft.questions} answered={false} disabled />
@@ -505,6 +750,10 @@ interface Props {
   streaming: StreamingDraft | null;
   artifacts: Artifact[];
   busy?: boolean;
+  utilityAiConfigured?: boolean;
+  translationStatuses?: Record<string, TranslationStatusEntry>;
+  onTranslateMessage?: (messageId: string, input: TranslateMessageInput) => Promise<void>;
+  onTranslateDraft?: (input: TranslateDraftInput) => Promise<void>;
   onSelectArtifact: (artifact: Artifact) => void;
   onAnswerQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
   onRollbackMessage?: (message: ChatMessage) => Promise<void>;
@@ -526,6 +775,10 @@ export function ChatTimeline({
   streaming,
   artifacts,
   busy = false,
+  utilityAiConfigured = false,
+  translationStatuses,
+  onTranslateMessage,
+  onTranslateDraft,
   onSelectArtifact,
   onAnswerQuestions,
   onRollbackMessage,
@@ -541,6 +794,7 @@ export function ChatTimeline({
   const [editingId, setEditingId] = useState<string>();
   const [editDraft, setEditDraft] = useState('');
   const [actingId, setActingId] = useState<string>();
+  const [activePlan, setActivePlan] = useState<ActivePlanLocator | null>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -964,16 +1218,24 @@ export function ChatTimeline({
                           name={msg.senderName}
                           persona={persona}
                           timestamp={msg.createdAt}
-                          copyText={msg.content}
+                          copyText={replyTarget === 'codex' ? stripCodexDirectives(msg.content) : msg.content}
                         />
                         <TurnSegments
+                          messageId={msg.id}
+                          taskId={msg.taskId}
                           segments={msg.segments}
                           reasoning={msg.reasoning}
+                          translatedReasoning={msg.reasoningTranslated}
                           reasoningDurationMs={msg.reasoningDurationMs}
                           toolCalls={msg.toolCalls}
                           content={msg.content}
                           questions={msg.questions}
                           dark={dark}
+                          agent={replyTarget}
+                          utilityAiConfigured={utilityAiConfigured}
+                          translationStatuses={translationStatuses}
+                          onTranslateMessage={onTranslateMessage}
+                          onOpenPlan={setActivePlan}
                         />
                         {msg.questions && (
                           <QuestionCard
@@ -1066,12 +1328,28 @@ export function ChatTimeline({
                 );
               })}
               {streaming && turnIdx === turns.length - 1 && (
-                <LiveAnswer key={streaming.taskId} draft={streaming} persona={persona} dark={dark} />
+                <LiveAnswer
+                  key={streaming.taskId}
+                  draft={streaming}
+                  persona={persona}
+                  dark={dark}
+                  utilityAiConfigured={utilityAiConfigured}
+                  translationStatuses={translationStatuses}
+                  onOpenPlan={setActivePlan}
+                />
               )}
             </section>
           ))}
           {turns.length === 0 && streaming && (
-            <LiveAnswer key={streaming.taskId} draft={streaming} persona={persona} dark={dark} />
+            <LiveAnswer
+              key={streaming.taskId}
+              draft={streaming}
+              persona={persona}
+              dark={dark}
+              utilityAiConfigured={utilityAiConfigured}
+              translationStatuses={translationStatuses}
+              onOpenPlan={setActivePlan}
+            />
           )}
         </div>
       </div>
@@ -1090,6 +1368,82 @@ export function ChatTimeline({
           <span>回到底部</span>
         </button>
       )}
+
+      {activePlan && (() => {
+        let resolvedMsgId = activePlan.messageId;
+        let resolvedPlan = activePlan.fallbackPlan;
+        let resolvedTranslated = activePlan.fallbackTranslatedPlan;
+
+        if (resolvedMsgId) {
+          const msg = messages.find((m) => m.id === resolvedMsgId);
+          const seg = msg?.segments?.find(
+            (s): s is Extract<MessageSegment, { type: 'plan_exit' }> =>
+              s.type === 'plan_exit' && s.toolCallId === activePlan.toolCallId,
+          );
+          if (seg) {
+            resolvedPlan = seg.plan;
+            resolvedTranslated = seg.translatedPlan;
+          }
+        } else {
+          const draftSeg =
+            (!activePlan.taskId || streaming?.taskId === activePlan.taskId)
+              ? streaming?.segments?.find(
+                  (s): s is Extract<MessageSegment, { type: 'plan_exit' }> =>
+                    s.type === 'plan_exit' && s.toolCallId === activePlan.toolCallId,
+                )
+              : undefined;
+          if (draftSeg) {
+            resolvedPlan = draftSeg.plan;
+            resolvedTranslated = draftSeg.translatedPlan;
+          } else {
+            // Task may have finished while modal remained open; match persisted message.
+            for (let i = messages.length - 1; i >= 0; i--) {
+              const msg = messages[i];
+              if (activePlan.taskId && msg.taskId && msg.taskId !== activePlan.taskId) continue;
+              const seg = msg.segments?.find(
+                (s): s is Extract<MessageSegment, { type: 'plan_exit' }> =>
+                  s.type === 'plan_exit' && s.toolCallId === activePlan.toolCallId,
+              );
+              if (seg) {
+                resolvedMsgId = msg.id;
+                resolvedPlan = seg.plan;
+                resolvedTranslated = seg.translatedPlan;
+                break;
+              }
+            }
+          }
+        }
+
+        const planStatus = translationStatuses?.[planTranslationKey(activePlan.toolCallId)];
+        const onModalTranslate = resolvedMsgId && onTranslateMessage
+          ? () =>
+              onTranslateMessage(resolvedMsgId!, {
+                target: 'plan',
+                toolCallId: activePlan.toolCallId,
+                force: true,
+              })
+          : onTranslateDraft
+            ? () =>
+                onTranslateDraft({
+                  target: 'plan',
+                  toolCallId: activePlan.toolCallId,
+                  force: true,
+                })
+            : undefined;
+
+        return (
+          <PlanModal
+            plan={resolvedPlan}
+            translatedPlan={resolvedTranslated}
+            translating={planStatus?.status === 'running'}
+            translationError={planStatus?.status === 'error' ? planStatus.error : undefined}
+            canTranslate={utilityAiConfigured && Boolean(onModalTranslate)}
+            onTranslate={onModalTranslate}
+            dark={dark}
+            onClose={() => setActivePlan(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

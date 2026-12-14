@@ -1,25 +1,33 @@
 import { useCallback, useEffect, useState } from 'react';
-import type {
-  AgentKind,
-  AgyCapabilities,
-  Artifact,
-  CustomAgent,
-  Persona,
-  ReasoningEffort,
-  Room,
-  SendMessageInput,
-  Skill,
-  UpdateAgyConfigInput,
-  Workspace,
+import {
+  titleTranslationKey,
+  type AgentKind,
+  type AgyCapabilities,
+  type Artifact,
+  type CustomAgent,
+  type Persona,
+  type ReasoningEffort,
+  type Room,
+  type SendMessageInput,
+  type Skill,
+  type TranslateDraftInput,
+  type TranslateMessageInput,
+  type UpdateAgyConfigInput,
+  type UtilityAiSettingsStatus,
+  type Workspace,
 } from '@l2y/shared';
 import { X } from 'lucide-react';
 import {
   addWorkspace,
   cancelTask,
   createRoom,
+  deleteQueuedMessage,
   deleteRoom,
   editAndResendMessage,
+  enqueueMessage,
+  generateRoomTitle,
   getAgyModels,
+  getUtilityAiSettings,
   listCustomAgents,
   listPersonas,
   listRooms,
@@ -29,23 +37,31 @@ import {
   resolveApproval,
   rollbackMessage,
   sendMessage,
+  sendQueuedMessageNow,
   setDefaultPersona,
+  translateDraft,
+  translateMessage,
   updateAgyConfig,
   updatePersona,
+  updateQueuedMessage,
   updateRoom,
   uploadRoomFiles,
+  type ApiRequestError,
 } from './api/client.js';
 import { ApprovalBanner } from './components/ApprovalBanner.js';
 import { ArtifactDrawer } from './components/ArtifactDrawer.js';
 import { ChatTimeline } from './components/ChatTimeline.js';
 import { MessageComposer } from './components/MessageComposer.js';
 import { ConfirmModal } from './components/Modal.js';
+import { SessionSettingsModal } from './components/SessionSettingsModal.js';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal.js';
 import { Sidebar } from './components/Sidebar.js';
 import { WorkspaceBar, WorkspaceModal } from './components/WorkspaceBar.js';
+import { PetOverlay } from './pets/PetOverlay.js';
+import { usePetsSettings, type PetSessionSignal } from './pets/store.js';
 import { useSoundEnabled } from './sound.js';
 import { useColorScheme } from './theme.js';
-import { useSession } from './useSession.js';
+import { useSession, type SessionOutcome } from './useSession.js';
 
 const BASE_TITLE = 'l2y — 个人智能体工作室';
 
@@ -70,6 +86,7 @@ interface SessionProps {
   onExpand: () => void;
   onBind: () => void;
   onRename: (title: string) => Promise<void>;
+  onUpdateParticipants: (participants: AgentKind[]) => Promise<void>;
   onToggleAutoApprove: (next: boolean) => Promise<void>;
   onSettings: (tab: SettingsTab) => void;
   onChangeReasoningEffort?: (effort: ReasoningEffort | '') => Promise<void>;
@@ -77,7 +94,12 @@ interface SessionProps {
   onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
   onRoom: (room: Room) => void;
   onError: (error: Error) => void;
+  onPetSignal: (signal: PetSessionSignal) => void;
   onSend: (input: SendMessageInput, files?: File[]) => Promise<void>;
+  utilityAiConfigured: boolean;
+  onGenerateTitle: () => Promise<void>;
+  onTranslateMessage: (messageId: string, input: TranslateMessageInput) => Promise<void>;
+  onTranslateDraft: (input: TranslateDraftInput) => Promise<void>;
 }
 
 function Session({
@@ -101,6 +123,7 @@ function Session({
   onExpand,
   onBind,
   onRename,
+  onUpdateParticipants,
   onToggleAutoApprove,
   onSettings,
   onChangeReasoningEffort,
@@ -108,15 +131,36 @@ function Session({
   onUpdateAgyConfig,
   onRoom,
   onError,
+  onPetSignal,
   onSend,
+  utilityAiConfigured,
+  onGenerateTitle,
+  onTranslateMessage,
+  onTranslateDraft,
 }: SessionProps) {
-  const { messages, artifacts, approvals, streaming, loaded, connected } = useSession(
+  const {
+    messages,
+    artifacts,
+    approvals,
+    queuedMessages,
+    streaming,
+    translationStatuses,
+    loaded,
+    connected,
+    lastOutcome,
+    taskUpdateSeq,
+  } = useSession(
     room?.id,
     onRoom,
     onError,
     soundEnabled,
   );
+  const generatingTitle = Boolean(
+    room?.id && translationStatuses[titleTranslationKey(room.id)]?.status === 'running',
+  );
+  const [transientOutcome, setTransientOutcome] = useState<SessionOutcome | null>(null);
   const [drawer, setDrawer] = useState<Artifact | true>();
+  const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
   const [restoreDraft, setRestoreDraft] = useState<{
     id: number;
     content: string;
@@ -125,7 +169,108 @@ function Session({
 
   useEffect(() => {
     setRestoreDraft(undefined);
+    setSessionSettingsOpen(false);
   }, [room?.id]);
+
+  useEffect(() => {
+    if (!lastOutcome) {
+      setTransientOutcome(null);
+      return;
+    }
+    setTransientOutcome(lastOutcome);
+    const timer = window.setTimeout(() => {
+      setTransientOutcome((curr) => (curr?.at === lastOutcome.at ? null : curr));
+    }, 3800);
+    return () => window.clearTimeout(timer);
+  }, [lastOutcome]);
+
+  useEffect(() => {
+    if (approvals.length > 0) {
+      const first = approvals[0];
+      onPetSignal({
+        mood: 'waiting_approval',
+        agent: first.agent,
+        label: approvals.length > 1 ? `${approvals.length} 项待审批` : `待审批: ${first.toolName}`,
+        approvalCount: approvals.length,
+        eventId: 0,
+      });
+      return;
+    }
+
+    let pendingQuestionAgent: AgentKind | undefined;
+    let hasPendingQuestion = Boolean(streaming?.questions);
+    if (streaming?.questions) {
+      pendingQuestionAgent = streaming.agent;
+    } else {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+        if (msg.senderType === 'user') break;
+        if (msg.questions) {
+          hasPendingQuestion = true;
+          pendingQuestionAgent =
+            msg.senderType === 'agy' || msg.senderType === 'codex' || msg.senderType === 'personal'
+              ? msg.senderType
+              : undefined;
+          break;
+        }
+      }
+    }
+
+    if (hasPendingQuestion) {
+      onPetSignal({
+        mood: 'question',
+        agent: pendingQuestionAgent,
+        label: '等你回答',
+        approvalCount: 0,
+        eventId: 0,
+      });
+      return;
+    }
+
+    if (streaming) {
+      let runningToolName: string | undefined;
+      for (let i = streaming.toolCalls.length - 1; i >= 0; i--) {
+        if (streaming.toolCalls[i].status === 'running') {
+          runningToolName = streaming.toolCalls[i].toolName;
+          break;
+        }
+      }
+      const label = runningToolName
+        ? `工具: ${runningToolName.slice(0, 16)}`
+        : streaming.statusDetail?.trim()
+          ? streaming.statusDetail.trim().slice(0, 18)
+          : streaming.reasoning && !streaming.content
+            ? '思考中...'
+            : '输出回复中...';
+      onPetSignal({
+        mood: 'working',
+        agent: streaming.agent,
+        label,
+        approvalCount: 0,
+        eventId: 0,
+      });
+      return;
+    }
+
+    if (transientOutcome) {
+      onPetSignal({
+        mood: transientOutcome.kind === 'failed' ? 'error' : 'celebrate',
+        agent: transientOutcome.agent,
+        label: transientOutcome.kind === 'failed' ? '哎呀出错了' : '搞定啦!',
+        approvalCount: 0,
+        eventId: transientOutcome.at,
+      });
+      return;
+    }
+
+    onPetSignal({ mood: 'idle', approvalCount: 0, eventId: 0 });
+  }, [approvals, streaming, messages, transientOutcome, onPetSignal]);
+
+  useEffect(() => {
+    return () => {
+      onPetSignal({ mood: 'idle', approvalCount: 0, eventId: 0 });
+    };
+  }, [onPetSignal]);
 
   useEffect(() => {
     document.title = approvals.length > 0 ? `(${approvals.length}) 待审批 · ${BASE_TITLE}` : BASE_TITLE;
@@ -161,10 +306,14 @@ function Session({
         onExpand={onExpand}
         onBind={onBind}
         onRename={onRename}
+        utilityAiConfigured={utilityAiConfigured}
+        generatingTitle={generatingTitle}
+        onGenerateTitle={onGenerateTitle}
         onToggleAutoApprove={onToggleAutoApprove}
         artifactCount={artifacts.length}
         onOpenArtifacts={() => setDrawer(true)}
         onOpenCollaborators={() => onSettings('Collaborators')}
+        onOpenSessionSettings={() => setSessionSettingsOpen(true)}
       />
 
       {!connected && loaded && (
@@ -179,6 +328,10 @@ function Session({
           streaming={streaming}
           artifacts={artifacts}
           busy={Boolean(streaming)}
+          utilityAiConfigured={utilityAiConfigured}
+          translationStatuses={translationStatuses}
+          onTranslateMessage={onTranslateMessage}
+          onTranslateDraft={onTranslateDraft}
           onSelectArtifact={setDrawer}
           onAnswerQuestions={(content, targetAgent) =>
             onSend({ content, targetAgent, inputArtifactIds: [] })
@@ -270,6 +423,68 @@ function Session({
               }
             : undefined
         }
+        runningAgent={streaming?.agent}
+        queuedMessages={queuedMessages}
+        onEnqueue={
+          room
+            ? async (content, targetAgent, inputArtifactIds, files) => {
+                try {
+                  let uploadedIds: string[] = [];
+                  if (files.length > 0) {
+                    const uploaded = await uploadRoomFiles(room.id, files);
+                    uploadedIds = uploaded.map((a) => a.id);
+                  }
+                  await enqueueMessage(room.id, {
+                    content,
+                    targetAgent,
+                    inputArtifactIds: [...inputArtifactIds, ...uploadedIds],
+                  });
+                  if (targetAgent) {
+                    onSelectAgent(targetAgent);
+                  }
+                } catch (err) {
+                  onError(err as Error);
+                  throw err;
+                }
+              }
+            : undefined
+        }
+        onSendQueuedNow={
+          room
+            ? async (queuedId) => {
+                try {
+                  await sendQueuedMessageNow(room.id, queuedId);
+                } catch (err) {
+                  onError(err as Error);
+                  throw err;
+                }
+              }
+            : undefined
+        }
+        onEditQueued={
+          room
+            ? async (queuedId, content) => {
+                try {
+                  await updateQueuedMessage(room.id, queuedId, { content });
+                } catch (err) {
+                  onError(err as Error);
+                  throw err;
+                }
+              }
+            : undefined
+        }
+        onDeleteQueued={
+          room
+            ? async (queuedId) => {
+                try {
+                  await deleteQueuedMessage(room.id, queuedId);
+                } catch (err) {
+                  onError(err as Error);
+                  throw err;
+                }
+              }
+            : undefined
+        }
         restoreDraft={restoreDraft}
         onSend={(content, targetAgent, inputArtifactIds, files) =>
           onSend({ content, targetAgent, inputArtifactIds }, files)
@@ -285,6 +500,24 @@ function Session({
             setDrawer(undefined);
             onSettings('Collaborators');
           }}
+        />
+      )}
+
+      {sessionSettingsOpen && (
+        <SessionSettingsModal
+          room={room}
+          workspacePath={workspacePath}
+          persona={persona}
+          personas={personas}
+          defaultPersonaId={defaultPersonaId}
+          autoApprove={autoApprove}
+          refreshKey={taskUpdateSeq}
+          onClose={() => setSessionSettingsOpen(false)}
+          onBind={onBind}
+          onRename={onRename}
+          onSelectPersona={onSelectPersona}
+          onUpdateParticipants={onUpdateParticipants}
+          onToggleAutoApprove={onToggleAutoApprove}
         />
       )}
     </>
@@ -355,8 +588,16 @@ export default function App() {
   const [agentBySession, setAgentBySession] = useState<Record<string, AgentKind>>(readAgentBySession);
   const [agyCaps, setAgyCaps] = useState<AgyCapabilities>();
   const [agyLoading, setAgyLoading] = useState(false);
+  const [utilityAiStatus, setUtilityAiStatus] = useState<UtilityAiSettingsStatus>();
   const [online, setOnline] = useState(false);
   const [error, setError] = useState('');
+  const [errorRoomId, setErrorRoomId] = useState<string>();
+  const [errorSeq, setErrorSeq] = useState(0);
+  const [petSignal, setPetSignal] = useState<PetSessionSignal>({
+    mood: 'idle',
+    approvalCount: 0,
+    eventId: 0,
+  });
   const [settings, setSettings] = useState<SettingsTab>();
   const [folder, setFolder] = useState<'workspace' | 'bind'>();
   const [pendingDelete, setPendingDelete] = useState<Room>();
@@ -364,6 +605,7 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(() => matchMedia('(max-width: 780px)').matches);
   const { dark, toggle: toggleTheme } = useColorScheme();
   const { enabled: soundEnabled, toggle: toggleSound } = useSoundEnabled();
+  const { settings: petsSettings, toggleEnabled: togglePetsEnabled } = usePetsSettings();
 
   const room = rooms.find((r) => r.id === activeId);
   const activeWorkspacePath = room ? room.workspacePath : draftWorkspacePath;
@@ -390,7 +632,30 @@ export default function App() {
       ...rooms.map((r) => r.workspacePath).filter(Boolean),
     ]),
   ).slice(0, 6);
-  const report = useCallback((err: Error) => setError(err.message), []);
+  const clearError = useCallback(() => {
+    setError('');
+    setErrorRoomId(undefined);
+  }, []);
+  const report = useCallback((err: Error) => {
+    setError(err.message);
+    setErrorRoomId((err as ApiRequestError).conflictRoomId);
+    setErrorSeq((n) => n + 1);
+  }, []);
+  const handlePetSignal = useCallback((next: PetSessionSignal) => {
+    setPetSignal((prev) =>
+      prev.mood === next.mood &&
+      prev.agent === next.agent &&
+      prev.label === next.label &&
+      prev.approvalCount === next.approvalCount &&
+      prev.eventId === next.eventId
+        ? prev
+        : next,
+    );
+  }, []);
+  const effectivePetSignal: PetSessionSignal =
+    error && petSignal.mood === 'idle'
+      ? { mood: 'error', label: '哎呀出错了', approvalCount: 0, eventId: errorSeq }
+      : petSignal;
   const upsertWorkspaceState = useCallback((ws: Workspace) => {
     setWorkspaces((prev) => [ws, ...prev.filter((item) => item.path !== ws.path)]);
   }, []);
@@ -447,6 +712,11 @@ export default function App() {
         setOnline(true);
       })
       .catch(report);
+    void getUtilityAiSettings()
+      .then((next) => {
+        if (!disposed) setUtilityAiStatus(next);
+      })
+      .catch(() => {});
     const mobile = matchMedia('(max-width: 780px)');
     const resize = () => setCollapsed(mobile.matches);
     mobile.addEventListener('change', resize);
@@ -475,7 +745,7 @@ export default function App() {
 
   function select(id?: string) {
     setActiveId(id);
-    setError('');
+    clearError();
     if (id) {
       const target = rooms.find((r) => r.id === id);
       if (target?.workspacePath) {
@@ -490,7 +760,7 @@ export default function App() {
     setDraftWorkspacePath(workspacePath);
     setDraftPersonaId(undefined);
     setDraftAutoApprove(false);
-    setError('');
+    clearError();
     if (workspacePath) {
       expandWorkspace(workspacePath);
     }
@@ -538,7 +808,7 @@ export default function App() {
   }
 
   async function send(input: SendMessageInput, files: File[] = []) {
-    setError('');
+    clearError();
     if (room) {
       try {
         let uploadedIds: string[] = [];
@@ -608,7 +878,7 @@ export default function App() {
   }
 
   async function handleRemoveWorkspace(workspacePath: string) {
-    setError('');
+    clearError();
     try {
       await removeWorkspace(workspacePath);
       setWorkspaces((prev) => prev.filter((w) => w.path !== workspacePath));
@@ -629,8 +899,42 @@ export default function App() {
     }
   }
 
+  async function generateCurrentRoomTitle() {
+    if (!room) return;
+    clearError();
+    try {
+      replaceRoom(await generateRoomTitle(room.id));
+    } catch (err) {
+      report(err as Error);
+    }
+  }
+
+  async function handleTranslateMessage(messageId: string, input: TranslateMessageInput) {
+    if (!room) return;
+    await translateMessage(room.id, messageId, input);
+  }
+
+  async function handleTranslateDraft(input: TranslateDraftInput) {
+    if (!room) return;
+    await translateDraft(room.id, input);
+  }
+
+  async function updateParticipants(participants: AgentKind[]) {
+    if (!room) return;
+    try {
+      const updated = await updateRoom(room.id, { participants });
+      replaceRoom(updated);
+      if (!updated.participants.includes(selectedAgent)) {
+        setSessionAgent(room.id, updated.participants[0] ?? 'personal');
+      }
+    } catch (err) {
+      report(err as Error);
+      throw err;
+    }
+  }
+
   async function toggleAutoApprove(next: boolean) {
-    setError('');
+    clearError();
     if (!room) {
       setDraftAutoApprove(next);
       return;
@@ -659,7 +963,7 @@ export default function App() {
   }
 
   async function selectPersona(personaId: string) {
-    setError('');
+    clearError();
     if (!room) {
       setDraftPersonaId(personaId);
       return;
@@ -737,9 +1041,11 @@ export default function App() {
             online={online}
             dark={dark}
             soundEnabled={soundEnabled}
+            petsEnabled={petsSettings.enabled}
             onToggleWorkspace={toggleWorkspace}
             onToggleTheme={toggleTheme}
             onToggleSound={toggleSound}
+            onTogglePets={togglePetsEnabled}
             onCollapse={() => setCollapsed(true)}
             onSettings={() => setSettings('General')}
             onNewChat={() => startDraft('')}
@@ -756,15 +1062,26 @@ export default function App() {
         {error && (
           <div role="alert" className="notice-strip error">
             <span>{error}</span>
-            <button
-              type="button"
-              className="icon-btn"
-              title="关闭提示"
-              aria-label="关闭提示"
-              onClick={() => setError('')}
-            >
-              <X size={15} />
-            </button>
+            <div className="notice-strip-actions">
+              {errorRoomId && errorRoomId !== activeId && rooms.some((r) => r.id === errorRoomId) && (
+                <button
+                  type="button"
+                  className="notice-strip-action"
+                  onClick={() => select(errorRoomId)}
+                >
+                  前往该会话
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                title="关闭提示"
+                aria-label="关闭提示"
+                onClick={clearError}
+              >
+                <X size={15} />
+              </button>
+            </div>
           </div>
         )}
 
@@ -790,6 +1107,7 @@ export default function App() {
           onExpand={() => setCollapsed(false)}
           onBind={() => setFolder('bind')}
           onRename={renameCurrentRoom}
+          onUpdateParticipants={updateParticipants}
           onToggleAutoApprove={toggleAutoApprove}
           onSettings={setSettings}
           onChangeReasoningEffort={changeReasoningEffort}
@@ -797,7 +1115,12 @@ export default function App() {
           onUpdateAgyConfig={changeAgyConfig}
           onRoom={replaceRoom}
           onError={report}
+          onPetSignal={handlePetSignal}
           onSend={send}
+          utilityAiConfigured={Boolean(utilityAiStatus?.configured)}
+          onGenerateTitle={generateCurrentRoomTitle}
+          onTranslateMessage={handleTranslateMessage}
+          onTranslateDraft={handleTranslateDraft}
         />
       </main>
 
@@ -858,6 +1181,7 @@ export default function App() {
           }}
           onExtensionsChanged={() => void refreshExtensions()}
           onDefaultPersonaChange={changeDefaultPersona}
+          onUtilityAiChanged={setUtilityAiStatus}
           personas={personas}
           currentId={room?.defaultPersonaId ?? draftPersonaId}
           defaultId={defaultId}
@@ -865,6 +1189,11 @@ export default function App() {
           onDeletePersona={handleDeletePersona}
         />
       )}
+
+      <PetOverlay
+        signal={effectivePetSignal}
+        onOpenSettings={() => setSettings('General')}
+      />
     </div>
   );
 }

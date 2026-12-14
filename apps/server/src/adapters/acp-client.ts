@@ -1,5 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
+  addTokenUsage,
+  normalizeAgyTurnUsage,
+  tokenUsageEquals,
   truncateToolOutput,
   type AgyModelOption,
   type AgyThoughtLevelOption,
@@ -7,6 +10,7 @@ import {
   type AskQuestionPrompt,
   type PlanStep,
   type PlanStepStatus,
+  type TokenUsage,
 } from '@l2y/shared';
 import { firstString, object, readJsonLines, stderrTail, terminate, type JsonObject } from './process.js';
 import type { AdapterRunContext } from './types.js';
@@ -37,6 +41,7 @@ export interface AcpProbeResult {
 class RpcError extends Error {}
 
 interface PendingCall {
+  method: string;
   resolve: (result: JsonObject) => void;
   reject: (error: Error) => void;
   timer?: NodeJS.Timeout;
@@ -211,6 +216,14 @@ function extractPlanSteps(update: JsonObject): PlanStep[] | null {
   return steps.length > 0 ? steps : null;
 }
 
+function extractExitPlan(update: JsonObject): string {
+  const rawInput = object(update.rawInput);
+  if (typeof rawInput.plan === 'string') return rawInput.plan;
+  const args = object(update.args);
+  if (typeof args.plan === 'string') return args.plan;
+  return '';
+}
+
 function formatDiffPreview(item: JsonObject): string {
   const filePath = firstString(item.path, 'file');
   const oldLines = typeof item.oldText === 'string' && item.oldText ? item.oldText.split(/\r?\n/) : [];
@@ -300,6 +313,8 @@ export class AcpClient {
   private readonly permissions = new Set<RpcId>();
   private readonly tools = new Map<string, string>();
   private readonly emittedQuestions = new Set<string>();
+  private readonly emittedPlanExits = new Map<string, string>();
+  private readonly activePrompts = new Set<Promise<void>>();
   private nextId = 1;
   private closing?: Promise<void>;
   private cancelled = false;
@@ -308,11 +323,26 @@ export class AcpClient {
   private mode = 'default';
   private sessionConfigOptions?: JsonObject[];
   private supportsSystemPromptAppend = false;
+  private sessionReady = false;
+  private readyResolve?: () => void;
+  private readyPromise: Promise<void>;
+  private steeredCount = 0;
+  private anyPromptCompleted = false;
+  private lastStopReason?: string;
+  private promptFatalError?: Error;
+  private settledUsage?: TokenUsage;
+  private inFlightTurnUsage?: TokenUsage;
+  private latestContextUsed?: number;
+  private latestContextSize?: number;
+  private lastEmittedUsage?: TokenUsage;
 
   constructor(
     private readonly ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal'>,
     private readonly options: AcpOptions = {},
   ) {
+    this.readyPromise = new Promise<void>((resolve) => {
+      this.readyResolve = resolve;
+    });
     const args = ['acp', '--stdio'];
     if (options.sandbox) args.push('--sandbox');
     this.child = (options.spawn ?? spawn)('agy', args, { cwd: ctx.task.workspacePath, stdio: 'pipe' });
@@ -342,7 +372,7 @@ export class AcpClient {
         this.pending.delete(id);
         reject(new Error(`ACP ${method} timed out`));
       }, 35_000);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { method, resolve, reject, timer });
       this.send({ id, method, params });
     });
   }
@@ -443,8 +473,38 @@ export class AcpClient {
         }
       }
 
-      const result = await this.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
-      if (result.stopReason === 'cancelled') throw new Error('ACP turn cancelled');
+      const initialRpc = this.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+      let trackedInitial!: Promise<void>;
+      trackedInitial = initialRpc
+        .then((result) => {
+          const stopReason = firstString(result.stopReason);
+          this.lastStopReason = stopReason || this.lastStopReason;
+          if (stopReason !== 'cancelled') {
+            this.anyPromptCompleted = true;
+          }
+        })
+        .catch((err) => {
+          if (!this.cancelled) {
+            this.promptFatalError ??= err instanceof Error ? err : new Error(String(err));
+          }
+        })
+        .finally(() => {
+          this.activePrompts.delete(trackedInitial);
+        });
+      this.activePrompts.add(trackedInitial);
+      this.sessionReady = true;
+      this.readyResolve?.();
+
+      while (this.activePrompts.size > 0) {
+        await Promise.allSettled([...this.activePrompts]);
+      }
+      this.sessionReady = false;
+
+      if (this.cancelled) return undefined;
+      if (this.promptFatalError) throw this.promptFatalError;
+      if (!this.anyPromptCompleted && this.lastStopReason === 'cancelled') {
+        throw new Error('ACP turn cancelled');
+      }
       return this.reply;
     } catch (error) {
       if (this.cancelled) return undefined;
@@ -452,7 +512,90 @@ export class AcpClient {
       if (!detail) throw error;
       throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
     } finally {
+      this.sessionReady = false;
+      this.readyResolve?.();
       await this.close();
+    }
+  }
+
+  async steer(text: string): Promise<{ steered: boolean; reason?: string }> {
+    if (this.closing || this.cancelled) {
+      return { steered: false, reason: 'ACP session is already closing.' };
+    }
+    if (this.permissions.size > 0) {
+      return { steered: false, reason: '当前任务正在等待工具审批，请先处理审批后再引导当前任务。' };
+    }
+    if (this.emittedQuestions.size > 0) {
+      return { steered: false, reason: '当前任务正在等待你回答提问，请先回复提问。' };
+    }
+
+    if (!this.sessionReady) {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          this.readyPromise,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 5000);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    if (!this.sessionReady || !this.sessionId || this.closing || this.cancelled) {
+      return { steered: false, reason: 'ACP session is not ready for steering.' };
+    }
+    if (this.permissions.size > 0) {
+      return { steered: false, reason: '当前任务正在等待工具审批，请先处理审批后再引导当前任务。' };
+    }
+    if (this.emittedQuestions.size > 0) {
+      return { steered: false, reason: '当前任务正在等待你回答提问，请先回复提问。' };
+    }
+
+    this.steeredCount++;
+    let accepted = false;
+    const rpcPromise = this.call('session/prompt', {
+      sessionId: this.sessionId,
+      prompt: [{ type: 'text', text }],
+    });
+    let tracked!: Promise<void>;
+    tracked = rpcPromise
+      .then((result) => {
+        const stopReason = firstString(result.stopReason);
+        this.lastStopReason = stopReason || this.lastStopReason;
+        if (stopReason !== 'cancelled') {
+          this.anyPromptCompleted = true;
+        }
+      })
+      .catch((err) => {
+        if (!this.cancelled && accepted) {
+          this.promptFatalError ??= err instanceof Error ? err : new Error(String(err));
+        }
+      })
+      .finally(() => {
+        this.activePrompts.delete(tracked);
+      });
+    this.activePrompts.add(tracked);
+
+    let ackTimer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        rpcPromise.then(() => 'resolved' as const),
+        new Promise<'in_flight'>((resolve) => {
+          ackTimer = setTimeout(() => resolve('in_flight'), 150);
+        }),
+      ]);
+      accepted = true;
+      return { steered: true };
+    } catch (error) {
+      this.steeredCount = Math.max(0, this.steeredCount - 1);
+      return {
+        steered: false,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      if (ackTimer) clearTimeout(ackTimer);
     }
   }
 
@@ -500,10 +643,59 @@ export class AcpClient {
       const { code, message: reason } = object(message.error);
       call.reject(new RpcError(`ACP RPC error ${code}: ${reason}`));
     } else if ('result' in message) {
-      call.resolve(object(message.result));
+      const result = object(message.result);
+      if (call.method === 'session/prompt') {
+        this.settlePromptUsage(result);
+      }
+      call.resolve(result);
     } else {
       call.reject(new Error('Invalid ACP response'));
     }
+  }
+
+  private emitUsage(): void {
+    const base =
+      this.settledUsage && this.inFlightTurnUsage
+        ? addTokenUsage(this.settledUsage, this.inFlightTurnUsage)
+        : (this.settledUsage ?? this.inFlightTurnUsage);
+    if (!base) return;
+    const usage: TokenUsage = {
+      ...base,
+      ...(this.latestContextUsed !== undefined ? { contextUsed: this.latestContextUsed } : {}),
+      ...(this.latestContextSize !== undefined ? { contextSize: this.latestContextSize } : {}),
+    };
+    if (tokenUsageEquals(usage, this.lastEmittedUsage)) return;
+    this.lastEmittedUsage = usage;
+    this.ctx.emit({ type: 'usage_updated', usage });
+  }
+
+  private settlePromptUsage(result: JsonObject): void {
+    const parsed = normalizeAgyTurnUsage(result.usage, {
+      used: this.latestContextUsed,
+      size: this.latestContextSize,
+    });
+    if (!parsed) return;
+    this.settledUsage = this.settledUsage ? addTokenUsage(this.settledUsage, parsed) : parsed;
+    this.inFlightTurnUsage = undefined;
+    this.emitUsage();
+  }
+
+  private handleExitPlanMode(update: JsonObject, toolCallId: string, toolName: string, rawName: string): boolean {
+    if (
+      toolName !== 'exit_plan_mode' &&
+      rawName !== 'exit_plan_mode' &&
+      !(toolCallId && this.emittedPlanExits.has(toolCallId))
+    ) {
+      return false;
+    }
+    const id = toolCallId || `plan_exit_${this.emittedPlanExits.size + 1}`;
+    const plan = extractExitPlan(update);
+    const prev = this.emittedPlanExits.get(id);
+    if (prev === undefined || (plan && plan !== prev)) {
+      this.emittedPlanExits.set(id, plan);
+      this.ctx.emit({ type: 'plan_exited', toolCallId: id, plan });
+    }
+    return true;
   }
 
   private update(update: JsonObject): void {
@@ -513,6 +705,29 @@ export class AcpClient {
       case 'current_mode_update':
         this.mode = firstString(update.currentModeId, this.mode);
         break;
+      case 'usage_update': {
+        if (typeof update.used === 'number' && Number.isFinite(update.used) && update.used > 0) {
+          this.latestContextUsed = Math.round(update.used);
+        }
+        if (typeof update.size === 'number' && Number.isFinite(update.size) && update.size > 0) {
+          this.latestContextSize = Math.round(update.size);
+        }
+        const turnUsage = object(object(update._meta).antigravity).turnUsage;
+        const parsed = normalizeAgyTurnUsage(turnUsage, {
+          used: update.used,
+          size: update.size,
+        });
+        if (parsed) {
+          if (this.inFlightTurnUsage && parsed.totalTokens < this.inFlightTurnUsage.totalTokens) {
+            this.settledUsage = this.settledUsage
+              ? addTokenUsage(this.settledUsage, this.inFlightTurnUsage)
+              : this.inFlightTurnUsage;
+          }
+          this.inFlightTurnUsage = parsed;
+          this.emitUsage();
+        }
+        break;
+      }
       case 'agent_thought_chunk': {
         const { text } = object(update.content);
         if (typeof text === 'string' && text) {
@@ -548,6 +763,7 @@ export class AcpClient {
           if (focus) this.ctx.emit({ type: 'status', status: 'running', detail: focus });
           break;
         }
+        if (this.handleExitPlanMode(update, toolCallId, toolName, rawName)) break;
         this.tools.set(toolCallId, toolName);
         this.ctx.emit({ type: 'tool_start', toolCallId, toolName, input: update.rawInput ?? update.args ?? {} });
         break;
@@ -572,6 +788,7 @@ export class AcpClient {
           if (focus) this.ctx.emit({ type: 'status', status: 'running', detail: focus });
           break;
         }
+        if (this.handleExitPlanMode(update, toolCallId, toolName, rawName)) break;
         const status = firstString(update.status);
         if (!['completed', 'failed', 'finished'].includes(status)) {
           const liveOutput = extractToolOutput(update);

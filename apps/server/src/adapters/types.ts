@@ -52,11 +52,24 @@ export interface AdapterRunContext {
   ) => Promise<boolean>;
 }
 
+export interface AdapterSteerInput {
+  prompt: string;
+  inputArtifacts: Artifact[];
+}
+
+export interface AdapterSteerResult {
+  steered: boolean;
+  reason?: string;
+  /** Optional promise resolving when asynchronous step-boundary delivery completes (e.g., Personal SDK steering). */
+  delivery?: Promise<'delivered' | 'not_delivered'>;
+}
+
 export interface AgentAdapter {
   readonly kind: AgentKind;
   healthCheck(): Promise<AgentHealth>;
   run(ctx: AdapterRunContext): Promise<void>;
   cancel(taskId: string): Promise<void>;
+  steer?(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult>;
 }
 
 export class AdapterRegistry {

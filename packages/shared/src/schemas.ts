@@ -203,6 +203,72 @@ export const ProviderSettingsStatusSchema = z.object({
   googleApiKeySource: SettingValueSourceSchema.optional(),
 });
 
+export const UtilityAiKeySourceSchema = z.enum([
+  'dedicated',
+  'global',
+  'env',
+  'oauth',
+  'none',
+]);
+
+export const UtilityAiSettingsStatusSchema = z.object({
+  provider: ProviderKindSchema,
+  model: z.string(),
+  baseUrl: z.string(),
+  hasDedicatedApiKey: z.boolean(),
+  apiKeyHint: z.string(),
+  apiKeySource: UtilityAiKeySourceSchema,
+  configured: z.boolean(),
+  targetLanguage: z.string(),
+  translateReasoning: z.boolean(),
+  translatePlan: z.boolean(),
+  autoTitleOnPlan: z.boolean(),
+});
+
+export const UpdateUtilityAiSettingsInputSchema = z.strictObject({
+  provider: ProviderKindSchema.optional(),
+  model: z.string().trim().max(160).optional(),
+  baseUrl: z.string().trim().max(500).optional(),
+  apiKey: z.string().trim().optional(),
+  targetLanguage: z.string().trim().min(1).max(40).optional(),
+  translateReasoning: z.boolean().optional(),
+  translatePlan: z.boolean().optional(),
+  autoTitleOnPlan: z.boolean().optional(),
+});
+
+export const UtilityAiModelsRequestSchema = z.object({
+  provider: ProviderKindSchema.optional(),
+  baseUrl: z.string().trim().max(500).optional(),
+  apiKey: z.string().trim().optional(),
+});
+
+export const UtilityAiTestRequestSchema = z.object({
+  provider: ProviderKindSchema.optional(),
+  model: z.string().trim().max(160).optional(),
+  baseUrl: z.string().trim().max(500).optional(),
+  apiKey: z.string().trim().optional(),
+});
+
+export const UtilityAiTestResultSchema = z.object({
+  ok: z.boolean(),
+  latencyMs: z.number().int().nonnegative(),
+  reply: z.string().optional(),
+  error: z.string().optional(),
+});
+
+export const TranslateMessageInputSchema = z.object({
+  target: z.enum(['reasoning', 'plan']),
+  segmentIndex: z.number().int().nonnegative().optional(),
+  toolCallId: z.string().min(1).optional(),
+  force: z.boolean().default(true),
+});
+
+export const TranslateDraftInputSchema = z.object({
+  target: z.literal('plan'),
+  toolCallId: z.string().min(1),
+  force: z.boolean().default(true),
+});
+
 const ToolCallSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
@@ -228,6 +294,7 @@ export const MessageSegmentSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('reasoning'),
     content: z.string(),
+    translatedContent: z.string().optional(),
     durationMs: z.number().nonnegative(),
     startedAt: z.number().optional(),
   }),
@@ -238,6 +305,12 @@ export const MessageSegmentSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('tools'),
     calls: z.array(StreamingToolCallSchema),
+  }),
+  z.object({
+    type: z.literal('plan_exit'),
+    toolCallId: z.string().min(1),
+    plan: z.string(),
+    translatedPlan: z.string().optional(),
   }),
 ]);
 
@@ -343,6 +416,7 @@ export const StreamingDraftSchema = z.object({
   status: TaskStatusSchema.optional(),
   content: z.string(),
   reasoning: z.string(),
+  reasoningTranslated: z.string().optional(),
   reasoningStart: z.number().optional(),
   reasoningDurationMs: z.number(),
   statusDetail: z.string().optional(),
@@ -360,6 +434,7 @@ export const ChatMessageSchema = z.object({
   targetAgent: AgentKindSchema.optional(),
   content: z.string(),
   reasoning: z.string().optional(),
+  reasoningTranslated: z.string().optional(),
   reasoningDurationMs: z.number().int().nonnegative().optional(),
   toolCalls: z.array(ToolCallSchema).optional(),
   segments: z.array(MessageSegmentSchema).optional(),
@@ -386,6 +461,24 @@ export const EditMessageInputSchema = z.object({
   customAgentId: z.string().trim().min(1).optional(),
 });
 
+export const QueuedMessageSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  content: z.string(),
+  targetAgent: AgentKindSchema.optional(),
+  customAgentId: z.string().optional(),
+  inputArtifactIds: z.array(z.string()),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+
+export const UpdateQueuedMessageInputSchema = z.object({
+  content: z.string().trim().optional(),
+  targetAgent: AgentKindSchema.optional(),
+  customAgentId: z.string().trim().min(1).nullable().optional(),
+  inputArtifactIds: z.array(z.string()).optional(),
+});
+
 export const AgentHandoffSchema = z.object({
   sourceTaskId: z.string().min(1),
   sourceMessageId: z.string().min(1),
@@ -397,6 +490,17 @@ export const AgentHandoffSchema = z.object({
   depth: z.number().int().positive(),
 });
 
+export const TokenUsageSchema = z.object({
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative().optional(),
+  cacheWriteTokens: z.number().int().nonnegative().optional(),
+  reasoningTokens: z.number().int().nonnegative().optional(),
+  contextUsed: z.number().int().nonnegative().optional(),
+  contextSize: z.number().int().nonnegative().optional(),
+});
+
 export const TaskSchema = z.object({
   id: z.string().min(1),
   roomId: z.string().min(1),
@@ -406,6 +510,7 @@ export const TaskSchema = z.object({
   prompt: z.string(),
   inputArtifactIds: z.array(z.string()),
   externalSessionId: z.string().optional(),
+  usage: TokenUsageSchema.optional(),
   handoff: AgentHandoffSchema.optional(),
   status: TaskStatusSchema,
   round: z.number().int().nonnegative(),
@@ -414,6 +519,61 @@ export const TaskSchema = z.object({
   outputArtifactIds: z.array(z.string()),
   startedAt: z.number().int().nonnegative(),
   finishedAt: z.number().int().nonnegative().optional(),
+});
+
+export const ExternalSessionBindingSchema = z.object({
+  agent: z.enum(['codex', 'agy']),
+  sessionId: z.string().min(1),
+  workspacePath: z.string(),
+  taskCount: z.number().int().nonnegative(),
+  firstUsedAt: z.number().int().nonnegative(),
+  lastUsedAt: z.number().int().nonnegative(),
+});
+
+export const AgentTokenStatsSchema = z.object({
+  agent: AgentKindSchema,
+  taskCount: z.number().int().nonnegative(),
+  recordedTaskCount: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative(),
+  latestContextUsed: z.number().int().nonnegative().optional(),
+  latestContextSize: z.number().int().nonnegative().optional(),
+});
+
+export const TaskTokenSummarySchema = z.object({
+  taskId: z.string(),
+  round: z.number().int().nonnegative(),
+  agent: AgentKindSchema,
+  status: TaskStatusSchema,
+  externalSessionId: z.string().optional(),
+  usage: TokenUsageSchema.optional(),
+  startedAt: z.number().int().nonnegative(),
+  finishedAt: z.number().int().nonnegative().optional(),
+});
+
+export const RoomSessionStatsSchema = z.object({
+  roomId: z.string(),
+  externalSessions: z.object({
+    codex: ExternalSessionBindingSchema.nullable(),
+    agy: ExternalSessionBindingSchema.nullable(),
+  }),
+  externalSessionHistory: z.array(ExternalSessionBindingSchema),
+  totals: z.object({
+    taskCount: z.number().int().nonnegative(),
+    recordedTaskCount: z.number().int().nonnegative(),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    totalTokens: z.number().int().nonnegative(),
+    cachedInputTokens: z.number().int().nonnegative(),
+    cacheWriteTokens: z.number().int().nonnegative(),
+    reasoningTokens: z.number().int().nonnegative(),
+  }),
+  byAgent: z.array(AgentTokenStatsSchema),
+  recentTasks: z.array(TaskTokenSummarySchema),
 });
 
 export const ArtifactSchema = z.object({
@@ -515,6 +675,11 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
     prompt: AskQuestionPromptSchema,
   }),
   z.object({
+    type: z.literal('plan_exited'),
+    toolCallId: z.string().min(1),
+    plan: z.string(),
+  }),
+  z.object({
     type: z.literal('status'),
     status: TaskStatusSchema,
     detail: z.string().optional(),
@@ -522,6 +687,10 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('session_bound'),
     externalSessionId: z.string(),
+  }),
+  z.object({
+    type: z.literal('usage_updated'),
+    usage: TokenUsageSchema,
   }),
   z.object({
     type: z.literal('artifact_created'),
@@ -543,11 +712,25 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
     roomId: z.string(),
     timestamp: z.number().int(),
     draft: StreamingDraftSchema.optional(),
+    queuedMessages: z.array(QueuedMessageSchema).optional(),
   }),
   z.object({ type: z.literal('room_updated'), room: RoomSchema }),
   z.object({
     type: z.literal('message_created'),
     message: ChatMessageSchema,
+    keepStreaming: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal('message_updated'),
+    message: ChatMessageSchema,
+  }),
+  z.object({
+    type: z.literal('translation_status'),
+    roomId: z.string(),
+    key: z.string(),
+    target: z.enum(['reasoning', 'plan', 'title']),
+    status: z.enum(['running', 'done', 'error']),
+    error: z.string().optional(),
   }),
   z.object({
     type: z.literal('messages_truncated'),
@@ -576,6 +759,16 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('artifact_created'),
     artifact: ArtifactSchema,
+  }),
+  z.object({
+    type: z.literal('queue_updated'),
+    roomId: z.string(),
+    queuedMessages: z.array(QueuedMessageSchema),
+  }),
+  z.object({
+    type: z.literal('draft_updated'),
+    roomId: z.string(),
+    draft: StreamingDraftSchema,
   }),
 ]);
 
