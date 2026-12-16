@@ -349,6 +349,13 @@ lines.on('line', (line) => {
       });
       return send({ id: promptId, result: { stopReason: 'end_turn' } });
     }
+    if (scenario === 'message-id-split') {
+      update('agent_message_chunk', { messageId: 'step-1', content: { type: 'text', text: '正在检查' } });
+      update('agent_message_chunk', { messageId: 'step-1', content: { type: 'text', text: '中...' } });
+      update('agent_message_chunk', { messageId: 'step-2', content: { type: 'text', text: '最终结果' } });
+      update('agent_message_chunk', { messageId: 'step-2', content: { type: 'text', text: '完成！' } });
+      return send({ id: promptId, result: { stopReason: 'end_turn' } });
+    }
     if (scenario === 'exit-plan-mode') {
       update('tool_call', {
         toolCallId: 'call_read',
@@ -907,4 +914,16 @@ test('ACP normalizes Agy turnUsage (uncached + cached), deduplicates result.usag
     contextSize: 100000,
   });
   assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'first-second' });
+});
+
+test('ACP emits newSegment on messageId transitions without tagging chunks inside the same messageId', { timeout: 5000 }, async (t) => {
+  const { ctx, events, adapter } = setup(t, 'message-id-split');
+  await adapter.run(ctx);
+  const textEvents = events.filter((e) => e.type === 'text_delta');
+  assert.deepEqual(textEvents, [
+    { type: 'text_delta', delta: '正在检查' },
+    { type: 'text_delta', delta: '中...' },
+    { type: 'text_delta', delta: '最终结果', newSegment: true },
+    { type: 'text_delta', delta: '完成！' },
+  ]);
 });

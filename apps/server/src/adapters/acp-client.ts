@@ -319,6 +319,7 @@ export class AcpClient {
   private closing?: Promise<void>;
   private cancelled = false;
   private sessionId = '';
+  private lastTextMessageId = '';
   private reply = '';
   private mode = 'default';
   private sessionConfigOptions?: JsonObject[];
@@ -738,8 +739,19 @@ export class AcpClient {
       case 'agent_message_chunk': {
         const { text } = object(update.content);
         if (typeof text === 'string' && text) {
+          const messageId = firstString(update.messageId);
+          const newSegment = Boolean(
+            messageId && this.lastTextMessageId && messageId !== this.lastTextMessageId,
+          );
+          if (messageId) {
+            this.lastTextMessageId = messageId;
+          }
           this.reply += text;
-          this.ctx.emit({ type: 'text_delta', delta: text });
+          this.ctx.emit({
+            type: 'text_delta',
+            delta: text,
+            ...(newSegment ? { newSegment: true } : {}),
+          });
         }
         break;
       }

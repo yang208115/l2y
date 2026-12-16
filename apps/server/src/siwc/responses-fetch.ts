@@ -65,6 +65,10 @@ export function formatSiwcApiError(status: number, body: unknown): string | null
   return null;
 }
 
+function createSiwcHttpError(message: string, statusCode: number, isRetryable: boolean): Error {
+  return Object.assign(new Error(message), { statusCode, isRetryable });
+}
+
 export function createSiwcFetch(
   siwc: SiwcAuthManager,
   reference = 'siwc:active',
@@ -115,11 +119,13 @@ export function createSiwcFetch(
           .catch(() => null);
         const message = formatSiwcApiError(response.status, body);
         if (message) {
-          throw new Error(message);
+          throw createSiwcHttpError(message, response.status, response.status >= 500);
         }
         if (authCtx.authMode === 'codex') {
           const classified = await classifyCodexHttpFailure(response.clone());
-          throw new Error(classified.message);
+          const retryable =
+            classified.kind === 'other' && (response.status === 408 || response.status >= 500);
+          throw createSiwcHttpError(classified.message, response.status, retryable);
         }
       }
 

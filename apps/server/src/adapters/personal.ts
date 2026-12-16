@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogle } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -24,8 +25,10 @@ import {
   streamText,
   tool,
   type LanguageModel,
+  type ModelMessage,
   type TextStreamPart,
   type ToolSet,
+  type UserModelMessage,
 } from 'ai';
 import { resolveProviderSettings } from '../core/provider-settings.js';
 import type {
@@ -40,8 +43,33 @@ import { McpManager, normalizeMcpInputSchema, type McpRuntimeSummary, type Resol
 import { createSiwcFetch, type SiwcAuthManager } from '../siwc/index.js';
 import { extractSlashSkillInvocation, resolveAvailableSkills } from '../skills/loader.js';
 import { executeToolWithApproval, TOOL_REGISTRY, type ToolExecContext } from '../tools/registry.js';
+import {
+  buildContinuationPrompt,
+  computeStreamRetryDelayMs,
+  createContinuationOverlapDeduper,
+  DEFAULT_MAX_STREAM_RETRIES,
+  DEFAULT_MAX_TOTAL_STREAM_RETRIES,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  isRetryableStreamError,
+  sleepWithSignal,
+} from './personal-stream-retry.js';
 import { captureChanges } from './process.js';
-import { buildPersonalInstructions, buildPersonalModelMessages, buildPersonalUserMessage } from './prompt-builder.js';
+import {
+  buildPersonalInstructions,
+  buildPersonalInstructionSections,
+  buildPersonalModelMessages,
+  buildPersonalUserMessage,
+} from './prompt-builder.js';
+import {
+  buildCacheBreakdown,
+  CONTEXT_CATEGORY_LABELS,
+  estimateTokens,
+  estimateToolSchemaTokens,
+  reconcileBreakdownToTotal,
+  resolveModelContextWindow,
+  type PersonalRuntimeContextSnapshot,
+} from '../core/context-analysis.js';
+import type { ContextBreakdownItem } from '@l2y/shared';
 import type { AdapterRunContext, AdapterSteerInput, AdapterSteerResult, AgentAdapter } from './types.js';
 
 const MAX_SUBAGENT_STEPS_DEFAULT = 15;
@@ -58,6 +86,10 @@ interface PersonalAgentOptions {
   artifactsRepo?: ArtifactRepo;
   dataDir?: string;
   siwc?: SiwcAuthManager;
+  onContextSnapshot?: (roomId: string, snapshot: PersonalRuntimeContextSnapshot) => void;
+  maxStreamRetries?: number;
+  maxTotalStreamRetries?: number;
+  retryBaseDelayMs?: number;
   resolveModel?: (persona: Persona | undefined, settings: ProviderSettings) => LanguageModel;
   streamText?: (options: Parameters<typeof streamText<ToolSet>>[0]) => {
     fullStream: AsyncIterable<TextStreamPart<ToolSet>>;
@@ -344,15 +376,180 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
   return Object.keys(tools).length > 0 ? tools : undefined;
 }
 
+interface SteerEntry {
+  id: string;
+  userMessage: UserModelMessage;
+  delivered: boolean;
+  settled: boolean;
+  resolveDelivery: (status: 'delivered' | 'not_delivered') => void;
+  deliveryPromise: Promise<'delivered' | 'not_delivered'>;
+}
+
+/**
+ * Coordinates mid-turn steering across stream retry attempts for a single task.
+ * AI SDK steering instances cannot be reused across calls, so each attempt binds
+ * a fresh instance while preserving pending steer deliveries across retries.
+ */
+class TaskSteerSession {
+  private currentSteering: ReturnType<typeof experimental_createSteering> | undefined;
+  private readonly entries: SteerEntry[] = [];
+  private finished = false;
+
+  constructor(readonly ctx: AdapterRunContext) {}
+
+  attachAttemptSteering(steering: ReturnType<typeof experimental_createSteering>): void {
+    this.currentSteering = steering;
+    for (const entry of this.entries) {
+      if (entry.delivered || entry.settled) continue;
+      const outcomePromise = steering.steer(entry.userMessage, { id: entry.id });
+      void outcomePromise.then((outcome) => {
+        if (outcome.type === 'delivered' && !entry.settled) {
+          entry.delivered = true;
+          entry.settled = true;
+          entry.resolveDelivery('delivered');
+        }
+      });
+    }
+  }
+
+  detachAttemptSteering(): void {
+    this.currentSteering = undefined;
+  }
+
+  consumeDeliveredUncommitted(committedSteerIds: Set<string>): UserModelMessage[] {
+    const messages: UserModelMessage[] = [];
+    for (const entry of this.entries) {
+      if (entry.delivered && !committedSteerIds.has(entry.id)) {
+        committedSteerIds.add(entry.id);
+        messages.push(entry.userMessage);
+      }
+    }
+    return messages;
+  }
+
+  async steer(userMessage: UserModelMessage): Promise<AdapterSteerResult> {
+    if (this.finished || this.ctx.signal.aborted) {
+      return { steered: false, reason: 'No active Personal task to steer.' };
+    }
+
+    let resolveDelivery!: (status: 'delivered' | 'not_delivered') => void;
+    const deliveryPromise = new Promise<'delivered' | 'not_delivered'>((resolve) => {
+      resolveDelivery = resolve;
+    });
+    const entry: SteerEntry = {
+      id: crypto.randomUUID(),
+      userMessage,
+      delivered: false,
+      settled: false,
+      resolveDelivery,
+      deliveryPromise,
+    };
+
+    if (this.currentSteering) {
+      const outcomePromise = this.currentSteering.steer(userMessage, { id: entry.id });
+      const immediate = await Promise.race([
+        outcomePromise,
+        Promise.resolve('pending' as const),
+      ]);
+      if (immediate !== 'pending' && immediate.type === 'not-delivered') {
+        if (immediate.reason !== 'error') {
+          entry.settled = true;
+          entry.resolveDelivery('not_delivered');
+          return {
+            steered: false,
+            reason: `Steering not delivered (${immediate.reason}).`,
+          };
+        }
+      } else {
+        void outcomePromise.then((outcome) => {
+          if (outcome.type === 'delivered' && !entry.settled) {
+            entry.delivered = true;
+            entry.settled = true;
+            entry.resolveDelivery('delivered');
+          }
+        });
+      }
+    }
+
+    if (this.finished || this.ctx.signal.aborted) {
+      if (!entry.settled) {
+        entry.settled = true;
+        entry.resolveDelivery('not_delivered');
+      }
+      return { steered: false, reason: 'No active Personal task to steer.' };
+    }
+
+    this.entries.push(entry);
+    return {
+      steered: true,
+      delivery: entry.deliveryPromise,
+    };
+  }
+
+  finish(): void {
+    this.finished = true;
+    this.currentSteering = undefined;
+    for (const entry of this.entries) {
+      if (!entry.settled) {
+        entry.settled = true;
+        entry.resolveDelivery('not_delivered');
+      }
+    }
+  }
+}
+
+function estimateModelMessagesTokens(messages: readonly ModelMessage[]): number {
+  let total = 0;
+  for (const msg of messages) {
+    total += 8;
+    if (typeof msg.content === 'string') {
+      total += estimateTokens(msg.content);
+      continue;
+    }
+    if (!Array.isArray(msg.content)) continue;
+    for (const part of msg.content) {
+      if (!part || typeof part !== 'object') continue;
+      const p = part as Record<string, unknown>;
+      if (p.type === 'text' || p.type === 'reasoning') {
+        if (typeof p.text === 'string') total += estimateTokens(p.text);
+      } else if (p.type === 'image') {
+        total += 512;
+      } else if (p.type === 'file') {
+        total += 1024;
+      } else {
+        try {
+          total += estimateTokens(JSON.stringify(p));
+        } catch {
+          total += 64;
+        }
+      }
+    }
+  }
+  return total;
+}
+
 export class PersonalAgentAdapter implements AgentAdapter {
   readonly kind = 'personal' as const;
   private readonly ownMcpManager = new McpManager();
-  private readonly activeSteerings = new Map<
-    string,
-    { steering: ReturnType<typeof experimental_createSteering>; ctx: AdapterRunContext }
-  >();
+  private readonly activeSteerings = new Map<string, TaskSteerSession>();
 
   constructor(private readonly options: PersonalAgentOptions = {}) {}
+
+  private getRetryLimits() {
+    const maxStreamRetries = Math.max(
+      0,
+      this.options.maxStreamRetries ?? DEFAULT_MAX_STREAM_RETRIES,
+    );
+    const maxTotalStreamRetries = Math.max(
+      maxStreamRetries,
+      this.options.maxTotalStreamRetries ?? DEFAULT_MAX_TOTAL_STREAM_RETRIES,
+    );
+    const retryBaseDelayMs = Math.max(
+      0,
+      this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS,
+    );
+    return { maxStreamRetries, maxTotalStreamRetries, retryBaseDelayMs };
+  }
 
   private getMcpManager(): McpManager {
     return this.options.mcpManager ?? this.ownMcpManager;
@@ -475,67 +672,153 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const sdkReasoning =
       subPersona?.reasoningEffort === 'ultra' ? 'max' : subPersona?.reasoningEffort;
     const maxSteps = subPersona?.maxSteps ?? MAX_SUBAGENT_STEPS_DEFAULT;
-
-    const result = (this.options.streamText ?? streamText)({
-      model,
-      instructions: instructions || undefined,
-      messages: [{ role: 'user', content: subPrompt }],
-      tools: subTools,
-      stopWhen: stepCountIs(maxSteps),
-      abortSignal: signal,
-      ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
-      ...(subPersona?.temperature !== undefined && !isSiwc ? { temperature: subPersona.temperature } : {}),
-      ...(isSiwc
-        ? {
-            maxRetries: 0,
-            providerOptions: {
-              openai: {
-                store: false,
-                systemMessageMode: 'developer' as const,
-              },
-            },
-          }
-        : {}),
-    });
+    const { maxStreamRetries, maxTotalStreamRetries, retryBaseDelayMs } = this.getRetryLimits();
 
     let subText = '';
-    let sawSubFinishStep = false;
-    for await (const part of result.fullStream) {
-      if (signal.aborted || part.type === 'abort') break;
-      switch (part.type) {
-        case 'text-delta':
-          subText += part.text;
-          parentToolCtx.onOutput?.(part.text);
-          break;
-        case 'tool-call':
-          parentToolCtx.onOutput?.(`\n[${target.slug} -> ${part.toolName}]\n`);
-          break;
-        case 'tool-result':
-        case 'tool-error':
-          if (part.type === 'tool-error') {
-            const msg = part.error instanceof Error ? part.error.message : String(part.error);
-            parentToolCtx.onOutput?.(`\n[${target.slug} ! ${part.toolName}: ${msg}]\n`);
+    let committedMessages: ModelMessage[] = [{ role: 'user', content: subPrompt }];
+    let completedSteps = 0;
+    let interruptedStepText = '';
+    let stepRetries = 0;
+    let totalRetries = 0;
+
+    while (!signal.aborted) {
+      const isContinuing = interruptedStepText.length > 0;
+      const attemptBaseMessages: ModelMessage[] = isContinuing
+        ? [
+            ...committedMessages,
+            { role: 'assistant', content: interruptedStepText },
+            { role: 'user', content: buildContinuationPrompt(interruptedStepText) },
+          ]
+        : [...committedMessages];
+      const attemptCommittedMessages: ModelMessage[] = [...attemptBaseMessages];
+      let deduper = isContinuing
+        ? createContinuationOverlapDeduper(interruptedStepText)
+        : undefined;
+      let stepStartedToolCall = false;
+      let sawSubAttemptFinishStep = false;
+      const remainingSteps = Math.max(1, maxSteps - completedSteps);
+
+      const emitSubText = (delta: string) => {
+        subText += delta;
+        interruptedStepText += delta;
+        parentToolCtx.onOutput?.(delta);
+      };
+      const flushSubDeduper = () => {
+        if (!deduper) return;
+        const flushed = deduper.flush();
+        if (flushed) emitSubText(flushed);
+      };
+
+      const result = (this.options.streamText ?? streamText)({
+        model,
+        instructions: instructions || undefined,
+        messages: attemptBaseMessages,
+        tools: subTools,
+        stopWhen: stepCountIs(remainingSteps),
+        abortSignal: signal,
+        maxRetries: 0,
+        onError: () => {},
+        onStepEnd: (stepResult) => {
+          if (stepResult.finishReason === 'error') return;
+          if (stepResult.response.messages.length > 0) {
+            attemptCommittedMessages.push(...stepResult.response.messages);
           }
-          break;
-        case 'finish-step': {
-          const stepUsage = normalizeAiSdkUsage(part.usage, { includeContextUsed: false });
-          if (stepUsage) {
-            sawSubFinishStep = true;
-            params.onUsage?.(stepUsage);
-          }
-          break;
-        }
-        case 'finish': {
-          if (!sawSubFinishStep) {
-            const total = normalizeAiSdkUsage(part.totalUsage, { includeContextUsed: false });
-            if (total) {
-              params.onUsage?.(total);
+          committedMessages = [...attemptCommittedMessages];
+          completedSteps++;
+          stepRetries = 0;
+        },
+        ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
+        ...(subPersona?.temperature !== undefined && !isSiwc ? { temperature: subPersona.temperature } : {}),
+        ...(isSiwc
+          ? {
+              providerOptions: {
+                openai: {
+                  store: false,
+                  systemMessageMode: 'developer' as const,
+                },
+              },
             }
+          : {}),
+      });
+
+      try {
+        for await (const part of result.fullStream) {
+          if (signal.aborted || part.type === 'abort') break;
+          switch (part.type) {
+            case 'text-delta': {
+              if (deduper) {
+                const out = deduper.push(part.text);
+                if (out) emitSubText(out);
+              } else {
+                emitSubText(part.text);
+              }
+              break;
+            }
+            case 'tool-call':
+              flushSubDeduper();
+              stepStartedToolCall = true;
+              parentToolCtx.onOutput?.(`\n[${target.slug} -> ${part.toolName}]\n`);
+              break;
+            case 'tool-result':
+            case 'tool-error':
+              if (part.type === 'tool-error') {
+                const msg = part.error instanceof Error ? part.error.message : String(part.error);
+                parentToolCtx.onOutput?.(`\n[${target.slug} ! ${part.toolName}: ${msg}]\n`);
+              }
+              break;
+            case 'finish-step': {
+              flushSubDeduper();
+              interruptedStepText = '';
+              deduper = undefined;
+              stepStartedToolCall = false;
+              stepRetries = 0;
+              const stepUsage = normalizeAiSdkUsage(part.usage, { includeContextUsed: false });
+              if (stepUsage) {
+                sawSubAttemptFinishStep = true;
+                params.onUsage?.(stepUsage);
+              }
+              break;
+            }
+            case 'finish': {
+              flushSubDeduper();
+              if (!sawSubAttemptFinishStep) {
+                const total = normalizeAiSdkUsage(part.totalUsage, { includeContextUsed: false });
+                if (total) {
+                  params.onUsage?.(total);
+                }
+              }
+              break;
+            }
+            case 'error':
+              throw part.error;
           }
-          break;
         }
-        case 'error':
-          throw part.error;
+        flushSubDeduper();
+        break;
+      } catch (error) {
+        if (signal.aborted) break;
+        const canRetry =
+          !stepStartedToolCall
+          && stepRetries < maxStreamRetries
+          && totalRetries < maxTotalStreamRetries
+          && isRetryableStreamError(error);
+        if (!canRetry) throw error;
+
+        stepRetries++;
+        totalRetries++;
+        console.warn(
+          `[l2y-server] Personal subagent stream interrupted (task=${parentCtx.task.id}, agent=${target.slug}), retrying ${stepRetries}/${maxStreamRetries}:`,
+          error instanceof Error ? error.message : String(error),
+        );
+        if (interruptedStepText.length === 0) {
+          parentToolCtx.onOutput?.(
+            `\n[${target.slug} · 连接中断，正在自动重试 (${stepRetries}/${maxStreamRetries})...]\n`,
+          );
+        }
+        await sleepWithSignal(
+          computeStreamRetryDelayMs(error, stepRetries, retryBaseDelayMs),
+          signal,
+        );
       }
     }
 
@@ -580,12 +863,23 @@ export class PersonalAgentAdapter implements AgentAdapter {
       signal,
     });
 
-    const instructions = buildPersonalInstructions(ctx, contextMemories, new Date(), {
+    const instructionSections = buildPersonalInstructionSections(ctx, contextMemories, new Date(), {
       skills: availableSkills,
       activatedSkills,
       customAgents: availableCustomAgents,
       mcpSummaries,
     });
+    const instructions = [
+      instructionSections.basePrompt,
+      instructionSections.runtimeContext,
+      instructionSections.memories,
+      instructionSections.skillsCatalog,
+      instructionSections.activatedSkills,
+      instructionSections.customAgents,
+      instructionSections.mcpSummaries,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
     const effectiveCtx: AdapterRunContext = slashActivation
       ? {
@@ -598,11 +892,11 @@ export class PersonalAgentAdapter implements AgentAdapter {
       : ctx;
 
     const maxSteps = effectivePersona?.maxSteps ?? DEFAULT_PERSONAL_MAX_STEPS;
+    const { maxStreamRetries, maxTotalStreamRetries, retryBaseDelayMs } = this.getRetryLimits();
     let mutated = false;
     let finalText = '';
     let mainStepsUsage: TokenUsage | undefined;
     let subAgentsUsage: TokenUsage | undefined;
-    let sawFinishStep = false;
     let lastEmittedUsage: TokenUsage | undefined;
     const emitCombinedUsage = () => {
       const combined =
@@ -627,8 +921,17 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const sdkReasoning =
       effectivePersona?.reasoningEffort === 'ultra' ? 'max' : effectivePersona?.reasoningEffort;
 
+    let askedQuestion = false;
     const tools = buildPersonalTools({
-      ctx,
+      ctx: {
+        ...ctx,
+        emit: (event) => {
+          if (event.type === 'questions_asked') {
+            askedQuestion = true;
+          }
+          emit(event);
+        },
+      },
       effectivePersona,
       memories: this.options.memories,
       siwc: this.options.siwc,
@@ -661,94 +964,394 @@ export class PersonalAgentAdapter implements AgentAdapter {
         : undefined,
     });
 
-    const steering = experimental_createSteering();
-    this.activeSteerings.set(ctx.task.id, { steering, ctx });
+    const steerSession = new TaskSteerSession(ctx);
+    this.activeSteerings.set(ctx.task.id, steerSession);
+
+    const staticContextItems: ContextBreakdownItem[] = [];
+    if (!customAgent && this.options.onContextSnapshot) {
+      const sysPromptTokens =
+        estimateTokens(instructionSections.basePrompt)
+        + estimateTokens(instructionSections.runtimeContext);
+      let sysToolsTokens = 0;
+      let sysToolsCount = 0;
+      let delegateToolTokens = 0;
+      for (const definition of TOOL_REGISTRY.values()) {
+        if (!tools || !(definition.name in tools)) continue;
+        if (definition.name === 'delegate_agent') {
+          delegateToolTokens += estimateToolSchemaTokens(
+            definition.name,
+            definition.description,
+            definition.inputSchema,
+          );
+          continue;
+        }
+        sysToolsTokens += estimateToolSchemaTokens(
+          definition.name,
+          definition.description,
+          definition.inputSchema,
+        );
+        sysToolsCount++;
+      }
+
+      const skillsTokens =
+        estimateTokens(instructionSections.skillsCatalog)
+        + estimateTokens(instructionSections.activatedSkills);
+      const subagentsTokens =
+        estimateTokens(instructionSections.customAgents) + delegateToolTokens;
+      const memoriesTokens = estimateTokens(instructionSections.memories);
+
+      let mcpTokens = estimateTokens(instructionSections.mcpSummaries);
+      for (const resolved of mcpTools) {
+        const schemaObj = normalizeMcpInputSchema(resolved.tool.inputSchema);
+        const desc = resolved.tool.description?.trim()
+          ? `[MCP:${resolved.server.slug}] ${resolved.tool.description.trim()}`
+          : `MCP tool "${resolved.tool.name}" from server "${resolved.server.name}"`;
+        mcpTokens += estimateToolSchemaTokens(resolved.exposedName, desc, schemaObj);
+      }
+
+      staticContextItems.push(
+        {
+          key: 'system_prompt',
+          label: CONTEXT_CATEGORY_LABELS.system_prompt,
+          tokens: sysPromptTokens,
+          estimated: true,
+        },
+        ...(sysToolsTokens > 0
+          ? [{
+              key: 'system_tools' as const,
+              label: CONTEXT_CATEGORY_LABELS.system_tools,
+              tokens: sysToolsTokens,
+              estimated: true,
+              detail: `${sysToolsCount} 个工具`,
+            }]
+          : []),
+        ...(skillsTokens > 0
+          ? [{
+              key: 'skills' as const,
+              label: CONTEXT_CATEGORY_LABELS.skills,
+              tokens: skillsTokens,
+              estimated: true,
+              detail: `${availableSkills.length} 个技能`,
+            }]
+          : []),
+        ...(subagentsTokens > 0
+          ? [{
+              key: 'subagents' as const,
+              label: CONTEXT_CATEGORY_LABELS.subagents,
+              tokens: subagentsTokens,
+              estimated: true,
+              detail: `${availableCustomAgents.length} 个子智能体`,
+            }]
+          : []),
+        ...(memoriesTokens > 0
+          ? [{
+              key: 'memories' as const,
+              label: CONTEXT_CATEGORY_LABELS.memories,
+              tokens: memoriesTokens,
+              estimated: true,
+              detail: `${contextMemories.length} 条记忆`,
+            }]
+          : []),
+        ...(mcpTokens > 0
+          ? [{
+              key: 'mcp_tools' as const,
+              label: CONTEXT_CATEGORY_LABELS.mcp_tools,
+              tokens: mcpTokens,
+              estimated: true,
+              detail: `${mcpTools.length} 个 MCP 工具`,
+            }]
+          : []),
+      );
+    }
+
+    const recordRuntimeSnapshot = (
+      stepUsage: TokenUsage | undefined,
+      messages: readonly ModelMessage[],
+    ) => {
+      if (customAgent || !this.options.onContextSnapshot || !stepUsage?.contextUsed) return;
+      const msgTokens = estimateModelMessagesTokens(messages) + (stepUsage.outputTokens || 0);
+      const rawItems: ContextBreakdownItem[] = [
+        {
+          key: 'messages',
+          label: CONTEXT_CATEGORY_LABELS.messages,
+          tokens: msgTokens,
+          estimated: true,
+        },
+        ...staticContextItems,
+      ];
+      const categories = reconcileBreakdownToTotal(rawItems, stepUsage.contextUsed);
+      const cache = buildCacheBreakdown(
+        stepUsage.inputTokens,
+        stepUsage.cachedInputTokens,
+        stepUsage.cacheWriteTokens,
+      );
+      this.options.onContextSnapshot(ctx.task.roomId, {
+        taskId: ctx.task.id,
+        model: effectivePersona?.model,
+        provider: effectivePersona?.provider,
+        usedTokens: stepUsage.contextUsed,
+        contextWindow: resolveModelContextWindow(effectivePersona?.provider, effectivePersona?.model),
+        categories,
+        ...(cache ? { cache } : {}),
+        messageCount: ctx.history.filter((m) => m.senderType !== 'system').length + 1,
+        updatedAt: Date.now(),
+      });
+    };
+
+    let committedMessages: ModelMessage[] = buildPersonalModelMessages(effectiveCtx);
+    let completedSteps = 0;
+    let interruptedStepText = '';
+    let stepRetries = 0;
+    let totalRetries = 0;
+    const committedSteerIds = new Set<string>();
+    const textSegmentState: { lastKind: 'text' | 'other'; pendingNew: boolean } = {
+      lastKind: 'other',
+      pendingNew: false,
+    };
 
     try {
-      const result = (this.options.streamText ?? streamText)({
-        model,
-        instructions: instructions || undefined,
-        messages: buildPersonalModelMessages(effectiveCtx),
-        tools,
-        stopWhen: customAgent
-          ? stepCountIs(maxSteps)
-          : [stepCountIs(maxSteps), hasToolCall('ask_question')],
-        abortSignal: signal,
-        experimental_steering: steering,
-        ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
-        ...(effectivePersona?.temperature !== undefined && !isSiwc
-          ? { temperature: effectivePersona.temperature }
-          : {}),
-        ...(isSiwc
-          ? {
-              maxRetries: 0,
-              providerOptions: {
-                openai: {
-                  store: false,
-                  systemMessageMode: 'developer' as const,
-                },
-              },
-            }
-          : {}),
-      });
+      while (!signal.aborted) {
+        const isContinuing = interruptedStepText.length > 0;
+        const attemptBaseMessages: ModelMessage[] = isContinuing
+          ? [
+              ...committedMessages,
+              { role: 'assistant', content: interruptedStepText },
+              { role: 'user', content: buildContinuationPrompt(interruptedStepText) },
+            ]
+          : [...committedMessages];
+        const attemptCommittedMessages: ModelMessage[] = [...attemptBaseMessages];
 
-      for await (const part of result.fullStream) {
-        if (signal.aborted || part.type === 'abort') return;
-        switch (part.type) {
-          case 'steering-message':
-            if (finalText.length > 0 && !finalText.endsWith('\n')) {
-              finalText += '\n\n';
-              emit({ type: 'text_delta', delta: '\n\n' });
+        const attemptSteering = experimental_createSteering();
+        steerSession.attachAttemptSteering(attemptSteering);
+
+        let isContinuationStep = isContinuing;
+        let deduper = isContinuationStep
+          ? createContinuationOverlapDeduper(interruptedStepText)
+          : undefined;
+        let stepStartedToolCall = false;
+        let sawAttemptFinishStep = false;
+        let currentStepSteeringMessages: ModelMessage[] = [];
+        const seenAttemptSteerIds = new Set<string>();
+        const remainingSteps = Math.max(1, maxSteps - completedSteps);
+
+        const emitTextDelta = (delta: string) => {
+          const newSegment = textSegmentState.pendingNew;
+          textSegmentState.pendingNew = false;
+          textSegmentState.lastKind = 'text';
+          finalText += delta;
+          interruptedStepText += delta;
+          emit({
+            type: 'text_delta',
+            delta,
+            ...(newSegment ? { newSegment: true } : {}),
+          });
+        };
+
+        const flushDeduper = () => {
+          if (!deduper) return;
+          const flushed = deduper.flush();
+          if (flushed) emitTextDelta(flushed);
+        };
+
+        const result = (this.options.streamText ?? streamText)({
+          model,
+          instructions: instructions || undefined,
+          messages: attemptBaseMessages,
+          tools,
+          stopWhen: customAgent
+            ? stepCountIs(remainingSteps)
+            : [stepCountIs(remainingSteps), hasToolCall('ask_question')],
+          abortSignal: signal,
+          maxRetries: 0,
+          onError: () => {},
+          experimental_steering: attemptSteering,
+          onStepEnd: (stepResult) => {
+            if (stepResult.finishReason === 'error') return;
+            if (stepResult.experimental_steeringMessages?.length) {
+              attemptCommittedMessages.push(...stepResult.experimental_steeringMessages);
             }
-            break;
-          case 'reasoning-delta':
-            emit({ type: 'reasoning_delta', delta: part.text });
-            break;
-          case 'text-delta':
-            finalText += part.text;
-            emit({ type: 'text_delta', delta: part.text });
-            break;
-          case 'tool-call':
-            emit({ type: 'tool_start', toolCallId: part.toolCallId, toolName: part.toolName, input: part.input });
-            break;
-          case 'tool-result':
-          case 'tool-error': {
-            if (part.type === 'tool-result' && part.preliminary) break;
-            // SDK tool errors (including approval denials) go back to the model for the next step.
-            const output = part.type === 'tool-error' ? part.error : part.output;
-            emit({
-              type: 'tool_end', toolCallId: part.toolCallId, toolName: part.toolName,
-              isError: part.type === 'tool-error',
-              outputSummary: truncateToolOutput(output instanceof Error ? output.message : String(output)),
-            });
-            break;
-          }
-          case 'finish-step': {
-            const stepUsage = normalizeAiSdkUsage(part.usage, { includeContextUsed: true });
-            if (stepUsage) {
-              sawFinishStep = true;
-              mainStepsUsage = mainStepsUsage ? addTokenUsage(mainStepsUsage, stepUsage) : stepUsage;
-              emitCombinedUsage();
+            if (stepResult.response.messages.length > 0) {
+              attemptCommittedMessages.push(...stepResult.response.messages);
             }
-            break;
-          }
-          case 'finish': {
-            if (!sawFinishStep) {
-              const total = normalizeAiSdkUsage(part.totalUsage, { includeContextUsed: true });
-              if (total) {
-                mainStepsUsage = total;
-                emitCombinedUsage();
+            for (const steerId of seenAttemptSteerIds) {
+              committedSteerIds.add(steerId);
+            }
+            seenAttemptSteerIds.clear();
+            committedMessages = [...attemptCommittedMessages];
+            completedSteps++;
+            stepRetries = 0;
+          },
+          ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
+          ...(effectivePersona?.temperature !== undefined && !isSiwc
+            ? { temperature: effectivePersona.temperature }
+            : {}),
+          ...(isSiwc
+            ? {
+                providerOptions: {
+                  openai: {
+                    store: false,
+                    systemMessageMode: 'developer' as const,
+                  },
+                },
               }
+            : {}),
+        });
+
+        try {
+          for await (const part of result.fullStream) {
+            if (signal.aborted || part.type === 'abort') return;
+            switch (part.type) {
+              case 'steering-message':
+                flushDeduper();
+                currentStepSteeringMessages.push(part.message);
+                seenAttemptSteerIds.add(part.id);
+                isContinuationStep = false;
+                deduper = undefined;
+                interruptedStepText = '';
+                textSegmentState.lastKind = 'other';
+                textSegmentState.pendingNew = false;
+                if (finalText.length > 0 && !finalText.endsWith('\n')) {
+                  finalText += '\n\n';
+                  emit({ type: 'text_delta', delta: '\n\n' });
+                }
+                break;
+              case 'reasoning-delta':
+                // Suppress continuation reasoning chunks so mid-sentence retries do not split the active text segment.
+                if (!isContinuationStep) {
+                  textSegmentState.lastKind = 'other';
+                  textSegmentState.pendingNew = false;
+                  emit({ type: 'reasoning_delta', delta: part.text });
+                }
+                break;
+              case 'text-delta':
+                if (deduper) {
+                  const out = deduper.push(part.text);
+                  if (out) emitTextDelta(out);
+                } else {
+                  emitTextDelta(part.text);
+                }
+                break;
+              case 'tool-call':
+                flushDeduper();
+                stepStartedToolCall = true;
+                textSegmentState.lastKind = 'other';
+                textSegmentState.pendingNew = false;
+                if (part.toolName === 'ask_question') {
+                  askedQuestion = true;
+                }
+                emit({ type: 'tool_start', toolCallId: part.toolCallId, toolName: part.toolName, input: part.input });
+                break;
+              case 'tool-result':
+              case 'tool-error': {
+                if (part.type === 'tool-result' && part.preliminary) break;
+                // SDK tool errors (including approval denials) go back to the model for the next step.
+                const output = part.type === 'tool-error' ? part.error : part.output;
+                emit({
+                  type: 'tool_end', toolCallId: part.toolCallId, toolName: part.toolName,
+                  isError: part.type === 'tool-error',
+                  outputSummary: truncateToolOutput(output instanceof Error ? output.message : String(output)),
+                });
+                break;
+              }
+              case 'finish-step': {
+                flushDeduper();
+                if (textSegmentState.lastKind === 'text') {
+                  textSegmentState.pendingNew = true;
+                }
+                interruptedStepText = '';
+                isContinuationStep = false;
+                deduper = undefined;
+                stepStartedToolCall = false;
+                currentStepSteeringMessages = [];
+                stepRetries = 0;
+                const stepUsage = normalizeAiSdkUsage(part.usage, { includeContextUsed: true });
+                if (stepUsage) {
+                  sawAttemptFinishStep = true;
+                  mainStepsUsage = mainStepsUsage ? addTokenUsage(mainStepsUsage, stepUsage) : stepUsage;
+                  recordRuntimeSnapshot(stepUsage, attemptCommittedMessages);
+                  emitCombinedUsage();
+                }
+                break;
+              }
+              case 'finish': {
+                flushDeduper();
+                if (!sawAttemptFinishStep) {
+                  const total = normalizeAiSdkUsage(part.totalUsage, { includeContextUsed: true });
+                  if (total) {
+                    mainStepsUsage = mainStepsUsage
+                      ? addTokenUsage(mainStepsUsage, total)
+                      : total;
+                    if (total.contextUsed === undefined && mainStepsUsage.contextUsed === undefined) {
+                      delete mainStepsUsage.contextUsed;
+                    }
+                    recordRuntimeSnapshot(total, attemptCommittedMessages);
+                    emitCombinedUsage();
+                  }
+                }
+                break;
+              }
+              case 'error':
+                throw part.error;
             }
-            break;
           }
-          case 'error':
-            throw part.error;
+          flushDeduper();
+          steerSession.detachAttemptSteering();
+          break;
+        } catch (error) {
+          steerSession.detachAttemptSteering();
+          if (signal.aborted) return;
+
+          if (currentStepSteeringMessages.length > 0) {
+            committedMessages = [...attemptCommittedMessages, ...currentStepSteeringMessages];
+            for (const steerId of seenAttemptSteerIds) {
+              committedSteerIds.add(steerId);
+            }
+            seenAttemptSteerIds.clear();
+            currentStepSteeringMessages = [];
+          }
+
+          const canRetry =
+            !stepStartedToolCall
+            && !askedQuestion
+            && stepRetries < maxStreamRetries
+            && totalRetries < maxTotalStreamRetries
+            && isRetryableStreamError(error);
+          if (!canRetry) throw error;
+
+          // Flush microtasks so any synchronously delivered steer outcome settles before building retry messages.
+          await Promise.resolve();
+          const extraDelivered = steerSession.consumeDeliveredUncommitted(committedSteerIds);
+          if (extraDelivered.length > 0) {
+            committedMessages = [...committedMessages, ...extraDelivered];
+            isContinuationStep = false;
+            deduper = undefined;
+            interruptedStepText = '';
+          }
+
+          stepRetries++;
+          totalRetries++;
+          console.warn(
+            `[l2y-server] Personal stream interrupted (task=${ctx.task.id}), retrying ${stepRetries}/${maxStreamRetries}:`,
+            error instanceof Error ? error.message : String(error),
+          );
+          emit({
+            type: 'status',
+            status: 'running',
+            detail: interruptedStepText.length > 0
+              ? `连接中断，正在自动重试续接 (${stepRetries}/${maxStreamRetries})...`
+              : `连接中断，正在自动重试 (${stepRetries}/${maxStreamRetries})...`,
+          });
+
+          await sleepWithSignal(
+            computeStreamRetryDelayMs(error, stepRetries, retryBaseDelayMs),
+            signal,
+          );
         }
       }
     } catch (error) {
       if (!signal.aborted) throw error;
     } finally {
+      steerSession.finish();
       this.activeSteerings.delete(ctx.task.id);
       if (mutated && ctx.task.workspacePath) await captureChanges(ctx);
     }
@@ -756,32 +1359,16 @@ export class PersonalAgentAdapter implements AgentAdapter {
   }
 
   async steer(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult> {
-    const active = this.activeSteerings.get(taskId);
-    if (!active || active.ctx.signal.aborted) {
+    const session = this.activeSteerings.get(taskId);
+    if (!session) {
       return { steered: false, reason: 'No active Personal task to steer.' };
     }
     const userMessage = buildPersonalUserMessage(
       input.prompt,
       input.inputArtifacts,
-      active.ctx.artifacts,
+      session.ctx.artifacts,
     );
-    const outcomePromise = active.steering.steer(userMessage);
-    const immediate = await Promise.race([
-      outcomePromise,
-      Promise.resolve('pending' as const),
-    ]);
-    if (immediate !== 'pending' && immediate.type === 'not-delivered') {
-      return {
-        steered: false,
-        reason: `Steering not delivered (${immediate.reason}).`,
-      };
-    }
-    return {
-      steered: true,
-      delivery: outcomePromise.then((outcome) =>
-        outcome.type === 'delivered' ? 'delivered' : 'not_delivered',
-      ),
-    };
+    return session.steer(userMessage);
   }
 
   async cancel(_taskId: string): Promise<void> {

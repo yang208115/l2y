@@ -63,17 +63,24 @@ export class CodexAdapter implements AgentAdapter {
     try {
       const inGitRepo = Boolean(task.externalSessionId) || await isGitWorkspace(task.workspacePath);
       if (stopping) return;
-      const args = buildCodexExecArgs(task.workspacePath, output, prompt, inGitRepo, task.externalSessionId);
+      const args = buildCodexExecArgs(
+        task.workspacePath,
+        output,
+        prompt,
+        inGitRepo,
+        task.externalSessionId,
+      );
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        L2Y_TASK_ID: task.id,
+        L2Y_ROOM_ID: task.roomId,
+        L2Y_CALLBACK_URL: ctx.callbackUrl,
+        L2Y_TOKEN: ctx.hookToken,
+      };
       child = this.spawnChild('codex', args, {
         cwd: task.workspacePath,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          L2Y_TASK_ID: task.id,
-          L2Y_ROOM_ID: task.roomId,
-          L2Y_CALLBACK_URL: ctx.callbackUrl,
-          L2Y_TOKEN: ctx.hookToken,
-        },
+        env,
       });
       const diagnostics = stderrTail(child.stderr);
       const proc = child;

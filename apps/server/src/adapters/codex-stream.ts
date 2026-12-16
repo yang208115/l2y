@@ -141,9 +141,14 @@ export class CodexStream {
 
   private append(itemId: string, delta: string): void {
     if (!delta) return;
-    if (itemId && this.lastMessageId && itemId !== this.lastMessageId) delta = '\n\n' + delta;
+    const newSegment = Boolean(itemId && this.lastMessageId && itemId !== this.lastMessageId);
+    if (newSegment) delta = '\n\n' + delta;
     if (itemId) this.lastMessageId = itemId;
     this.text += delta;
-    this.emit({ type: 'text_delta', delta });
+    this.emit({
+      type: 'text_delta',
+      delta,
+      ...(newSegment ? { newSegment: true } : {}),
+    });
   }
 }

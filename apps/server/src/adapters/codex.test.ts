@@ -481,7 +481,7 @@ test('CodexStream omits standalone ::browser-complete commentary between message
   assert.equal(stream.text, 'before\n\nafter');
   assert.deepEqual(events, [
     { type: 'text_delta', delta: 'before' },
-    { type: 'text_delta', delta: '\n\nafter' },
+    { type: 'text_delta', delta: '\n\nafter', newSegment: true },
   ]);
 });
 
@@ -646,5 +646,21 @@ test('CodexStream parses turn.completed token usage and accumulates across multi
         reasoningTokens: 100,
       },
     },
+  ]);
+});
+
+test('CodexStream emits newSegment only on the first delta of a subsequent itemId', () => {
+  const events: AgentEvent[] = [];
+  const stream = new CodexStream((event) => events.push(event));
+
+  stream.accept({ type: 'agent_message_delta', item_id: 'm1', delta: 'progress' });
+  stream.accept({ type: 'agent_message_delta', item_id: 'm2', delta: 'final' });
+  stream.accept({ type: 'agent_message_delta', item_id: 'm2', delta: '!' });
+
+  assert.equal(stream.text, 'progress\n\nfinal!');
+  assert.deepEqual(events, [
+    { type: 'text_delta', delta: 'progress' },
+    { type: 'text_delta', delta: '\n\nfinal', newSegment: true },
+    { type: 'text_delta', delta: '!' },
   ]);
 });
