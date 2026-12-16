@@ -7,10 +7,12 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
+    hmr: process.env.L2Y_WEB_NO_HMR === '1' ? false : undefined,
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:4321',
         changeOrigin: true,
+        ws: true,
       },
     },
   },
