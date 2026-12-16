@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   advanceDraft,
   finalizeDraftSegments,
+  finalizePartialDraft,
   planTranslationKey,
   reasoningTranslationKey,
   resolveCompletedText,
@@ -44,10 +45,16 @@ import type {
 import { hydrateLegacyPlanExitMessages, type Repositories } from '../db/repos.js';
 import type { ApprovalGate } from './approvals.js';
 import type { ArtifactStore } from './artifacts.js';
+import { Continuations, SteerReceipts } from './collab/continuations.js';
+import {
+  buildHandoffEvidence,
+  evaluateHandoffBrake,
+  type HandoffBrakeDecision,
+} from './collab/handoff-guard.js';
 import type { RoomEventBus } from './events.js';
 import { resolveMaxHandoffs } from './provider-settings.js';
 import { shouldSkipAutoTranslation, type UtilityAiService } from './utility-ai.js';
-import { WorkspaceLockManager } from './workspace-lock.js';
+import { WorkspaceLockError, WorkspaceLockManager } from './workspace-lock.js';
 
 export type SendQueuedNowResult =
   | { mode: 'steered'; userMessage: ChatMessage; task: Task }
@@ -61,14 +68,72 @@ function formatLockAgentLabel(agent: AgentKind, customAgent?: CustomAgent): stri
   return '个人助手';
 }
 
-interface PendingSteerEntry {
-  userMessage: ChatMessage;
-  content: string;
-  targetAgent: AgentKind;
-  customAgentId?: string;
-  inputArtifactIds: string[];
-  status: 'pending' | 'delivered' | 'not_delivered';
-  delivery: Promise<'delivered' | 'not_delivered'>;
+const MAX_TASK_ERROR_CHARS = 1000;
+
+/** Format an Error with its HTTP statusCode and nested cause chain without exposing headers or secrets. */
+export function formatTaskError(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+
+  const base = error.message.trim() || error.name || 'Unknown error';
+  const rawStatus = (error as Error & { statusCode?: unknown }).statusCode;
+  const statusCode = typeof rawStatus === 'number' ? rawStatus : undefined;
+
+  const causeParts: string[] = [];
+  const seen = new Set<unknown>([error]);
+  let current: unknown = error.cause;
+  let depth = 0;
+
+  while (current !== undefined && current !== null && depth < 5) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    depth++;
+
+    let code = '';
+    let msg = '';
+    let nextCause: unknown;
+
+    if (current instanceof Error) {
+      const rawCode = (current as { code?: unknown }).code;
+      code = typeof rawCode === 'string' || typeof rawCode === 'number' ? String(rawCode).trim() : '';
+      msg = current.message.trim();
+      nextCause = current.cause;
+    } else if (typeof current === 'object' && !Array.isArray(current)) {
+      const rec = current as Record<string, unknown>;
+      code =
+        typeof rec.code === 'string' || typeof rec.code === 'number'
+          ? String(rec.code).trim()
+          : '';
+      msg = typeof rec.message === 'string' ? rec.message.trim() : '';
+      nextCause = rec.cause;
+    } else {
+      msg = String(current).trim();
+    }
+
+    const fragment =
+      code && msg ? (msg.includes(code) ? msg : `${code}: ${msg}`) : msg || code;
+    if (
+      fragment
+      && !base.includes(fragment)
+      && !causeParts.some((existing) => existing === fragment || existing.includes(fragment))
+    ) {
+      causeParts.push(fragment);
+    }
+
+    current = nextCause;
+  }
+
+  let formatted = base;
+  const includeStatus = typeof statusCode === 'number' && !base.includes(String(statusCode));
+  if (causeParts.length > 0) {
+    const statusPrefix = includeStatus ? `HTTP ${statusCode}: ` : '';
+    formatted = `${base} (${statusPrefix}${causeParts.join('; ')})`;
+  } else if (includeStatus && statusCode >= 400) {
+    formatted = `${base} (HTTP ${statusCode})`;
+  }
+
+  return formatted.length > MAX_TASK_ERROR_CHARS
+    ? `${formatted.slice(0, MAX_TASK_ERROR_CHARS - 1)}…`
+    : formatted;
 }
 
 interface RunningTaskHandle {
@@ -77,9 +142,11 @@ interface RunningTaskHandle {
   senderDisplayName: string;
   controller: AbortController;
   run?: Promise<void>;
+  done?: Promise<void>;
   lastMessage?: string;
   pendingApprovals: number;
-  pendingSteers: PendingSteerEntry[];
+  receipts: SteerReceipts;
+  closing?: boolean;
   pendingOutputArtifactIds: string[];
   allOutputArtifactIds: string[];
   hasFlushedCheckpoint: boolean;
@@ -104,7 +171,11 @@ export class RoomHub {
     private readonly callbackUrl = 'http://127.0.0.1:4321/internal/hooks/codex',
     private readonly maxHandoffsOverride?: number,
     private readonly utilityAi?: UtilityAiService,
-  ) {}
+  ) {
+    this.continuations = new Continuations(repos);
+  }
+
+  private readonly continuations: Continuations;
 
   private getMaxHandoffs(): number {
     return this.maxHandoffsOverride ?? resolveMaxHandoffs(this.repos.settings);
@@ -254,7 +325,10 @@ export class RoomHub {
   }
 
   isRoomBusy(roomId: string): boolean {
-    return this.activeRoomIds.has(roomId) || this.getDraft(roomId) !== undefined;
+    return (
+      this.activeRoomIds.has(roomId)
+      || this.getDraft(roomId) !== undefined
+    );
   }
 
   approveAllForRoom(roomId: string): ApprovalRequest[] {
@@ -433,11 +507,13 @@ export class RoomHub {
     );
 
     this.sendNowInFlightRooms.add(roomId);
+    let finishSteer: (() => void) | undefined;
     try {
       const activeTaskId = this.getActiveTaskId(roomId);
       const activeHandle = activeTaskId ? this.runningTasks.get(activeTaskId) : undefined;
 
       if (activeHandle) {
+        if (activeHandle.closing) throw new Error('当前任务正在结束，消息仍在队列中。');
         const sameAgent =
           activeHandle.ctx.task.agent === resolvedInitial.targetAgent
           && (activeHandle.ctx.task.customAgentId ?? '') === (resolvedInitial.customAgent?.id ?? '');
@@ -446,6 +522,7 @@ export class RoomHub {
         if (sameAgent && typeof adapter.steer === 'function') {
           const inputArtifacts = this.resolveRoomInputArtifacts(roomId, row.item.inputArtifactIds);
           const steerPrompt = row.item.content.trim() || '请查看并分析我附加的文件。';
+          finishSteer = activeHandle.receipts.beginSteer();
           const steerResult = await adapter.steer(activeHandle.ctx.task.id, {
             prompt: steerPrompt,
             inputArtifacts,
@@ -527,19 +604,7 @@ export class RoomHub {
             });
 
             if (steerResult.delivery) {
-              const entry: PendingSteerEntry = {
-                userMessage,
-                content: row.item.content,
-                targetAgent: resolvedInitial.targetAgent,
-                customAgentId: resolvedInitial.customAgent?.id,
-                inputArtifactIds: row.item.inputArtifactIds,
-                status: 'pending',
-                delivery: steerResult.delivery,
-              };
-              activeHandle.pendingSteers.push(entry);
-              void steerResult.delivery.then((status) => {
-                entry.status = status;
-              });
+              activeHandle.receipts.track(userMessage, steerResult.delivery);
             }
 
             const currentTask = this.repos.tasks.getById(activeHandle.ctx.task.id) ?? activeHandle.ctx.task;
@@ -571,6 +636,7 @@ export class RoomHub {
       };
     } finally {
       this.sendNowInFlightRooms.delete(roomId);
+      finishSteer?.();
     }
   }
 
@@ -620,26 +686,27 @@ export class RoomHub {
     });
   }
 
-  private dispatchForExistingUserMessage(
+  private dispatchDeferredSteer(
     roomId: string,
-    userMessage: ChatMessage,
-    options: {
-      content: string;
-      targetAgent: AgentKind;
-      customAgentId?: string;
-      inputArtifactIds: string[];
-    },
+    steer: { id: string; customAgentId?: string; workspacePath: string },
   ): Task {
     const room = this.repos.rooms.getById(roomId);
-    if (!room) {
-      throw new Error(`Room not found: ${roomId}`);
+    const userMessage = this.repos.messages.getById(steer.id);
+    if (!room || userMessage?.roomId !== roomId || !userMessage.targetAgent
+      || steer.workspacePath !== (room.workspacePath ? path.resolve(room.workspacePath) : '')) {
+      this.repos.tasks.clearDeferredSteer(roomId, steer.id);
+      throw new Error('引导消息或工作区已变更。');
     }
-    const { targetAgent, customAgent } = this.resolveAndValidateTarget(
-      room,
-      options.content,
-      options.targetAgent,
-      options.customAgentId,
-    );
+    let resolvedTarget: ReturnType<RoomHub['resolveAndValidateTarget']>;
+    try {
+      resolvedTarget = this.resolveAndValidateTarget(
+        room, userMessage.content, userMessage.targetAgent, steer.customAgentId,
+      );
+    } catch (error) {
+      this.repos.tasks.clearDeferredSteer(roomId, steer.id);
+      throw error;
+    }
+    const { targetAgent, customAgent } = resolvedTarget;
     if (this.isRoomBusy(roomId)) {
       throw new Error('This session already has an active task. Wait for it to finish or stop it first.');
     }
@@ -665,22 +732,22 @@ export class RoomHub {
       );
       const existingTasks = this.repos.tasks.listByRoom(roomId, 1);
       const nextRound = existingTasks.length > 0 ? existingTasks[0].round + 1 : 1;
-      const taskPrompt = options.content.trim() || '请查看并分析我附加的文件。';
+      const taskPrompt = userMessage.content.trim() || '请查看并分析我附加的文件。';
 
-      task = this.repos.tasks.create({
+      task = this.repos.tasks.createContinuation({
         id: taskId,
         roomId,
         agent: targetAgent,
         customAgentId: customAgent?.id,
         workspacePath: normalizedWorkspace,
         prompt: taskPrompt,
-        inputArtifactIds: options.inputArtifactIds,
+        inputArtifactIds: userMessage.artifactIds,
         externalSessionId: existingSessionId,
         status: 'queued',
         round: nextRound,
         outputArtifactIds: [],
         startedAt: Date.now(),
-      });
+      }, { steerId: userMessage.id });
       this.bus.emit(roomId, { type: 'task_updated', task });
     } catch (error) {
       this.workspaceLocks.release(taskId);
@@ -890,8 +957,8 @@ export class RoomHub {
     handle.controller.abort();
     this.approvals.denyAllForTask(taskId);
     await this.adapters.get(task.agent).cancel(taskId);
-    // Let the runner capture partial changes and release its workspace lock.
-    await handle.run?.catch(() => {});
+    // Let the runner flush partial output, capture changes, and release its workspace lock.
+    await (handle.done ?? handle.run?.catch(() => {}));
 
     const updated = this.repos.tasks.updateIfNonTerminal(taskId, {
       status: 'cancelled',
@@ -948,11 +1015,14 @@ export class RoomHub {
       };
     }
 
+    const evidence = buildHandoffEvidence(this.repos, task.roomId, handoff, sourceMessage);
+
     return {
       handoff,
       sourceMessage,
       contextMessages,
       overflowRef,
+      ...(evidence ? { evidence } : {}),
     };
   }
 
@@ -1006,10 +1076,15 @@ export class RoomHub {
 
     let boundSession: string | undefined;
     let settled = false;
+    let partialFlushed = false;
     let completedNormally = false;
     let askedQuestions = false;
     let pendingHandoff: AgentHandoff | undefined;
     let blockedFeedback: string | undefined;
+    let resolveDone: (() => void) | undefined;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
 
     const updateTaskStatus = (patch: Partial<Task>): void => {
       const updated = this.repos.tasks.update(taskId, patch);
@@ -1318,8 +1393,56 @@ export class RoomHub {
 
     let ctx: AdapterRunContext | undefined;
     let handle: RunningTaskHandle | undefined;
+
+    const scheduleMissingReasoningTranslations = (msg: ChatMessage): void => {
+      if (msg.segments?.length) {
+        for (const seg of msg.segments) {
+          if (seg.type === 'reasoning' && seg.content.trim() && !seg.translatedContent) {
+            scheduleReasoningTranslation(seg.content);
+          }
+        }
+      } else if (msg.reasoning?.trim() && !msg.reasoningTranslated) {
+        scheduleReasoningTranslation(msg.reasoning);
+      }
+    };
+
+    const persistPartialDraft = (reason: 'failed' | 'cancelled'): ChatMessage | undefined => {
+      if (partialFlushed || !handle) return undefined;
+      partialFlushed = true;
+      const partial = finalizePartialDraft(handle.draft, Date.now(), {
+        fallbackLastMessage: handle.hasFlushedCheckpoint ? undefined : handle.lastMessage,
+        interruptedToolNote: reason === 'cancelled' ? '任务已停止，工具未完成' : '任务异常中断，工具未完成',
+      });
+      const postArtifactIds = handle.pendingOutputArtifactIds.splice(0);
+      if (!partial && postArtifactIds.length === 0) return undefined;
+
+      const partialMsg = this.repos.messages.create({
+        roomId: task.roomId,
+        senderType: task.agent,
+        senderName: senderDisplayName,
+        content: partial?.content ?? '',
+        reasoning: partial?.reasoning,
+        ...(partial?.reasoningTranslated ? { reasoningTranslated: partial.reasoningTranslated } : {}),
+        reasoningDurationMs: partial?.reasoningDurationMs,
+        toolCalls: partial?.toolCalls,
+        segments: partial?.segments,
+        questions: partial?.questions,
+        taskId,
+        artifactIds: postArtifactIds,
+      });
+      taskMessageIds.push(partialMsg.id);
+      this.repos.rooms.touch(task.roomId);
+      this.bus.emit(task.roomId, { type: 'message_created', message: partialMsg });
+      if (!signal.aborted) {
+        scheduleMissingReasoningTranslations(partialMsg);
+      }
+      return partialMsg;
+    };
+
     try {
-      updateTaskStatus({ status: 'running' });
+      updateTaskStatus({
+        status: 'running',
+      });
 
       const adapter = this.adapters.get(task.agent);
       ctx = {
@@ -1460,15 +1583,7 @@ export class RoomHub {
             taskMessageIds.push(assistantMsg.id);
             this.repos.rooms.touch(task.roomId);
             this.bus.emit(task.roomId, { type: 'message_created', message: assistantMsg });
-            if (assistantMsg.segments?.length) {
-              for (const seg of assistantMsg.segments) {
-                if (seg.type === 'reasoning' && seg.content.trim() && !seg.translatedContent) {
-                  scheduleReasoningTranslation(seg.content);
-                }
-              }
-            } else if (assistantMsg.reasoning?.trim() && !assistantMsg.reasoningTranslated) {
-              scheduleReasoningTranslation(assistantMsg.reasoning);
-            }
+            scheduleMissingReasoningTranslations(assistantMsg);
             updateTaskStatus({
               status: 'completed',
               summary: finalText.slice(0, 200),
@@ -1503,6 +1618,7 @@ export class RoomHub {
               }
             }
           } else if (event.type === 'failed') {
+            const partialMsg = persistPartialDraft('failed');
             settled = true;
             const errArtifactIds = handle!.pendingOutputArtifactIds.splice(0);
             const allArtifactIds = [...handle!.allOutputArtifactIds];
@@ -1518,6 +1634,7 @@ export class RoomHub {
             updateTaskStatus({
               status: 'failed',
               error: event.error,
+              ...(partialMsg?.content ? { summary: partialMsg.content.slice(0, 200) } : {}),
               outputArtifactIds: allArtifactIds,
               finishedAt: Date.now(),
             });
@@ -1550,8 +1667,9 @@ export class RoomHub {
         ctx,
         senderDisplayName,
         controller,
+        done,
         pendingApprovals: 0,
-        pendingSteers: [],
+        receipts: new SteerReceipts(),
         pendingOutputArtifactIds: [],
         allOutputArtifactIds: [],
         hasFlushedCheckpoint: false,
@@ -1563,14 +1681,24 @@ export class RoomHub {
       this.runningTasks.set(taskId, createdHandle);
       const activeCtx = ctx;
       createdHandle.run = (async () => {
-        if (normalizedWorkspace) activeCtx.baseline = await this.artifacts.snapshotWorkspace(normalizedWorkspace);
+        if (normalizedWorkspace) {
+          const baseline = await this.artifacts.snapshotWorkspace(normalizedWorkspace);
+          activeCtx.baseline = baseline;
+          this.repos.tasks.update(taskId, {
+            treeComplete: false,
+            ...(baseline?.kind === 'git' ? { treeBefore: baseline.treeBefore, headBefore: baseline.headBefore } : {}),
+          });
+        }
         if (!signal.aborted) return adapter.run(activeCtx);
       })();
       await createdHandle.run;
       if (!settled && !signal.aborted) ctx.emit({ type: 'completed', finalText: '' });
     } catch (error) {
-      if (!signal.aborted) {
-        const message = error instanceof Error ? error.message : String(error);
+      if (!signal.aborted && !settled) {
+        const message = formatTaskError(error);
+        console.error(`[l2y-server] Task error (${task.agent}, task=${taskId}):`, error);
+        const partialMsg = persistPartialDraft('failed');
+        settled = true;
         const errArtifactIds = handle?.pendingOutputArtifactIds.splice(0) ?? [];
         const allArtifactIds = handle ? [...handle.allOutputArtifactIds] : [];
         const errMsg = this.repos.messages.create({
@@ -1585,74 +1713,128 @@ export class RoomHub {
         updateTaskStatus({
           status: 'failed',
           error: message,
+          ...(partialMsg?.content ? { summary: partialMsg.content.slice(0, 200) } : {}),
           outputArtifactIds: allArtifactIds,
           finishedAt: Date.now(),
         });
       }
     } finally {
+      if (signal.aborted && !settled) {
+        const partialMsg = persistPartialDraft('cancelled');
+        if (partialMsg?.content || handle?.allOutputArtifactIds.length) {
+          this.repos.tasks.update(taskId, {
+            ...(partialMsg?.content ? { summary: partialMsg.content.slice(0, 200) } : {}),
+            ...(handle?.allOutputArtifactIds.length
+              ? { outputArtifactIds: [...handle.allOutputArtifactIds] }
+              : {}),
+          });
+        }
+      }
       settled = true;
       this.approvals.denyAllForTask(taskId);
-      ctx?.baseline?.cleanup();
-      if (signal.aborted && handle?.allOutputArtifactIds.length) {
-        updateTaskStatus({ outputArtifactIds: [...handle.allOutputArtifactIds] });
+      if (handle) handle.closing = true;
+      let uncertain = false;
+      try {
+        if (handle && completedNormally && !signal.aborted) {
+          uncertain = await handle.receipts.finish(task, this.repos, signal);
+        }
+        const baseline = ctx?.baseline;
+        if (pendingHandoff && !signal.aborted && completedNormally && !askedQuestions && baseline) {
+          const existingArts = pendingHandoff.artifactIds.length > 0
+            ? this.repos.artifacts.listByIds(pendingHandoff.artifactIds)
+            : [];
+          const hasDiffArtifact = existingArts.some(
+            (a) => a.roomId === task.roomId && (a.type === 'git_diff' || a.type === 'file_snapshot'),
+          );
+          if (
+            !hasDiffArtifact
+            && ((baseline.kind === 'git' && baseline.finalSnapshot === undefined) || baseline.kind === 'non_git')
+          ) {
+            const fallbackDiff = await this.artifacts.captureGitDiff(
+              task.roomId,
+              taskId,
+              task.agent,
+              normalizedWorkspace,
+              baseline,
+            );
+            if (fallbackDiff) {
+              pendingHandoff.artifactIds = Array.from(
+                new Set([...pendingHandoff.artifactIds, fallbackDiff.id]),
+              );
+              const existingOut = this.repos.tasks.getById(taskId)?.outputArtifactIds ?? [];
+              updateTaskStatus({
+                outputArtifactIds: Array.from(new Set([...existingOut, fallbackDiff.id])),
+              });
+            }
+          }
+        }
+        if (baseline?.kind === 'git') {
+          const snapshot = await this.artifacts.finishGitSnapshot(baseline);
+          if (snapshot) {
+            if (signal.aborted) this.repos.tasks.update(taskId, snapshot);
+            else updateTaskStatus(snapshot);
+          }
+        }
+      } catch (error) {
+        uncertain = true;
+        console.error('[l2y-server] Task finalization failed:', error);
+      } finally {
+        this.workspaceLocks.release(taskId);
+        this.runningTasks.delete(taskId);
+        this.activeRoomIds.delete(task.roomId);
+        resolveDone?.();
+        ctx?.baseline?.cleanup();
       }
-      this.workspaceLocks.release(taskId);
-      this.runningTasks.delete(taskId);
-      this.activeRoomIds.delete(task.roomId);
       if (blockedFeedback && !signal.aborted) {
         this.emitSystemFeedback(task.roomId, blockedFeedback, taskId);
       }
-      let handoffStarted = false;
-      if (pendingHandoff && !signal.aborted) {
-        handoffStarted = Boolean(this.dispatchHandoffTask(task.roomId, pendingHandoff));
-      }
-      if (
-        !handoffStarted
-        && !signal.aborted
-        && completedNormally
-        && !askedQuestions
-        && !this.suppressAutoDrainRooms.has(task.roomId)
-      ) {
-        const undelivered = handle?.pendingSteers.filter((entry) => entry.status === 'not_delivered') ?? [];
-        if (undelivered.length > 0) {
-          const fallbackSteer = undelivered[0];
-          try {
-            this.dispatchForExistingUserMessage(task.roomId, fallbackSteer.userMessage, fallbackSteer);
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : String(error);
-            this.emitSystemFeedback(task.roomId, `引导消息未能自动续接发送：${reason}`);
-          }
-        } else {
-          this.drainNextQueuedMessage(task.roomId);
-        }
+      if (!signal.aborted && completedNormally && !askedQuestions && !this.suppressAutoDrainRooms.has(task.roomId)) {
+        const brake = pendingHandoff
+          ? evaluateHandoffBrake(this.repos, taskId, pendingHandoff)
+          : undefined;
+        this.advanceRoom(task.roomId, pendingHandoff, uncertain, brake);
       }
     }
   }
 
-  private drainNextQueuedMessage(roomId: string): void {
-    if (this.isRoomBusy(roomId)) return;
-    const next = this.repos.queuedMessages.peekFirst(roomId);
-    if (!next) return;
-
-    this.repos.queuedMessages.delete(next.item.id);
-    this.emitQueueUpdated(roomId);
-
-    try {
-      this.dispatchMessage(roomId, {
-        content: next.item.content,
-        targetAgent: next.item.targetAgent,
-        customAgentId: next.item.customAgentId,
-        inputArtifactIds: next.item.inputArtifactIds,
+  private advanceRoom(
+    roomId: string,
+    handoff?: AgentHandoff,
+    uncertain = false,
+    brake?: HandoffBrakeDecision,
+  ): void {
+    const next = this.continuations.next(roomId, handoff, uncertain, brake?.reason);
+    if (handoff && next?.kind !== 'handoff') {
+      this.bus.emit(roomId, {
+        type: 'handoffs_updated',
+        roomId,
+        paused: this.repos.tasks.pausedHandoffs(roomId),
       });
+    }
+    if (uncertain) {
+      this.emitSystemFeedback(roomId, '无法确认任务收尾或引导投递结果，请检查消息后再继续。');
+    } else if (brake && !next) {
+      this.emitSystemFeedback(roomId, brake.message, handoff?.sourceTaskId);
+    }
+    if (!next || this.isRoomBusy(roomId) || this.sendNowInFlightRooms.has(roomId)) return;
+    try {
+      if (next.kind === 'queue') this.dispatchQueuedRowNow(roomId, next.id);
+      else if (next.kind === 'steer') this.dispatchDeferredSteer(roomId, next);
+      else this.dispatchHandoffTask(roomId, next.handoff);
     } catch (error) {
-      this.repos.queuedMessages.restore(next.item, next.position);
-      this.emitQueueUpdated(roomId);
       const reason = error instanceof Error ? error.message : String(error);
-      this.emitSystemFeedback(roomId, `排队消息未能自动发送：${reason}`);
+      const label = next.kind === 'queue' ? '排队消息未能自动发送' : '引导消息未能自动续接发送';
+      this.emitSystemFeedback(roomId, `${label}：${reason}`);
     }
   }
 
-  dispatchHandoffTask(roomId: string, handoff: AgentHandoff): Task | undefined {
+  resumeHandoff(roomId: string, sourceTaskId: string): Task | undefined {
+    if (this.isRoomBusy(roomId) || this.sendNowInFlightRooms.has(roomId)) return;
+    const handoff = this.continuations.resumable(roomId, sourceTaskId, this.getMaxHandoffs());
+    if (handoff) return this.dispatchHandoffTask(roomId, handoff, true);
+  }
+
+  dispatchHandoffTask(roomId: string, handoff: AgentHandoff, resume = false): Task | undefined {
     const dedupeKey = `${handoff.sourceTaskId}:${handoff.sourceMessageId}`;
     if (
       this.dispatchedHandoffs.has(dedupeKey)
@@ -1770,9 +1952,10 @@ export class RoomHub {
         ...handoff,
         contextMessageIds: scopedContextIds,
         artifactIds: scopedArtifactIds,
+        ...(resume ? { resumedByUser: true } : {}),
       };
 
-      const nextTask: Task = this.repos.tasks.create({
+      const draft: Task = {
         id: nextTaskId,
         roomId,
         agent: handoff.targetAgent,
@@ -1785,9 +1968,19 @@ export class RoomHub {
         round: nextRound,
         outputArtifactIds: [],
         startedAt: Date.now(),
-      });
+      };
+      const nextTask = resume
+        ? this.repos.tasks.createContinuation(draft, { pausedTaskId: handoff.sourceTaskId })
+        : this.repos.tasks.create(draft);
 
       this.dispatchedHandoffs.add(dedupeKey);
+      if (resume) {
+        this.bus.emit(roomId, {
+          type: 'handoffs_updated',
+          roomId,
+          paused: this.repos.tasks.pausedHandoffs(roomId),
+        });
+      }
       this.bus.emit(roomId, { type: 'task_updated', task: nextTask });
       void this.executeTask(nextTask, { handoffDepth: scopedHandoff.depth });
       return nextTask;

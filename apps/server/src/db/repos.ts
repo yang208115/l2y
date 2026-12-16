@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   type AcpMessageRecord,
   type AgentHandoff,
+  AgentHandoffSchema,
   type AgentKind,
   type AgentTokenStats,
   type ApprovalRequest,
@@ -25,6 +26,9 @@ import {
   type MemoryScope,
   type MemorySource,
   type MessageSegment,
+  type PausedHandoff,
+  type PausedHandoffReason,
+  PausedHandoffReasonSchema,
   type Persona,
   type ProviderKind,
   type QueuedMessage,
@@ -212,6 +216,11 @@ interface TaskRow {
   external_session_id: string | null;
   usage_json: string | null;
   handoff_json: string | null;
+  tree_before: string | null;
+  tree_after: string | null;
+  head_before: string | null;
+  head_after: string | null;
+  tree_complete: number | null;
   status: string;
   round: number;
   summary: string | null;
@@ -485,6 +494,11 @@ function mapTask(row: TaskRow): Task {
     externalSessionId: row.external_session_id ?? undefined,
     ...(usage ? { usage } : {}),
     handoff: row.handoff_json ? (JSON.parse(row.handoff_json) as AgentHandoff) : undefined,
+    treeBefore: row.tree_before ?? undefined,
+    treeAfter: row.tree_after ?? undefined,
+    headBefore: row.head_before ?? undefined,
+    headAfter: row.head_after ?? undefined,
+    treeComplete: row.tree_complete == null ? undefined : row.tree_complete === 1,
     status: row.status as TaskStatus,
     round: row.round,
     summary: row.summary ?? undefined,
@@ -1175,6 +1189,16 @@ export class AcpMessageRepo {
     return rows.map(mapAcpMessage);
   }
 
+  listUsageUpdatesByTask(taskId: string, limit = 500): AcpMessageRecord[] {
+    const clamped = Math.min(Math.max(1, limit), 2000);
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM acp_messages WHERE task_id = ? AND session_update = 'usage_update' ORDER BY id ASC LIMIT ?",
+      )
+      .all(taskId, clamped) as AcpMessageRow[];
+    return rows.map(mapAcpMessage);
+  }
+
   findExitPlansByRoom(roomId: string): Map<string, string> {
     const rows = this.db
       .prepare(`
@@ -1321,6 +1345,14 @@ export interface UpdateTaskResult {
   transitioned: boolean;
 }
 
+function snapshotValues(task: Task) {
+  return [
+    task.treeBefore ?? null, task.treeAfter ?? null,
+    task.headBefore ?? null, task.headAfter ?? null,
+    task.treeComplete == null ? null : Number(task.treeComplete),
+  ];
+}
+
 export class TaskRepo {
   constructor(private readonly db: SqliteDb) {}
 
@@ -1345,6 +1377,65 @@ export class TaskRepo {
     return row ? mapTask(row) : undefined;
   }
 
+  // Keep the original user message and its task binding; never synthesize another chat turn.
+  deferSteer(roomId: string, messageId: string, sourceTaskId: string): void {
+    this.db.prepare(`UPDATE messages SET deferred_steer_task_id = ?
+      WHERE id = ? AND room_id = ? AND sender_type = 'user'`).run(sourceTaskId, messageId, roomId);
+  }
+
+  nextSteer(roomId: string) {
+    const row = this.db.prepare(`SELECT m.id, t.custom_agent_id, t.workspace_path FROM messages m
+      JOIN tasks t ON t.id = m.deferred_steer_task_id AND t.room_id = m.room_id
+      WHERE m.room_id = ? AND m.sender_type = 'user' AND t.status = 'completed'
+      ORDER BY m.rowid LIMIT 1`).get(roomId) as
+      | { id: string; custom_agent_id: string | null; workspace_path: string }
+      | undefined;
+    return row && { id: row.id, customAgentId: row.custom_agent_id ?? undefined, workspacePath: row.workspace_path };
+  }
+
+  clearDeferredSteer(roomId: string, messageId: string): boolean {
+    return this.db.prepare(`UPDATE messages SET deferred_steer_task_id = NULL
+      WHERE room_id = ? AND id = ? AND deferred_steer_task_id IS NOT NULL`).run(roomId, messageId).changes === 1;
+  }
+
+  pauseHandoff(roomId: string, handoff: AgentHandoff, reason: PausedHandoffReason): void {
+    this.db.prepare(`UPDATE tasks SET paused_handoff_json = ?
+      WHERE room_id = ? AND id = ? AND status = 'completed'`).run(
+      JSON.stringify({ handoff, reason }), roomId, handoff.sourceTaskId,
+    );
+  }
+
+  pausedHandoffs(roomId: string): PausedHandoff[] {
+    const rows = this.db.prepare(`SELECT paused_handoff_json FROM tasks
+      WHERE room_id = ? AND paused_handoff_json IS NOT NULL ORDER BY rowid`).all(roomId) as
+      Array<{ paused_handoff_json: string }>;
+    return rows.map((row) => {
+      const { handoff, reason } = JSON.parse(row.paused_handoff_json);
+      return {
+        handoff: AgentHandoffSchema.parse(handoff),
+        reason: PausedHandoffReasonSchema.catch('uncertain').parse(reason),
+      };
+    });
+  }
+
+  discardHandoff(roomId: string, sourceTaskId: string): boolean {
+    return this.db.prepare(`UPDATE tasks SET paused_handoff_json = NULL
+      WHERE room_id = ? AND id = ? AND paused_handoff_json IS NOT NULL`).run(roomId, sourceTaskId).changes === 1;
+  }
+
+  // Consume and create in the same transaction. A failed insert leaves the continuation intact.
+  createContinuation(task: Task, source: { steerId: string } | { pausedTaskId: string }): Task {
+    return this.db.transaction(() => {
+      const consumed = 'steerId' in source
+        ? this.db.prepare(`UPDATE messages SET deferred_steer_task_id = NULL
+            WHERE room_id = ? AND id = ? AND deferred_steer_task_id IS NOT NULL`)
+          .run(task.roomId, source.steerId).changes === 1
+        : this.discardHandoff(task.roomId, source.pausedTaskId);
+      if (!consumed) throw new Error('Continuation is no longer pending.');
+      return this.create(task);
+    })();
+  }
+
   findByHandoffSource(sourceTaskId: string, sourceMessageId: string): Task | undefined {
     const row = this.db
       .prepare(
@@ -1367,8 +1458,8 @@ export class TaskRepo {
     this.db
       .prepare(`
         INSERT INTO tasks (
-          id, room_id, agent, custom_agent_id, workspace_path, prompt, input_artifact_ids_json, external_session_id, usage_json, handoff_json, status, round, summary, error, output_artifact_ids_json, started_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, room_id, agent, custom_agent_id, workspace_path, prompt, input_artifact_ids_json, external_session_id, usage_json, handoff_json, tree_before, tree_after, head_before, head_after, tree_complete, status, round, summary, error, output_artifact_ids_json, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         task.id,
@@ -1381,6 +1472,7 @@ export class TaskRepo {
         task.externalSessionId ?? null,
         task.usage ? JSON.stringify(task.usage) : null,
         task.handoff ? JSON.stringify(task.handoff) : null,
+        ...snapshotValues(task),
         task.status,
         task.round,
         task.summary ?? null,
@@ -1400,12 +1492,13 @@ export class TaskRepo {
     this.db
       .prepare(`
         UPDATE tasks
-        SET external_session_id = ?, usage_json = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
+        SET external_session_id = ?, usage_json = ?, tree_before = ?, tree_after = ?, head_before = ?, head_after = ?, tree_complete = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
         WHERE id = ?
       `)
       .run(
         updated.externalSessionId ?? null,
         updated.usage ? JSON.stringify(updated.usage) : null,
+        ...snapshotValues(updated),
         updated.status,
         updated.summary ?? null,
         updated.error ?? null,
@@ -1425,12 +1518,13 @@ export class TaskRepo {
       const res = this.db
         .prepare(`
           UPDATE tasks
-          SET external_session_id = ?, usage_json = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
+          SET external_session_id = ?, usage_json = ?, tree_before = ?, tree_after = ?, head_before = ?, head_after = ?, tree_complete = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
           WHERE id = ? AND status IN ('queued', 'running', 'waiting_approval')
         `)
         .run(
           updated.externalSessionId ?? null,
           updated.usage ? JSON.stringify(updated.usage) : null,
+          ...snapshotValues(updated),
           updated.status,
           updated.summary ?? null,
           updated.error ?? null,

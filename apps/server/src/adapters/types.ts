@@ -25,11 +25,40 @@ export interface HandoffContentReference {
   includedChars: number;
 }
 
+export interface HandoffCommandEvidence {
+  toolName: string;
+  status: 'completed' | 'error';
+  inputSummary?: string;
+  outputSummary?: string;
+}
+
+export interface HandoffEvidence {
+  workspaceState: 'changed' | 'unchanged' | 'non_git' | 'unavailable';
+  treeBefore?: string;
+  treeAfter?: string;
+  headBefore?: string;
+  headAfter?: string;
+  treeComplete?: boolean;
+  diffArtifacts: Array<{
+    id: string;
+    type: 'git_diff' | 'file_snapshot';
+    title: string;
+    summary: string;
+  }>;
+  commandLogArtifacts: Array<{
+    id: string;
+    title: string;
+    summary: string;
+  }>;
+  commandCalls: HandoffCommandEvidence[];
+}
+
 export interface ResolvedHandoffContext {
   handoff: AgentHandoff;
   sourceMessage?: ChatMessage;
   contextMessages: ChatMessage[];
   overflowRef?: HandoffContentReference;
+  evidence?: HandoffEvidence;
 }
 
 export interface AdapterRunContext {

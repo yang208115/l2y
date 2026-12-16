@@ -243,6 +243,7 @@ export function initDatabase(config: AppConfig): SqliteDb {
       tool_calls_json: 'TEXT',
       segments_json: 'TEXT',
       questions_json: 'TEXT',
+      deferred_steer_task_id: 'TEXT',
     })) {
       if (!columns.some((column) => column.name === name)) {
         db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
@@ -353,8 +354,18 @@ export function initDatabase(config: AppConfig): SqliteDb {
       db.exec("ALTER TABLE rooms ADD COLUMN title_source TEXT NOT NULL DEFAULT 'first_message'");
     }
     const taskColumns = db.pragma('table_info(tasks)') as Array<{ name: string }>;
-    if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'handoff_json')) {
-      db.exec('ALTER TABLE tasks ADD COLUMN handoff_json TEXT');
+    for (const [name, type] of Object.entries({
+      handoff_json: 'TEXT',
+      paused_handoff_json: 'TEXT',
+      tree_before: 'TEXT',
+      tree_after: 'TEXT',
+      head_before: 'TEXT',
+      head_after: 'TEXT',
+      tree_complete: 'INTEGER',
+    })) {
+      if (!taskColumns.some((column) => column.name === name)) {
+        db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
+      }
     }
     if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'custom_agent_id')) {
       db.exec('ALTER TABLE tasks ADD COLUMN custom_agent_id TEXT');

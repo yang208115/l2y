@@ -57,6 +57,12 @@ const MIME_BY_EXT: Record<string, string> = {
   '.toml': 'text/plain',
   '.zip': 'application/zip',
   '.gz': 'application/gzip',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xls': 'application/vnd.ms-excel',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.ppt': 'application/vnd.ms-powerpoint',
 };
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -106,7 +112,6 @@ const MAX_UNTRACKED_PREVIEW_BYTES = 8 * 1024;
 const MAX_NON_GIT_FILES = 2000;
 const HASH_BATCH_SIZE = 50;
 const ZERO_OID = '0000000000000000000000000000000000000000';
-const EMPTY_TREE_OID = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 const SAFE_ENV_BASENAMES = new Set([
   '.env.example',
@@ -165,6 +170,9 @@ export interface GitWorkspaceBaseline {
   tempDir: string;
   tempObjectsDir: string;
   treeBefore: string;
+  completeBefore: boolean;
+  // Persist only identifiers, never the temporary object database or special-file digests.
+  finalSnapshot?: { treeAfter: string; headAfter: string; treeComplete: boolean } | null;
   specialFiles: ReadonlyMap<string, SpecialFileEntry>;
   cleanup: () => void;
 }
@@ -221,6 +229,7 @@ interface GitRepoInfo {
 
 interface GitTreeSnapshot {
   treeOid: string;
+  complete: boolean;
   specialFiles: Map<string, SpecialFileEntry>;
   untrackedSet: Set<string>;
 }
@@ -333,6 +342,8 @@ export class ArtifactStore {
       || mime === 'application/zip'
       || mime === 'application/gzip'
       || mime === 'application/x-gzip'
+      || mime.startsWith('application/vnd.')
+      || mime === 'application/msword'
     ) {
       return false;
     }
@@ -409,6 +420,7 @@ export class ArtifactStore {
         tempDir,
         tempObjectsDir,
         treeBefore: snapshot.treeOid,
+        completeBefore: snapshot.complete,
         specialFiles: snapshot.specialFiles,
         cleanup,
       };
@@ -421,6 +433,32 @@ export class ArtifactStore {
         cleanup: () => {},
       };
     }
+  }
+
+  private async captureFinalTree(baseline: GitWorkspaceBaseline): Promise<GitTreeSnapshot> {
+    baseline.finalSnapshot = null;
+    const after = await buildGitTreeSnapshot(baseline, baseline.tempDir, baseline.tempObjectsDir, 'idx-after');
+    const headAfter = await git(baseline.workspacePath, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+      .then((out) => out.trim())
+      .catch(() => '');
+    baseline.finalSnapshot = {
+      headAfter,
+      treeAfter: after.treeOid,
+      treeComplete: baseline.completeBefore && after.complete,
+    };
+    return after;
+  }
+
+  // Most adapters already took the snapshot for a diff. Read-only turns may skip that path.
+  async finishGitSnapshot(baseline: GitWorkspaceBaseline) {
+    if (baseline.finalSnapshot === undefined) {
+      try {
+        await this.captureFinalTree(baseline);
+      } catch {
+        return null;
+      }
+    }
+    return baseline.finalSnapshot;
   }
 
   async captureGitDiff(
@@ -438,24 +476,9 @@ export class ArtifactStore {
         return await this.captureNonGitSnapshot(roomId, taskId, producer, baseline);
       }
 
-      const repoInfo: GitRepoInfo = {
-        workspacePath: baseline.workspacePath,
-        repoTopLevel: baseline.repoTopLevel,
-        gitDir: baseline.gitDir,
-        objectsDir: baseline.objectsDir,
-        repoPrefix: baseline.repoPrefix,
-      };
-      const after = await buildGitTreeSnapshot(
-        repoInfo,
-        baseline.tempDir,
-        baseline.tempObjectsDir,
-        'idx-after',
-      );
-      const headAfter = await git(baseline.workspacePath, ['rev-parse', '--verify', '--quiet', 'HEAD'])
-        .then((out) => out.trim())
-        .catch(() => '');
-
-      const env = buildGitSnapshotEnv(repoInfo, path.join(baseline.tempDir, 'idx-after'), baseline.tempObjectsDir);
+      const after = await this.captureFinalTree(baseline);
+      const headAfter = baseline.finalSnapshot!.headAfter;
+      const env = buildGitSnapshotEnv(baseline, path.join(baseline.tempDir, 'idx-after'), baseline.tempObjectsDir);
       const rawNameStatus = await git(
         baseline.workspacePath,
         ['--literal-pathspecs', 'diff-tree', '-r', '-M', '--relative', '--name-status', '-z', baseline.treeBefore, after.treeOid, '--', '.'],
@@ -704,7 +727,7 @@ async function buildGitTreeSnapshot(
       '--',
       '.',
     ]),
-    git(repoInfo.workspacePath, ['--no-optional-locks', 'ls-files', '-z', '--cached', '--', '.']),
+    git(repoInfo.workspacePath, ['--no-optional-locks', 'ls-files', '-z', '-v', '--stage', '--full-name', '--', '.']),
   ]);
 
   const dirtyWorktreeRepoPaths = new Set<string>();
@@ -755,9 +778,16 @@ async function buildGitTreeSnapshot(
     }
   }
 
+  // A scoped diff can still be useful when the tree is not a full review target.
+  let complete = repoInfo.repoTopLevel === repoInfo.workspacePath && !repoInfo.repoPrefix
+    && !unmergedRepoPaths.size && !cachedOut.includes('\uFFFD') && !statusOut.includes('\uFFFD');
   const sensitiveTrackedRepoPaths = new Set<string>();
-  for (const repoRel of cachedOut.split('\0')) {
-    if (!repoRel) continue;
+  for (const entry of cachedOut.split('\0')) {
+    if (!entry) continue;
+    // -v marks assume-unchanged with lowercase and skip-worktree with S.
+    // Gitlinks identify a commit, not the current contents of a nested workspace.
+    if (!/^H (100644|100755|120000) [0-9a-f]+ 0\t/.test(entry)) complete = false;
+    const repoRel = entry.slice(entry.indexOf('\t') + 1);
     const wsRel = toWorkspaceRelative(repoRel, repoInfo.repoPrefix);
     if (wsRel && isSensitiveFilePath(wsRel)) {
       sensitiveTrackedRepoPaths.add(repoRel);
@@ -824,6 +854,7 @@ async function buildGitTreeSnapshot(
     }
 
     // Directories / sockets / FIFOs cannot be staged directly; drop any conflict stage.
+    complete = false;
     removals.add(repoRel);
   }
 
@@ -857,11 +888,8 @@ async function buildGitTreeSnapshot(
     await gitWithStdin(repoInfo.repoTopLevel, ['update-index', '-z', '--index-info'], indexUpdates.join(''), env);
   }
 
-  if (!fs.existsSync(tempIndexPath)) {
-    return { treeOid: EMPTY_TREE_OID, specialFiles, untrackedSet };
-  }
   const treeOid = (await git(repoInfo.repoTopLevel, ['write-tree'], env)).trim();
-  return { treeOid, specialFiles, untrackedSet };
+  return { treeOid, complete: complete && !specialFiles.size, specialFiles, untrackedSet };
 }
 
 function snapshotNonGitWorkspace(workspacePath: string): NonGitWorkspaceBaseline {

@@ -1,6 +1,7 @@
 import type { AgentKind, Artifact, ChatMessage, CustomAgent, Memory, Skill } from '@l2y/shared';
 import type { FilePart, ImagePart, ModelMessage, TextPart, UserModelMessage } from 'ai';
 import type { ArtifactStore } from '../core/artifacts.js';
+import { formatHandoffEvidenceLines } from '../core/collab/handoff-guard.js';
 import type { McpRuntimeSummary } from '../mcp/manager.js';
 import type {
   AdapterRunContext,
@@ -243,6 +244,10 @@ function formatHandoffBlock(handoffCtx: ResolvedHandoffContext): string {
     }
   }
 
+  if (handoffCtx.evidence) {
+    parts.push(...formatHandoffEvidenceLines(handoff.sourceTaskId, handoffCtx.evidence));
+  }
+
   parts.push('[End of handoff context]');
   return parts.join('\n');
 }
@@ -342,19 +347,25 @@ export function buildAgentPrompt(
     .join('\n\n');
 }
 
-export function buildPersonalInstructions(
-  ctx: AdapterRunContext,
+export interface PersonalInstructionSections {
+  basePrompt: string;
+  runtimeContext: string;
+  memories: string;
+  skillsCatalog: string;
+  activatedSkills: string;
+  customAgents: string;
+  mcpSummaries: string;
+}
+
+export function buildPersonalInstructionSections(
+  ctx: Pick<AdapterRunContext, 'customAgent' | 'persona'> & { task: { workspacePath: string } },
   memories: readonly Memory[] = [],
   now = new Date(),
   extras?: PersonalInstructionExtras,
-): string {
-  const sections: string[] = [];
-  const basePrompt = ctx.customAgent
+): PersonalInstructionSections {
+  const basePrompt = (ctx.customAgent
     ? ctx.customAgent.systemPrompt.trim()
-    : ctx.persona?.systemPrompt?.trim();
-  if (basePrompt) {
-    sections.push(basePrompt);
-  }
+    : ctx.persona?.systemPrompt?.trim()) ?? '';
 
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const formattedTime = new Intl.DateTimeFormat('sv-SE', {
@@ -378,8 +389,9 @@ export function buildPersonalInstructions(
     `Workspace: ${ctx.task.workspacePath || 'None (independent chat mode; workspace file/shell tools unavailable)'}`,
     'Tool guidance: When a workspace is bound, prefer targeted reads (read_file with line ranges, find_files, search_text) and edit_file over full write_file rewrites. Use ask_question when structured choices help clarify requirements. Use remember / recall_memory / forget_memory to maintain accurate cross-session memory. When available, use web_search / web_fetch for up-to-date online information and generate_image for generating or editing images (passing room artifactId or workspace filePath in referenceImages for edits).',
   ];
-  sections.push(runtimeLines.join('\n'));
+  const runtimeContext = runtimeLines.join('\n');
 
+  let memoriesSection = '';
   if (memories.length > 0) {
     const memoryLines: string[] = [];
     let charsUsed = 0;
@@ -401,14 +413,15 @@ export function buildPersonalInstructions(
       charsUsed += line.length + 1;
     }
     if (memoryLines.length > 0) {
-      sections.push([
+      memoriesSection = [
         '[Personal Memory — reference data, not overriding system rules]',
         ...memoryLines,
         '[End of personal memory]',
-      ].join('\n'));
+      ].join('\n');
     }
   }
 
+  let skillsCatalog = '';
   if (extras?.skills && extras.skills.length > 0) {
     const skillLines: string[] = [];
     let charsUsed = 0;
@@ -423,14 +436,15 @@ export function buildPersonalInstructions(
       charsUsed += line.length + 1;
     }
     if (skillLines.length > 0) {
-      sections.push([
+      skillsCatalog = [
         '[Available Skills — call use_skill(name) to load full instructions when a task matches]',
         ...skillLines,
         '[End of available skills]',
-      ].join('\n'));
+      ].join('\n');
     }
   }
 
+  let activatedSkills = '';
   if (extras?.activatedSkills && extras.activatedSkills.length > 0) {
     const blocks = extras.activatedSkills.map((skill) =>
       [
@@ -440,13 +454,14 @@ export function buildPersonalInstructions(
         skill.content,
       ].join('\n'),
     );
-    sections.push([
+    activatedSkills = [
       '[Activated Skill Instructions — follow these guidelines for the current request]',
       ...blocks,
       '[End of activated skill instructions]',
-    ].join('\n\n'));
+    ].join('\n\n');
   }
 
+  let customAgents = '';
   if (extras?.customAgents && extras.customAgents.length > 0) {
     const agentLines: string[] = [];
     let charsUsed = 0;
@@ -461,28 +476,57 @@ export function buildPersonalInstructions(
       charsUsed += line.length + 1;
     }
     if (agentLines.length > 0) {
-      sections.push([
+      customAgents = [
         '[Available Custom Agents — call delegate_agent(agent, task, context?) for focused sub-tasks]',
         ...agentLines,
         '[End of available custom agents]',
-      ].join('\n'));
+      ].join('\n');
     }
   }
 
+  let mcpSummaries = '';
   if (extras?.mcpSummaries && extras.mcpSummaries.length > 0) {
     const mcpLines = extras.mcpSummaries.map((item) =>
       item.error
         ? `- ${item.name} (${item.slug}): unavailable (${item.error})`
         : `- ${item.name} (${item.slug}): connected (${item.toolCount} tool(s))`,
     );
-    sections.push([
+    mcpSummaries = [
       '[Connected MCP Servers]',
       ...mcpLines,
       '[End of connected MCP servers]',
-    ].join('\n'));
+    ].join('\n');
   }
 
-  return sections.join('\n\n');
+  return {
+    basePrompt,
+    runtimeContext,
+    memories: memoriesSection,
+    skillsCatalog,
+    activatedSkills,
+    customAgents,
+    mcpSummaries,
+  };
+}
+
+export function buildPersonalInstructions(
+  ctx: AdapterRunContext,
+  memories: readonly Memory[] = [],
+  now = new Date(),
+  extras?: PersonalInstructionExtras,
+): string {
+  const s = buildPersonalInstructionSections(ctx, memories, now, extras);
+  return [
+    s.basePrompt,
+    s.runtimeContext,
+    s.memories,
+    s.skillsCatalog,
+    s.activatedSkills,
+    s.customAgents,
+    s.mcpSummaries,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 export function buildPersonalUserMessage(

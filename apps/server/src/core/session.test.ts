@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,9 +8,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   advanceDraft,
   finalizeDraftSegments,
+  finalizePartialDraft,
+  partitionTurnSegments,
+  resolveCompletedText,
   splitDraftAtSteer,
   startDraft,
+  stripCodexDirectives,
   type ChatMessage,
+  type MessageSegment,
   type Room,
   type RoomStreamEvent,
 } from '@l2y/shared';
@@ -34,9 +40,9 @@ import { createWorkspaceRoutes } from '../routes/workspaces.js';
 import { ApprovalGate } from './approvals.js';
 import { ArtifactStore } from './artifacts.js';
 import { RoomEventBus } from './events.js';
-import { RoomHub } from './hub.js';
+import { formatTaskError, RoomHub } from './hub.js';
 
-function setup(t: TestContext) {
+function setup(t: TestContext, persistent = false) {
   const { workspacePath, ctx } = fixture(t, 'personal');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-session-data-'));
   const artifactsDir = path.join(dataDir, 'artifacts');
@@ -1466,7 +1472,7 @@ test('advanceDraft handles tool_output append/replace/tail-truncation, steps_upd
   ]);
 });
 
-test('queued messages persist in FIFO order, emit queue_updated, wait for handoffs, and auto-drain sequentially', async (t) => {
+test('queued messages drain FIFO before a handoff, which waits for explicit single-use resume', async (t) => {
   const { repos, adapters, bus, hub, app, store, workspacePath } = setup(t);
   const room = repos.rooms.create(
     { title: 'QueueDrain', workspacePath, participants: ['personal', 'codex', 'agy'] },
@@ -1574,17 +1580,28 @@ test('queued messages persist in FIFO order, emit queue_updated, wait for handof
     assert.equal(hub.listQueuedMessages(room.id).length, 0);
   });
 
+  assert.equal(handoffSeen, false);
+  const url = `/api/rooms/${room.id}/handoffs`;
+  const paused = repos.tasks.pausedHandoffs(room.id);
+  assert.equal(paused.length, 1);
+  assert.equal(paused[0].reason, 'queue');
+  assert.deepEqual(await (await app.request(url)).json(), { paused });
+  const resume = `${url}/${paused[0].handoff.sourceTaskId}/resume`;
+  assert.equal((await app.request(resume, { method: 'POST' })).status, 201);
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+  assert.equal((await app.request(resume, { method: 'POST' })).status, 409);
+  assert.deepEqual(repos.tasks.pausedHandoffs(room.id), []);
   assert.equal(handoffSeen, true);
   assert.deepEqual(
     repos.messages.listByRoom(room.id).map((m) => [m.senderType, m.content, m.artifactIds]),
     [
       ['user', '@codex start', []],
       ['codex', 'codex-done\n@agy handoff-step', []],
-      ['agy', 'agy-handoff-done', []],
       ['user', 'follow-up 1', [attachment.id]],
       ['codex', `codex-reply:follow-up 1:${attachment.id}`, []],
       ['user', '@agy follow-up 2', []],
       ['agy', 'agy-reply:@agy follow-up 2:', []],
+      ['agy', 'agy-handoff-done', []],
     ],
   );
 
@@ -2785,4 +2802,572 @@ test('tasks migration adds usage_json, backfills historical Agy usage from acp_m
 
   assert.equal(stats.recentTasks.length, 4);
   assert.equal(stats.recentTasks[0].agent, 'agy');
+});
+
+test('finalizePartialDraft closes reasoning, settles running tools, and returns null when empty', () => {
+  const emptyDraft = startDraft({
+    id: 't-empty',
+    roomId: 'r1',
+    agent: 'personal',
+    workspacePath: '',
+    prompt: 'hi',
+    inputArtifactIds: [],
+    status: 'running',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1000,
+  });
+  assert.equal(finalizePartialDraft(emptyDraft, 1500), null);
+
+  let draft = startDraft({
+    id: 't-partial',
+    roomId: 'r1',
+    agent: 'personal',
+    workspacePath: '/tmp/ws',
+    prompt: 'check',
+    inputArtifactIds: [],
+    status: 'running',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1000,
+  });
+  draft = advanceDraft(draft, { type: 'reasoning_delta', delta: 'Thinking step' }, 1100);
+  draft = advanceDraft(
+    draft,
+    { type: 'tool_start', toolCallId: 'c1', toolName: 'read_file', input: { Path: 'a.ts' } },
+    1200,
+  );
+  draft = advanceDraft(
+    draft,
+    { type: 'tool_end', toolCallId: 'c1', toolName: 'read_file', outputSummary: 'file body' },
+    1250,
+  );
+  draft = advanceDraft(draft, { type: 'text_delta', delta: 'Partial answer' }, 1300);
+  draft = advanceDraft(
+    draft,
+    { type: 'tool_start', toolCallId: 'c2', toolName: 'run_command', input: { CommandLine: 'pnpm test' } },
+    1350,
+  );
+  draft = advanceDraft(
+    draft,
+    { type: 'tool_start', toolCallId: 'c3', toolName: 'search_text', input: { Query: 'foo' } },
+    1360,
+  );
+  draft = advanceDraft(
+    draft,
+    { type: 'tool_output', toolCallId: 'c3', toolName: 'search_text', output: 'line 1', mode: 'replace' },
+    1370,
+  );
+  // Active trailing reasoning stays open until finalizePartialDraft closes it
+  draft = advanceDraft(draft, { type: 'reasoning_delta', delta: 'Wait' }, 1400);
+
+  const partial = finalizePartialDraft(draft, 1600, {
+    interruptedToolNote: '任务异常中断，工具未完成',
+  });
+  assert.ok(partial);
+  assert.equal(partial.content, 'Partial answer');
+  assert.equal(partial.reasoning, 'Thinking step\n\nWait');
+  assert.equal(partial.reasoningDurationMs, 300);
+  assert.equal(partial.toolCalls?.length, 3);
+  assert.deepEqual(
+    partial.toolCalls?.map((c) => [c.toolCallId, c.status, c.outputSummary]),
+    [
+      ['c1', 'completed', 'file body'],
+      ['c2', 'error', '任务异常中断，工具未完成'],
+      ['c3', 'error', 'line 1'],
+    ],
+  );
+  assert.deepEqual(
+    partial.segments?.map((s) => s.type),
+    ['reasoning', 'tools', 'text', 'tools', 'reasoning'],
+  );
+  const lastSeg = partial.segments?.at(-1);
+  assert.equal(lastSeg?.type, 'reasoning');
+  if (lastSeg?.type === 'reasoning') {
+    assert.equal(lastSeg.durationMs, 200);
+    assert.equal(lastSeg.startedAt, undefined);
+  }
+});
+
+test('formatTaskError preserves plain errors, unwraps nested causes/statusCode, and guards cycles', () => {
+  assert.equal(formatTaskError(new Error('boom')), 'boom');
+
+  const rootCause = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
+  const midCause = new TypeError('terminated', { cause: rootCause });
+  const apiError = Object.assign(
+    new Error('Failed to process successful response', { cause: midCause }),
+    { statusCode: 200 },
+  );
+  const formatted = formatTaskError(apiError);
+  assert.match(formatted, /^Failed to process successful response \(/);
+  assert.match(formatted, /HTTP 200/);
+  assert.match(formatted, /terminated/);
+  assert.match(formatted, /UND_ERR_SOCKET: other side closed/);
+
+  // Cyclic cause must terminate cleanly
+  const a: Error & { cause?: unknown } = new Error('outer');
+  const b: Error & { cause?: unknown } = new Error('inner', { cause: a });
+  a.cause = b;
+  assert.equal(formatTaskError(a), 'outer (inner)');
+});
+
+test('RoomHub persists partial assistant output before Task error and skips empty assistant messages on early failure', async (t) => {
+  const { repos, adapters, bus, hub, store, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'PartialOnError', workspacePath, participants: ['personal'] },
+    'default-personal',
+  );
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  let failImmediately = false;
+  adapters.register({
+    kind: 'personal',
+    healthCheck: async () => ({ kind: 'personal', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, emit }) => {
+      if (failImmediately) {
+        throw new Error('preflight failed');
+      }
+      emit({ type: 'reasoning_delta', delta: '梳理方案中' });
+      await delay(5);
+      emit({
+        type: 'tool_start',
+        toolCallId: 't1',
+        toolName: 'read_file',
+        input: { Path: 'README.md' },
+      });
+      emit({
+        type: 'tool_end',
+        toolCallId: 't1',
+        toolName: 'read_file',
+        outputSummary: 'readme content',
+      });
+      emit({ type: 'text_delta', delta: '建议先拆分步骤：' });
+      emit({
+        type: 'tool_start',
+        toolCallId: 't2',
+        toolName: 'search_text',
+        input: { Query: 'hub' },
+      });
+      const art = store.save({
+        roomId: task.roomId,
+        taskId: task.id,
+        producer: 'personal',
+        type: 'markdown_report',
+        title: 'Partial Draft Artifact',
+        summary: 'draft',
+        content: 'partial artifact body',
+      });
+      emit({ type: 'artifact_created', artifact: art });
+
+      const root = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
+      const apiErr = Object.assign(
+        new Error('Failed to process successful response', {
+          cause: new TypeError('terminated', { cause: root }),
+        }),
+        { statusCode: 200 },
+      );
+      throw apiErr;
+    },
+  });
+
+  const { task } = hub.dispatchMessage(room.id, { content: '给出协同开发思路', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  const messages = repos.messages.listByRoom(room.id);
+  // user -> partial personal -> system error
+  assert.equal(messages.length, 3);
+  assert.equal(messages[0].senderType, 'user');
+  assert.equal(messages[1].senderType, 'personal');
+  assert.equal(messages[1].content, '建议先拆分步骤：');
+  assert.equal(messages[1].reasoning, '梳理方案中');
+  assert.ok((messages[1].reasoningDurationMs ?? -1) >= 0);
+  assert.equal(messages[1].toolCalls?.length, 2);
+  assert.equal(messages[1].toolCalls?.[0].status, 'completed');
+  assert.equal(messages[1].toolCalls?.[1].status, 'error');
+  assert.equal(messages[1].toolCalls?.[1].outputSummary, '任务异常中断，工具未完成');
+  assert.deepEqual(
+    messages[1].segments?.map((s) => s.type),
+    ['reasoning', 'tools', 'text', 'tools'],
+  );
+  assert.equal(messages[1].artifactIds.length, 1);
+
+  assert.equal(messages[2].senderType, 'system');
+  assert.deepEqual(messages[2].artifactIds, []);
+  assert.match(messages[2].content, /Failed to process successful response/);
+  assert.match(messages[2].content, /UND_ERR_SOCKET: other side closed/);
+
+  const createdOrder = events
+    .filter((e): e is Extract<RoomStreamEvent, { type: 'message_created' }> => e.type === 'message_created')
+    .map((e) => e.message.senderType);
+  assert.deepEqual(createdOrder, ['user', 'personal', 'system']);
+
+  const failedTask = repos.tasks.getById(task.id)!;
+  assert.equal(failedTask.status, 'failed');
+  assert.equal(failedTask.summary, '建议先拆分步骤：');
+  assert.match(failedTask.error ?? '', /UND_ERR_SOCKET: other side closed/);
+  assert.equal(failedTask.outputArtifactIds.length, 1);
+
+  // Early failure with zero output creates only the system error message
+  failImmediately = true;
+  hub.dispatchMessage(room.id, { content: '立刻失败', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  const afterEarlyFail = repos.messages.listByRoom(room.id);
+  assert.equal(afterEarlyFail.length, 5);
+  assert.equal(afterEarlyFail[3].senderType, 'user');
+  assert.equal(afterEarlyFail[4].senderType, 'system');
+  assert.equal(afterEarlyFail[4].content, 'Task error (personal): preflight failed');
+});
+
+test('RoomHub persists partial assistant output on adapter failed event and on mid-turn cancellation', async (t) => {
+  const { repos, adapters, bus, hub, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'PartialOnFailAndCancel', workspacePath, participants: ['agy'] },
+    'default-personal',
+  );
+
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  let mode: 'emit-failed' | 'cancel-with-output' | 'cancel-empty' = 'emit-failed';
+  let releaseHold!: () => void;
+  let readyHold!: () => void;
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {
+      releaseHold?.();
+    },
+    run: async ({ signal, emit }) => {
+      if (mode === 'emit-failed') {
+        emit({ type: 'text_delta', delta: '执行到一半出错了' });
+        emit({ type: 'failed', error: 'adapter reported failure' });
+        return;
+      }
+      if (mode === 'cancel-with-output') {
+        emit({ type: 'reasoning_delta', delta: '准备分析文件' });
+        emit({ type: 'text_delta', delta: '已读完配置文件，正在继续' });
+        emit({
+          type: 'tool_start',
+          toolCallId: 'c_hold',
+          toolName: 'run_command',
+          input: { CommandLine: 'sleep 10' },
+        });
+      }
+      readyHold();
+      await new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      });
+      if (signal.aborted) return;
+    },
+  });
+
+  // 1. Adapter emits `failed` event mid-turn
+  hub.dispatchMessage(room.id, { content: '@agy fail event', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  let msgs = repos.messages.listByRoom(room.id);
+  assert.deepEqual(
+    msgs.map((m) => [m.senderType, m.content]),
+    [
+      ['user', '@agy fail event'],
+      ['agy', '执行到一半出错了'],
+      ['system', 'Task failed (agy): adapter reported failure'],
+    ],
+  );
+
+  // 2. Mid-turn cancelTask preserves partial output BEFORE task_updated(cancelled)
+  mode = 'cancel-with-output';
+  const waitReady1 = new Promise<void>((resolve) => {
+    readyHold = resolve;
+  });
+  const startEventIdx = events.length;
+  const { task: cancelledWithOutput } = hub.dispatchMessage(room.id, {
+    content: '@agy cancel me',
+    inputArtifactIds: [],
+  });
+  await waitReady1;
+
+  const cancelledTask = await hub.cancelTask(cancelledWithOutput.id);
+  assert.equal(cancelledTask?.status, 'cancelled');
+  assert.equal(cancelledTask?.summary, '已读完配置文件，正在继续');
+
+  msgs = repos.messages.listByRoom(room.id);
+  assert.equal(msgs.length, 5);
+  assert.equal(msgs[3].senderType, 'user');
+  assert.equal(msgs[4].senderType, 'agy');
+  assert.equal(msgs[4].content, '已读完配置文件，正在继续');
+  assert.equal(msgs[4].reasoning, '准备分析文件');
+  assert.equal(msgs[4].toolCalls?.[0].status, 'error');
+  assert.equal(msgs[4].toolCalls?.[0].outputSummary, '任务已停止，工具未完成');
+
+  const cancelEvents = events.slice(startEventIdx);
+  const partialCreatedIdx = cancelEvents.findIndex(
+    (e) => e.type === 'message_created' && e.message.id === msgs[4].id,
+  );
+  const cancelledStatusIdx = cancelEvents.findIndex(
+    (e) => e.type === 'task_updated' && e.task.id === cancelledWithOutput.id && e.task.status === 'cancelled',
+  );
+  assert.ok(partialCreatedIdx >= 0);
+  assert.ok(cancelledStatusIdx > partialCreatedIdx);
+
+  // 3. Cancel with zero output creates no assistant message
+  mode = 'cancel-empty';
+  const waitReady2 = new Promise<void>((resolve) => {
+    readyHold = resolve;
+  });
+  const { task: emptyCancelTask } = hub.dispatchMessage(room.id, {
+    content: '@agy cancel empty',
+    inputArtifactIds: [],
+  });
+  await waitReady2;
+  await hub.cancelTask(emptyCancelTask.id);
+  msgs = repos.messages.listByRoom(room.id);
+  assert.equal(msgs.length, 6);
+  assert.equal(msgs[5].senderType, 'user');
+  assert.equal(msgs[5].content, '@agy cancel empty');
+});
+
+test('RoomHub mid-turn steer followed by error flushes only post-steer partial output without duplication', async (t) => {
+  const { repos, adapters, hub, app, workspacePath } = setup(t);
+  const room = repos.rooms.create(
+    { title: 'SteerThenError', workspacePath, participants: ['agy'] },
+    'default-personal',
+  );
+
+  let releaseAfterSteer!: () => void;
+  let markReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    markReady = resolve;
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {
+      releaseAfterSteer?.();
+    },
+    steer: async () => ({
+      steered: true,
+      delivery: Promise.resolve('delivered'),
+    }),
+    run: async ({ emit }) => {
+      emit({ type: 'text_delta', delta: '第一阶段输出' });
+      markReady();
+      await new Promise<void>((resolve) => {
+        releaseAfterSteer = resolve;
+      });
+      emit({ type: 'text_delta', delta: '第二阶段半截输出' });
+      throw new Error('stream dropped after steer');
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@agy start', inputArtifactIds: [] });
+  await ready;
+
+  const queued = ((await (
+    await app.request(`/api/rooms/${room.id}/queue`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '中途插话', targetAgent: 'agy', inputArtifactIds: [] }),
+    })
+  ).json()) as { queuedMessage: { id: string } }).queuedMessage;
+
+  const steerRes = await app.request(`/api/rooms/${room.id}/queue/${queued.id}/send-now`, {
+    method: 'POST',
+  });
+  assert.equal(steerRes.status, 201);
+
+  releaseAfterSteer();
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  const msgs = repos.messages.listByRoom(room.id);
+  assert.deepEqual(
+    msgs.map((m) => [m.senderType, m.content]),
+    [
+      ['user', '@agy start'],
+      ['agy', '第一阶段输出'],
+      ['user', '中途插话'],
+      ['agy', '第二阶段半截输出'],
+      ['system', 'Task error (agy): stream dropped after steer'],
+    ],
+  );
+});
+
+test('advanceDraft splits consecutive text deltas when newSegment is true', () => {
+  const baseTask = {
+    id: 'task-split',
+    roomId: 'room-1',
+    agent: 'agy' as const,
+    workspacePath: '/tmp',
+    prompt: 'hi',
+    inputArtifactIds: [],
+    status: 'running' as const,
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1000,
+  };
+  let draft = startDraft(baseTask);
+  draft = advanceDraft(draft, { type: 'text_delta', delta: '进度汇报' }, 1010);
+  draft = advanceDraft(draft, { type: 'text_delta', delta: '中…' }, 1020);
+  draft = advanceDraft(draft, { type: 'text_delta', delta: '最终结论', newSegment: true }, 1030);
+  draft = advanceDraft(draft, { type: 'text_delta', delta: '完成！' }, 1040);
+
+  assert.deepEqual(draft.segments, [
+    { type: 'text', content: '进度汇报中…' },
+    { type: 'text', content: '最终结论完成！' },
+  ]);
+  assert.equal(draft.content, '进度汇报中…\n\n最终结论完成！');
+  assert.equal(resolveCompletedText(draft, '进度汇报中…最终结论完成！'), '进度汇报中…\n\n最终结论完成！');
+});
+
+test('partitionTurnSegments collapses completed execution process and preserves segment indices', () => {
+  // 1. Live streaming draft never collapses.
+  const screenshotShape: MessageSegment[] = [
+    { type: 'reasoning', content: 'Checking config', durationMs: 3200 },
+    { type: 'text', content: '主人~ 嘻阳先确认一下配置喵！' },
+    {
+      type: 'tools',
+      calls: [
+        { toolCallId: 't1', toolName: 'read_file', status: 'completed' },
+        { toolCallId: 't2', toolName: 'read_file', status: 'completed' },
+      ],
+    },
+    { type: 'reasoning', content: 'Draft answer', durationMs: 5000 },
+    { type: 'text', content: '\n\n可以关掉喵！结论是直接在 vite.config.ts 里把 server.hmr 设为 false 就行。' },
+    { type: 'reasoning', content: 'Refining final answer', durationMs: 5700 },
+    { type: 'text', content: '\n\n**可以关掉喵！** 三个方案供选择：' },
+  ];
+
+  const livePartition = partitionTurnSegments(screenshotShape, { collapseProcess: false });
+  assert.equal(livePartition.processSegments.length, 0);
+  assert.equal(livePartition.visibleSegments.length, 7);
+
+  // 2. Completed multi-step turn collapses everything before the final text and keeps original indices.
+  const completedPartition = partitionTurnSegments(screenshotShape, { collapseProcess: true });
+  assert.deepEqual(
+    completedPartition.processSegments.map((entry) => entry.index),
+    [0, 1, 2, 3, 4, 5],
+  );
+  assert.deepEqual(
+    completedPartition.visibleSegments.map((entry) => entry.index),
+    [6],
+  );
+  assert.deepEqual(completedPartition.processSummary, {
+    reportCount: 2,
+    toolCallCount: 2,
+    reasoningCount: 3,
+    reasoningDurationMs: 13900,
+    planCount: 0,
+    hasToolError: false,
+  });
+  assert.equal(completedPartition.finalText, '**可以关掉喵！** 三个方案供选择：');
+
+  // 3. Consecutive progress + final report shape (09:18 fix) also collapses cleanly.
+  const consecutiveShape: MessageSegment[] = [
+    { type: 'reasoning', content: 'Planning', durationMs: 4800 },
+    { type: 'plan_exit', toolCallId: 'p1', plan: '# Plan' },
+    { type: 'text', content: '正在修改配置喵！' },
+    {
+      type: 'tools',
+      calls: [{ toolCallId: 't1', toolName: 'edit_file', status: 'completed' }],
+    },
+    { type: 'text', content: '正在运行验证喵~' },
+    { type: 'text', content: '好啦主人~ 已经全部改完啦！' },
+  ];
+  const consecutivePartition = partitionTurnSegments(consecutiveShape, { collapseProcess: true });
+  assert.deepEqual(
+    consecutivePartition.processSegments.map((entry) => entry.index),
+    [0, 1, 2, 3, 4],
+  );
+  assert.equal(consecutivePartition.processSummary?.reportCount, 2);
+  assert.equal(consecutivePartition.processSummary?.planCount, 1);
+  assert.equal(consecutivePartition.processSummary?.toolCallCount, 1);
+  assert.equal(consecutivePartition.finalText, '好啦主人~ 已经全部改完啦！');
+
+  // 4. Compact 1-2 trace prefixes without intermediate text stay uncollapsed.
+  for (const compact of [
+    [
+      { type: 'reasoning', content: 'Thinking', durationMs: 1200 },
+      { type: 'text', content: 'Direct answer' },
+    ],
+    [
+      { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'read_file', status: 'completed' }] },
+      { type: 'text', content: 'Direct answer' },
+    ],
+    [
+      { type: 'reasoning', content: 'Thinking', durationMs: 1200 },
+      { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'read_file', status: 'completed' }] },
+      { type: 'text', content: 'Direct answer' },
+    ],
+  ] satisfies MessageSegment[][]) {
+    const res = partitionTurnSegments(compact, { collapseProcess: true });
+    assert.equal(res.processSegments.length, 0);
+    assert.equal(res.visibleSegments.length, compact.length);
+  }
+
+  // 5. Deep tool-only stack (>= 3 meaningful blocks with tools/plans) collapses even without intermediate text.
+  const deepToolsOnly: MessageSegment[] = [
+    { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'read_file', status: 'completed' }] },
+    { type: 'reasoning', content: 'Step 2', durationMs: 1000 },
+    { type: 'tools', calls: [{ toolCallId: 't2', toolName: 'run_command', status: 'error' }] },
+    { type: 'reasoning', content: 'Step 3', durationMs: 500 },
+    { type: 'text', content: 'Done with diagnostics.' },
+  ];
+  const deepRes = partitionTurnSegments(deepToolsOnly, { collapseProcess: true });
+  assert.equal(deepRes.processSegments.length, 4);
+  assert.equal(deepRes.processSummary?.hasToolError, true);
+  assert.equal(deepRes.processSummary?.reportCount, 0);
+  assert.equal(deepRes.finalText, 'Done with diagnostics.');
+
+  // 6. Interrupted / trailing-execution messages do NOT collapse.
+  for (const trailing of [
+    [
+      { type: 'reasoning', content: 'Start', durationMs: 500 },
+      { type: 'text', content: '先看看配置文件。' },
+      { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'read_file', status: 'completed' }] },
+    ],
+    [
+      { type: 'text', content: '执行中...' },
+      { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'run_command', status: 'completed' }] },
+      { type: 'reasoning', content: 'Interrupted before final text', durationMs: 500 },
+    ],
+  ] satisfies MessageSegment[][]) {
+    const res = partitionTurnSegments(trailing, { collapseProcess: true });
+    assert.equal(res.processSegments.length, 0);
+  }
+
+  // 7. Whitespace-only or cleaned-empty text (e.g. Codex directives) is ignored in reportCount and finalText.
+  const cleanedEmptyShape: MessageSegment[] = [
+    { type: 'text', content: '   \n\n  ' },
+    { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'read_file', status: 'completed' }] },
+    { type: 'text', content: '::browser-complete{title="Check"}' },
+    { type: 'tools', calls: [{ toolCallId: 't2', toolName: 'edit_file', status: 'completed' }] },
+    { type: 'text', content: '最终结果在这里' },
+  ];
+  const cleanedNoReportRes = partitionTurnSegments(cleanedEmptyShape, {
+    collapseProcess: true,
+    cleanText: (text) => stripCodexDirectives(text),
+  });
+  assert.equal(cleanedNoReportRes.processSegments.length, 0);
+
+  const directiveFilteredShape: MessageSegment[] = [
+    { type: 'text', content: '先查一下' },
+    { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'read_file', status: 'completed' }] },
+    { type: 'text', content: '::browser-complete{title="Check"}' },
+    { type: 'text', content: '最终结果在这里' },
+    { type: 'text', content: '::browser-complete{title="Tail"}' },
+  ];
+  const cleanedRes = partitionTurnSegments(directiveFilteredShape, {
+    collapseProcess: true,
+    cleanText: (text) => stripCodexDirectives(text),
+  });
+  assert.equal(cleanedRes.processSegments.length, 3);
+  assert.equal(cleanedRes.processSummary?.reportCount, 1);
+  assert.equal(cleanedRes.processSummary?.toolCallCount, 1);
+  assert.equal(cleanedRes.finalText, '最终结果在这里');
 });
