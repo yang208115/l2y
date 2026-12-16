@@ -12,6 +12,7 @@ import {
   GitBranch,
   Home,
   Loader2,
+  Package,
   PanelLeftOpen,
   PanelRight,
   Pencil,
@@ -40,6 +41,8 @@ interface Props {
   onOpenCollaborators: () => void;
   onOpenSessionSettings: () => void;
   artifactCount: number;
+  workbenchOpen?: boolean;
+  onToggleWorkbench?: () => void;
 }
 
 export function WorkspaceBar({
@@ -58,6 +61,8 @@ export function WorkspaceBar({
   onOpenCollaborators,
   onOpenSessionSettings,
   artifactCount,
+  workbenchOpen = false,
+  onToggleWorkbench,
 }: Props) {
   const path = workspacePath;
   const participants = room?.participants?.length ? room.participants : (['personal', 'codex', 'agy'] as const);
@@ -127,7 +132,7 @@ export function WorkspaceBar({
           }}
         />
       ) : (
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="session-title-group">
           <button
             type="button"
             className="session-title-btn"
@@ -233,8 +238,8 @@ export function WorkspaceBar({
           title="产物与协作者"
           onClick={onOpenArtifacts}
         >
-          <PanelRight size={15} />
-          <span className="hidden sm:inline">产物</span>
+          <Package size={15} />
+          <span className="topbar-btn-label">产物</span>
           {artifactCount > 0 && <span className="count-badge">{artifactCount}</span>}
         </button>
 
@@ -246,8 +251,21 @@ export function WorkspaceBar({
           onClick={onOpenSessionSettings}
         >
           <SlidersHorizontal size={15} />
-          <span className="hidden sm:inline">会话设置</span>
+          <span className="topbar-btn-label">会话设置</span>
         </button>
+
+        {onToggleWorkbench && (
+          <button
+            type="button"
+            className="workbench-toggle-btn"
+            aria-pressed={workbenchOpen}
+            title={workbenchOpen ? '收起右侧工作台 (Ctrl/Cmd+J)' : '打开右侧工作台 (Ctrl/Cmd+J)'}
+            aria-label={workbenchOpen ? '收起右侧工作台' : '打开右侧工作台'}
+            onClick={onToggleWorkbench}
+          >
+            <PanelRight size={15} />
+          </button>
+        )}
       </div>
     </header>
   );

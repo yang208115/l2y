@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   titleTranslationKey,
   type AgentKind,
@@ -23,11 +23,14 @@ import {
   createRoom,
   deleteQueuedMessage,
   deleteRoom,
+  discardPausedHandoff,
   editAndResendMessage,
   enqueueMessage,
   generateRoomTitle,
   getAgyModels,
   getUtilityAiSettings,
+  getWorkbenchLocalFile,
+  isWorkbenchFilePreviewable,
   listCustomAgents,
   listPersonas,
   listRooms,
@@ -35,6 +38,7 @@ import {
   listWorkspaces,
   removeWorkspace,
   resolveApproval,
+  resumePausedHandoff,
   rollbackMessage,
   sendMessage,
   sendQueuedMessageNow,
@@ -51,12 +55,19 @@ import {
 import { ApprovalBanner } from './components/ApprovalBanner.js';
 import { ArtifactDrawer } from './components/ArtifactDrawer.js';
 import { ChatTimeline } from './components/ChatTimeline.js';
+import type { LocalFilePreviewOutcome } from './components/MarkdownContent.js';
 import { MessageComposer } from './components/MessageComposer.js';
 import { ConfirmModal } from './components/Modal.js';
+import { PausedHandoffBar } from './components/PausedHandoffBar.js';
 import { SessionSettingsModal } from './components/SessionSettingsModal.js';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal.js';
 import { Sidebar } from './components/Sidebar.js';
 import { WorkspaceBar, WorkspaceModal } from './components/WorkspaceBar.js';
+import {
+  WorkbenchSidebar,
+  type WorkbenchOpenRequest,
+} from './components/workbench/WorkbenchSidebar.js';
+import type { ParsedLocalFileUrl } from './localFileUrl.js';
 import { PetOverlay } from './pets/PetOverlay.js';
 import { usePetsSettings, type PetSessionSignal } from './pets/store.js';
 import { useSoundEnabled } from './sound.js';
@@ -100,6 +111,11 @@ interface SessionProps {
   onGenerateTitle: () => Promise<void>;
   onTranslateMessage: (messageId: string, input: TranslateMessageInput) => Promise<void>;
   onTranslateDraft: (input: TranslateDraftInput) => Promise<void>;
+  workbenchOpen: boolean;
+  workbenchMaximized: boolean;
+  onOpenWorkbench: () => void;
+  onToggleWorkbench: () => void;
+  onToggleWorkbenchMaximize: () => void;
 }
 
 function Session({
@@ -137,18 +153,26 @@ function Session({
   onGenerateTitle,
   onTranslateMessage,
   onTranslateDraft,
+  workbenchOpen,
+  workbenchMaximized,
+  onOpenWorkbench,
+  onToggleWorkbench,
+  onToggleWorkbenchMaximize,
 }: SessionProps) {
   const {
     messages,
     artifacts,
     approvals,
     queuedMessages,
+    pausedHandoffs,
+    refreshPausedHandoffs,
     streaming,
     translationStatuses,
     loaded,
     connected,
     lastOutcome,
     taskUpdateSeq,
+    usageUpdateSeq,
   } = useSession(
     room?.id,
     onRoom,
@@ -161,6 +185,9 @@ function Session({
   const [transientOutcome, setTransientOutcome] = useState<SessionOutcome | null>(null);
   const [drawer, setDrawer] = useState<Artifact | true>();
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
+  const [handoffActing, setHandoffActing] = useState(false);
+  const [workbenchOpenRequest, setWorkbenchOpenRequest] = useState<WorkbenchOpenRequest | null>(null);
+  const workbenchRequestSeqRef = useRef(0);
   const [restoreDraft, setRestoreDraft] = useState<{
     id: number;
     content: string;
@@ -170,7 +197,46 @@ function Session({
   useEffect(() => {
     setRestoreDraft(undefined);
     setSessionSettingsOpen(false);
+    setHandoffActing(false);
+    setWorkbenchOpenRequest(null);
   }, [room?.id]);
+
+  const handlePreviewLocalFile = useCallback(
+    async (file: ParsedLocalFileUrl): Promise<LocalFilePreviewOutcome> => {
+      try {
+        const payload = await getWorkbenchLocalFile(
+          file.filePath,
+          workspacePath.trim() || undefined,
+        );
+        if (!isWorkbenchFilePreviewable(payload)) {
+          return { status: 'fallback', reason: 'not_previewable' };
+        }
+        onOpenWorkbench();
+        const seq = ++workbenchRequestSeqRef.current;
+        setWorkbenchOpenRequest({
+          seq,
+          kind: 'file',
+          filePath: payload.path,
+          line: file.line,
+          endLine: file.endLine,
+          payload,
+        });
+        return { status: 'previewed' };
+      } catch (err) {
+        const apiErr = err as ApiRequestError;
+        if (apiErr.code === 'IS_DIRECTORY') {
+          return { status: 'fallback', reason: 'directory' };
+        }
+        return {
+          status: 'error',
+          code: apiErr.code,
+          statusCode: apiErr.status,
+          message: apiErr.message,
+        };
+      }
+    },
+    [workspacePath, onOpenWorkbench],
+  );
 
   useEffect(() => {
     if (!lastOutcome) {
@@ -296,8 +362,26 @@ function Session({
   }
   const effectiveSelectedAgent = hasExplicitAgent ? selectedAgent : (inferredAgent ?? selectedAgent);
 
+  async function runHandoffAction<T>(fn: () => Promise<T>): Promise<T | undefined> {
+    if (handoffActing) return undefined;
+    setHandoffActing(true);
+    try {
+      return await fn();
+    } catch (err) {
+      onError(err as Error);
+      return undefined;
+    } finally {
+      setHandoffActing(false);
+    }
+  }
+
   return (
     <>
+      <div className="session-workbench-shell">
+        <div
+          className="session-chat-column"
+          hidden={workbenchOpen && workbenchMaximized ? true : undefined}
+        >
       <WorkspaceBar
         room={room}
         workspacePath={workspacePath}
@@ -314,6 +398,29 @@ function Session({
         onOpenArtifacts={() => setDrawer(true)}
         onOpenCollaborators={() => onSettings('Collaborators')}
         onOpenSessionSettings={() => setSessionSettingsOpen(true)}
+        workbenchOpen={workbenchOpen}
+        onToggleWorkbench={onToggleWorkbench}
+      />
+
+      <PausedHandoffBar
+        pausedHandoffs={pausedHandoffs}
+        busy={Boolean(streaming)}
+        queuedCount={queuedMessages.length}
+        acting={handoffActing}
+        onResume={(sourceTaskId) => {
+          if (!room) return;
+          void runHandoffAction(async () => {
+            await resumePausedHandoff(room.id, sourceTaskId);
+            await refreshPausedHandoffs();
+          });
+        }}
+        onDiscard={(sourceTaskId) => {
+          if (!room) return;
+          void runHandoffAction(async () => {
+            await discardPausedHandoff(room.id, sourceTaskId);
+            await refreshPausedHandoffs();
+          });
+        }}
       />
 
       {!connected && loaded && (
@@ -333,6 +440,7 @@ function Session({
           onTranslateMessage={onTranslateMessage}
           onTranslateDraft={onTranslateDraft}
           onSelectArtifact={setDrawer}
+          onPreviewLocalFile={handlePreviewLocalFile}
           onAnswerQuestions={(content, targetAgent) =>
             onSend({ content, targetAgent, inputArtifactIds: [] })
           }
@@ -407,6 +515,8 @@ function Session({
         empty={loaded && !messages.length && !streaming}
         artifacts={artifacts}
         onSettings={() => onSettings('Personas')}
+        onOpenSessionSettings={() => setSessionSettingsOpen(true)}
+        contextRefreshSeq={usageUpdateSeq + messages.length}
         onOpenAgents={() => onSettings('Agents')}
         onOpenSkills={() => onSettings('Skills')}
         onOpenMcp={() => onSettings('MCP')}
@@ -490,6 +600,24 @@ function Session({
           onSend({ content, targetAgent, inputArtifactIds }, files)
         }
       />
+        </div>
+
+        <WorkbenchSidebar
+          open={workbenchOpen}
+          maximized={workbenchMaximized}
+          workspacePath={workspacePath}
+          dark={dark}
+          refreshKey={taskUpdateSeq}
+          messages={messages}
+          streaming={streaming}
+          artifacts={artifacts}
+          openRequest={workbenchOpenRequest}
+          onToggleMaximize={onToggleWorkbenchMaximize}
+          onClose={onToggleWorkbench}
+          onBindWorkspace={onBind}
+          onOpenArtifacts={() => setDrawer(true)}
+        />
+      </div>
 
       {drawer && (
         <ArtifactDrawer
@@ -526,6 +654,18 @@ function Session({
 
 const COLLAPSED_WS_KEY = 'l2y.collapsedWorkspaces';
 const AGENT_BY_SESSION_KEY = 'l2y.agentBySession';
+const WORKBENCH_OPEN_KEY = 'l2y.workbench.open';
+
+function readInitialWorkbenchOpen(): boolean {
+  try {
+    const stored = localStorage.getItem(WORKBENCH_OPEN_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+  } catch {
+    // Ignore storage access errors
+  }
+  return typeof window !== 'undefined' && window.matchMedia('(min-width: 1100px)').matches;
+}
 
 function isAgentKind(value: unknown): value is AgentKind {
   return value === 'personal' || value === 'codex' || value === 'agy';
@@ -603,6 +743,8 @@ export default function App() {
   const [pendingDelete, setPendingDelete] = useState<Room>();
   const [deleting, setDeleting] = useState(false);
   const [collapsed, setCollapsed] = useState(() => matchMedia('(max-width: 780px)').matches);
+  const [workbenchOpen, setWorkbenchOpen] = useState<boolean>(readInitialWorkbenchOpen);
+  const [workbenchMaximized, setWorkbenchMaximized] = useState(false);
   const { dark, toggle: toggleTheme } = useColorScheme();
   const { enabled: soundEnabled, toggle: toggleSound } = useSoundEnabled();
   const { settings: petsSettings, toggleEnabled: togglePetsEnabled } = usePetsSettings();
@@ -690,6 +832,42 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const openWorkbench = useCallback(() => {
+    setWorkbenchOpen((prev) => {
+      if (prev) return prev;
+      try {
+        localStorage.setItem(WORKBENCH_OPEN_KEY, '1');
+      } catch {
+        // Ignore storage quota errors
+      }
+      return true;
+    });
+  }, []);
+
+  const toggleWorkbench = useCallback(() => {
+    setWorkbenchOpen((prev) => {
+      const next = !prev;
+      if (!next) setWorkbenchMaximized(false);
+      try {
+        localStorage.setItem(WORKBENCH_OPEN_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        toggleWorkbench();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleWorkbench]);
 
   useEffect(() => {
     let disposed = false;
@@ -1121,6 +1299,11 @@ export default function App() {
           onGenerateTitle={generateCurrentRoomTitle}
           onTranslateMessage={handleTranslateMessage}
           onTranslateDraft={handleTranslateDraft}
+          workbenchOpen={workbenchOpen}
+          workbenchMaximized={workbenchMaximized}
+          onOpenWorkbench={openWorkbench}
+          onToggleWorkbench={toggleWorkbench}
+          onToggleWorkbenchMaximize={() => setWorkbenchMaximized((prev) => !prev)}
         />
       </main>
 
