@@ -7,6 +7,8 @@ import type {
   AgentHealthSchema,
   AgentKindSchema,
   AgentTokenStatsSchema,
+  AgentContextAnalysisSchema,
+  AgentContextSourceSchema,
   AgyCapabilitiesSchema,
   AgyModelOptionSchema,
   AgyThoughtLevelOptionSchema,
@@ -17,6 +19,9 @@ import type {
   AskQuestionItemSchema,
   AskQuestionPromptSchema,
   ChatMessageSchema,
+  ContextBreakdownItemSchema,
+  ContextCacheBreakdownSchema,
+  ContextCategoryKeySchema,
   CreateMemoryInputSchema,
   CreatePersonaInputSchema,
   CreateRoomInputSchema,
@@ -38,6 +43,8 @@ import type {
   MemoryScopeSchema,
   MemorySourceSchema,
   MessageSegmentSchema,
+  PausedHandoffReasonSchema,
+  PausedHandoffSchema,
   PersonaSchema,
   PlanStepSchema,
   PlanStepStatusSchema,
@@ -53,6 +60,7 @@ import type {
   UpdateProviderSettingsInputSchema,
   ResolveApprovalInputSchema,
   RoomSchema,
+  RoomContextAnalysisSchema,
   RoomStreamEventSchema,
   ScannedSkillPreviewSchema,
   SenderTypeSchema,
@@ -90,6 +98,8 @@ import type {
 
 export type AgentKind = z.infer<typeof AgentKindSchema>;
 export type AgentHandoff = z.infer<typeof AgentHandoffSchema>;
+export type PausedHandoffReason = z.infer<typeof PausedHandoffReasonSchema>;
+export type PausedHandoff = z.infer<typeof PausedHandoffSchema>;
 export type ProviderKind = z.infer<typeof ProviderKindSchema>;
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 export type SenderType = z.infer<typeof SenderTypeSchema>;
@@ -175,6 +185,12 @@ export type ExternalSessionBinding = z.infer<typeof ExternalSessionBindingSchema
 export type AgentTokenStats = z.infer<typeof AgentTokenStatsSchema>;
 export type TaskTokenSummary = z.infer<typeof TaskTokenSummarySchema>;
 export type RoomSessionStats = z.infer<typeof RoomSessionStatsSchema>;
+export type ContextCategoryKey = z.infer<typeof ContextCategoryKeySchema>;
+export type ContextBreakdownItem = z.infer<typeof ContextBreakdownItemSchema>;
+export type ContextCacheBreakdown = z.infer<typeof ContextCacheBreakdownSchema>;
+export type AgentContextSource = z.infer<typeof AgentContextSourceSchema>;
+export type AgentContextAnalysis = z.infer<typeof AgentContextAnalysisSchema>;
+export type RoomContextAnalysis = z.infer<typeof RoomContextAnalysisSchema>;
 export type Artifact = z.infer<typeof ArtifactSchema>;
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;

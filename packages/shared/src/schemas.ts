@@ -488,6 +488,13 @@ export const AgentHandoffSchema = z.object({
   contextMessageIds: z.array(z.string()).default([]),
   artifactIds: z.array(z.string()).default([]),
   depth: z.number().int().positive(),
+  resumedByUser: z.boolean().optional(),
+});
+
+export const PausedHandoffReasonSchema = z.enum(['queue', 'steer', 'uncertain', 'stagnation']);
+export const PausedHandoffSchema = z.object({
+  handoff: AgentHandoffSchema,
+  reason: PausedHandoffReasonSchema,
 });
 
 export const TokenUsageSchema = z.object({
@@ -512,6 +519,12 @@ export const TaskSchema = z.object({
   externalSessionId: z.string().optional(),
   usage: TokenUsageSchema.optional(),
   handoff: AgentHandoffSchema.optional(),
+  treeBefore: z.string().optional(),
+  treeAfter: z.string().optional(),
+  headBefore: z.string().optional(),
+  headAfter: z.string().optional(),
+  // True only when both Git snapshots cover the repository. Not an approval.
+  treeComplete: z.boolean().optional(),
   status: TaskStatusSchema,
   round: z.number().int().nonnegative(),
   summary: z.string().optional(),
@@ -574,6 +587,69 @@ export const RoomSessionStatsSchema = z.object({
   }),
   byAgent: z.array(AgentTokenStatsSchema),
   recentTasks: z.array(TaskTokenSummarySchema),
+});
+
+export const ContextCategoryKeySchema = z.enum([
+  'messages',
+  'system_prompt',
+  'system_tools',
+  'skills',
+  'subagents',
+  'plugins',
+  'memories',
+  'rules',
+  'mcp_tools',
+  'other',
+]);
+
+export const ContextBreakdownItemSchema = z.object({
+  key: ContextCategoryKeySchema,
+  label: z.string().min(1),
+  tokens: z.number().int().nonnegative(),
+  estimated: z.boolean().default(false),
+  detail: z.string().optional(),
+});
+
+export const ContextCacheBreakdownSchema = z.object({
+  cachedTokens: z.number().int().nonnegative(),
+  newInputTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative().optional(),
+  cachedPercent: z.number().min(0).max(100),
+  newInputPercent: z.number().min(0).max(100),
+});
+
+export const AgentContextSourceSchema = z.enum([
+  'live_runtime',
+  'acp_telemetry',
+  'codex_session',
+  'estimated',
+  'none',
+]);
+
+export const AgentContextAnalysisSchema = z.object({
+  agent: AgentKindSchema,
+  model: z.string().optional(),
+  hasData: z.boolean(),
+  isEstimate: z.boolean(),
+  source: AgentContextSourceSchema,
+  usedTokens: z.number().int().nonnegative(),
+  contextWindow: z.number().int().positive().optional(),
+  freeTokens: z.number().int().nonnegative().optional(),
+  usedPercent: z.number().min(0).max(100).optional(),
+  categories: z.array(ContextBreakdownItemSchema),
+  cache: ContextCacheBreakdownSchema.optional(),
+  updatedAt: z.number().int().nonnegative().optional(),
+  note: z.string().optional(),
+});
+
+export const RoomContextAnalysisSchema = z.object({
+  roomId: z.string(),
+  generatedAt: z.number().int().nonnegative(),
+  agents: z.object({
+    personal: AgentContextAnalysisSchema,
+    codex: AgentContextAnalysisSchema,
+    agy: AgentContextAnalysisSchema,
+  }),
 });
 
 export const ArtifactSchema = z.object({
@@ -645,6 +721,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('text_delta'),
     delta: z.string(),
+    newSegment: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('tool_start'),
@@ -769,6 +846,11 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
     type: z.literal('draft_updated'),
     roomId: z.string(),
     draft: StreamingDraftSchema,
+  }),
+  z.object({
+    type: z.literal('handoffs_updated'),
+    roomId: z.string().min(1),
+    paused: z.array(PausedHandoffSchema),
   }),
 ]);
 

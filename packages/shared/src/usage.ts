@@ -249,3 +249,82 @@ export function extractAgyUsageFromAcpRecords(
     ...(latestContextSize !== undefined ? { contextSize: latestContextSize } : {}),
   };
 }
+
+export interface StepCacheSnapshot {
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteTokens?: number;
+  contextUsed?: number;
+  contextSize?: number;
+}
+
+/**
+ * Extracts the latest step's single-call input/cache breakdown from ordered ACP `usage_update` frames.
+ * Antigravity `turnUsage` counters are cumulative within a turn, so consecutive frames in the same turn
+ * are differenced and reset whenever `totalTokens` decreases for a subsequent steered turn.
+ */
+export function extractAgyLatestStepCacheFromAcpRecords(
+  records: ReadonlyArray<{ sessionUpdate?: string | null; payload: unknown }>,
+): StepCacheSnapshot | undefined {
+  let prevTotal: number | undefined;
+  let prevNoCache = 0;
+  let prevCachedRead = 0;
+  let prevCachedWrite = 0;
+  let latest: StepCacheSnapshot | undefined;
+
+  for (const rec of records) {
+    const payload = asRecord(rec.payload);
+    if (!payload) continue;
+    const params = asRecord(payload.params);
+    const update = asRecord(params?.update);
+    const sessionUpdate =
+      rec.sessionUpdate ?? (typeof update?.sessionUpdate === 'string' ? update.sessionUpdate : undefined);
+
+    if (sessionUpdate !== 'usage_update' || !update) continue;
+
+    const antigravity = asRecord(asRecord(update._meta)?.antigravity);
+    const turnUsage = asRecord(antigravity?.turnUsage);
+    if (!turnUsage) continue;
+
+    const currNoCache = toNonNegInt(turnUsage.inputTokens) ?? 0;
+    const currCachedRead = toNonNegInt(turnUsage.cachedReadTokens);
+    const currCachedWrite = toNonNegInt(turnUsage.cachedWriteTokens);
+    if (currCachedRead === undefined && currCachedWrite === undefined) continue;
+
+    const safeRead = currCachedRead ?? 0;
+    const safeWrite = currCachedWrite ?? 0;
+    const currOutput = toNonNegInt(turnUsage.outputTokens) ?? 0;
+    const currTotal =
+      toNonNegInt(turnUsage.totalTokens) ?? (currNoCache + safeRead + safeWrite + currOutput);
+
+    if (prevTotal !== undefined && currTotal < prevTotal) {
+      prevNoCache = 0;
+      prevCachedRead = 0;
+      prevCachedWrite = 0;
+    }
+
+    const stepNoCache = Math.max(0, currNoCache - prevNoCache);
+    const stepCachedRead = Math.max(0, safeRead - prevCachedRead);
+    const stepCachedWrite = Math.max(0, safeWrite - prevCachedWrite);
+    const stepInput = stepNoCache + stepCachedRead + stepCachedWrite;
+
+    prevTotal = currTotal;
+    prevNoCache = currNoCache;
+    prevCachedRead = safeRead;
+    prevCachedWrite = safeWrite;
+
+    if (stepInput > 0) {
+      const contextUsed = toPositiveInt(update.used);
+      const contextSize = toPositiveInt(update.size);
+      latest = {
+        inputTokens: stepInput,
+        cachedInputTokens: stepCachedRead,
+        ...(currCachedWrite !== undefined ? { cacheWriteTokens: stepCachedWrite } : {}),
+        ...(contextUsed !== undefined ? { contextUsed } : {}),
+        ...(contextSize !== undefined ? { contextSize } : {}),
+      };
+    }
+  }
+
+  return latest;
+}
