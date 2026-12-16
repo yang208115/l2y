@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { advanceDraft, startDraft } from '@l2y/shared';
 import type {
   AgentKind,
   ApprovalRequest,
   Artifact,
   ChatMessage,
+  PausedHandoff,
   QueuedMessage,
   Room,
   RoomStreamEvent,
@@ -13,6 +14,7 @@ import type {
 import {
   listArtifacts,
   listMessages,
+  listPausedHandoffs,
   listPendingApprovals,
   listQueuedMessages,
   subscribeRoomEvents,
@@ -57,26 +59,42 @@ export function useSession(
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
+  const [pausedHandoffs, setPausedHandoffs] = useState<PausedHandoff[]>([]);
   const [streaming, setStreaming] = useState<StreamingDraft | null>(null);
   const [translationStatuses, setTranslationStatuses] = useState<Record<string, TranslationStatusEntry>>({});
   const [lastOutcome, setLastOutcome] = useState<SessionOutcome | null>(null);
   const [taskUpdateSeq, setTaskUpdateSeq] = useState(0);
+  const [usageUpdateSeq, setUsageUpdateSeq] = useState(0);
   const [loaded, setLoaded] = useState(!id);
   const [connected, setConnected] = useState(!id);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
   const queuedCountRef = useRef(0);
   queuedCountRef.current = queuedMessages.length;
+  const generationRef = useRef(0);
+  const activeIdRef = useRef(id);
+  activeIdRef.current = id;
+
+  const refreshPausedHandoffs = useCallback(async () => {
+    const roomId = activeIdRef.current;
+    if (!roomId) return;
+    const reqGen = generationRef.current;
+    const paused = await listPausedHandoffs(roomId);
+    if (reqGen !== generationRef.current || activeIdRef.current !== roomId) return;
+    setPausedHandoffs(paused);
+  }, []);
 
   useEffect(() => {
     setLastOutcome(null);
     setTaskUpdateSeq(0);
+    setUsageUpdateSeq(0);
     setTranslationStatuses({});
+    setPausedHandoffs([]);
+    generationRef.current += 1;
     if (!id) {
       setQueuedMessages([]);
       return;
     }
-    let generation = 0;
     let pending: RoomStreamEvent[] | undefined;
     const notifiedApprovals = new Set<string>();
     const notifiedQuestions = new Set<string>();
@@ -107,6 +125,8 @@ export function useSession(
         setApprovals((prev) => prev.filter((a) => a.id !== evt.approval.id));
       } else if (evt.type === 'queue_updated') {
         setQueuedMessages(evt.queuedMessages);
+      } else if (evt.type === 'handoffs_updated') {
+        setPausedHandoffs(evt.paused);
       }
     }
 
@@ -118,24 +138,26 @@ export function useSession(
           setQueuedMessages(evt.queuedMessages);
         }
         // Subscribe first. Replay changes that raced the history fetch on connect or reconnect.
-        const request = ++generation;
+        const request = ++generationRef.current;
         pending = [];
         void Promise.all([
           listMessages(id),
           listArtifacts(id),
           listPendingApprovals(id),
           listQueuedMessages(id),
+          listPausedHandoffs(id),
         ])
-          .then(([history, files, approvals, queued]) => {
-            if (request !== generation) return;
+          .then(([history, files, approvals, queued, paused]) => {
+            if (request !== generationRef.current) return;
             setMessages(history);
             setArtifacts(files);
             setApprovals(approvals);
             setQueuedMessages(queued);
+            setPausedHandoffs(paused);
           })
-          .catch((err: Error) => { if (request === generation) onError(err); })
+          .catch((err: Error) => { if (request === generationRef.current) onError(err); })
           .finally(() => {
-            if (request !== generation) return;
+            if (request !== generationRef.current) return;
             pending?.forEach(apply);
             pending = undefined;
             setLoaded(true);
@@ -159,6 +181,9 @@ export function useSession(
         setStreaming(evt.draft);
       } else if (evt.type === 'agent_event' || evt.type === 'task_updated') {
         if (evt.type === 'agent_event') {
+          if (evt.event.type === 'usage_updated') {
+            setUsageUpdateSeq((n) => n + 1);
+          }
           if (evt.event.type === 'completed' || evt.event.type === 'failed') {
             if (!outcomeTasks.has(evt.taskId)) {
               outcomeTasks.add(evt.taskId);
@@ -198,24 +223,31 @@ export function useSession(
         }
         if (evt.type === 'task_updated') {
           setTaskUpdateSeq((n) => n + 1);
+          setUsageUpdateSeq((n) => n + 1);
         }
         const now = Date.now();
         setStreaming((prev) => updateDraft(prev, evt, now));
       } else if (pending) pending.push(evt);
       else apply(evt);
     }, () => setConnected(false));
-    return () => { generation++; unsubscribe(); };
+    return () => {
+      generationRef.current += 1;
+      unsubscribe();
+    };
   }, [id, onRoom, onError]);
   return {
     messages,
     artifacts,
     approvals,
     queuedMessages,
+    pausedHandoffs,
+    refreshPausedHandoffs,
     streaming,
     translationStatuses,
     connected,
     loaded,
     lastOutcome,
     taskUpdateSeq,
+    usageUpdateSeq,
   };
 }

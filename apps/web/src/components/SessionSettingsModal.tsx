@@ -4,6 +4,7 @@ import type {
   ExternalSessionBinding,
   Persona,
   Room,
+  RoomContextAnalysis,
   RoomSessionStats,
   TaskStatus,
 } from '@l2y/shared';
@@ -14,7 +15,7 @@ import {
   Shield,
   ShieldCheck,
 } from 'lucide-react';
-import { getRoomStats } from '../api/client.js';
+import { getRoomContext, getRoomStats } from '../api/client.js';
 import {
   folderName,
   formatClockTime,
@@ -23,6 +24,7 @@ import {
   formatTokenCount,
 } from '../format.js';
 import { AgentAvatar } from './Avatar.js';
+import { ContextBreakdownCard } from './ContextBreakdownCard.js';
 import { CopyButton } from './CopyButton.js';
 import { Modal } from './Modal.js';
 
@@ -156,6 +158,8 @@ export function SessionSettingsModal({
   const tableCaptionId = `${baseId}-token-table`;
 
   const [stats, setStats] = useState<RoomSessionStats | null>(null);
+  const [contextData, setContextData] = useState<RoomContextAnalysis | null>(null);
+  const [contextAgent, setContextAgent] = useState<AgentKind>('personal');
   const [loading, setLoading] = useState(Boolean(room?.id));
   const [error, setError] = useState('');
   const [manualTick, setManualTick] = useState(0);
@@ -173,6 +177,7 @@ export function SessionSettingsModal({
   useEffect(() => {
     if (!room?.id) {
       setStats(null);
+      setContextData(null);
       setLoading(false);
       setError('');
       return;
@@ -181,15 +186,28 @@ export function SessionSettingsModal({
     let disposed = false;
     setLoading(true);
     setError('');
-    void getRoomStats(room.id)
-      .then((next) => {
-        if (!disposed) {
-          setStats(next);
+    void Promise.allSettled([getRoomStats(room.id), getRoomContext(room.id)])
+      .then(([statsRes, ctxRes]) => {
+        if (disposed) return;
+        if (statsRes.status === 'fulfilled') {
+          setStats(statsRes.value);
+        } else {
+          setError(
+            statsRes.reason instanceof Error
+              ? statsRes.reason.message
+              : '加载会话统计失败',
+          );
         }
-      })
-      .catch((err: Error) => {
-        if (!disposed) {
-          setError(err.message || '加载会话统计失败');
+        if (ctxRes.status === 'fulfilled') {
+          const nextCtx = ctxRes.value;
+          setContextData(nextCtx);
+          setContextAgent((curr) => {
+            if (nextCtx.agents[curr]?.hasData) return curr;
+            const firstWithData = (['agy', 'codex', 'personal'] as const).find(
+              (kind) => nextCtx.agents[kind].hasData,
+            );
+            return firstWithData ?? curr;
+          });
         }
       })
       .finally(() => {
@@ -217,10 +235,6 @@ export function SessionSettingsModal({
     const key = `${item.agent}:${item.sessionId}`;
     return key !== activeCodexKey && key !== activeAgyKey;
   });
-
-  const contextAgents = (stats?.byAgent ?? []).filter(
-    (entry) => entry.latestContextUsed !== undefined && entry.latestContextUsed > 0,
-  );
 
   async function handleSaveTitle(event: React.FormEvent) {
     event.preventDefault();
@@ -443,45 +457,17 @@ export function SessionSettingsModal({
                   </div>
                 </div>
 
-                {contextAgents.length > 0 && (
-                  <div className="siwc-quota-box">
-                    {contextAgents.map((entry) => {
-                      const used = entry.latestContextUsed ?? 0;
-                      const size = entry.latestContextSize;
-                      if (!size || size <= 0) {
-                        return (
-                          <div key={entry.agent} className="flex items-center justify-between gap-2 text-[12px]">
-                            <span className="font-medium text-[var(--ink-secondary)]">
-                              {AGENT_LABELS[entry.agent]} 最近上下文窗口
-                            </span>
-                            <span className="font-mono text-[var(--ink-primary)] tabular-nums">
-                              {formatTokenCount(used)} ({formatExactNumber(used)})
-                            </span>
-                          </div>
-                        );
-                      }
-                      const pct = Math.min(100, Math.round((used / size) * 100));
-                      const level = pct >= 85 ? 'danger' : pct >= 65 ? 'warn' : 'ok';
-                      return (
-                        <div key={entry.agent} className="siwc-quota-window">
-                          <div className="flex items-center justify-between gap-2 text-[12px]">
-                            <span className="font-medium text-[var(--ink-secondary)]">
-                              {AGENT_LABELS[entry.agent]} 当前上下文窗口
-                            </span>
-                            <span className="font-mono text-[var(--ink-primary)] tabular-nums">
-                              {formatTokenCount(used)} / {formatTokenCount(size)} ({pct}%)
-                            </span>
-                          </div>
-                          <div className="siwc-quota-bar" aria-hidden="true">
-                            <div
-                              className="siwc-quota-fill"
-                              data-level={level}
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+                {contextData && (
+                  <div className="session-context-panel">
+                    <ContextBreakdownCard
+                      analysis={contextData.agents[contextAgent]}
+                      allAgents={contextData.agents}
+                      participants={activeParticipants}
+                      selectedAgent={contextAgent}
+                      onSelectAgent={setContextAgent}
+                      loading={loading}
+                      compact
+                    />
                   </div>
                 )}
 

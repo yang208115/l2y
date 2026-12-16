@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, Copy, FileText, Languages, Loader2, RefreshCw } from 'lucide-react';
-import { MarkdownContent } from './MarkdownContent.js';
+import type { ParsedLocalFileUrl } from '../localFileUrl.js';
+import { MarkdownContent, type LocalFilePreviewOutcome } from './MarkdownContent.js';
 import { Modal } from './Modal.js';
 
 export interface ActivePlanLocator {
@@ -85,6 +86,7 @@ export function PlanModal({
   translationError,
   canTranslate = false,
   onTranslate,
+  onPreviewLocalFile,
   dark,
   onClose,
 }: {
@@ -94,6 +96,7 @@ export function PlanModal({
   translationError?: string;
   canTranslate?: boolean;
   onTranslate?: () => Promise<void>;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
   dark: boolean;
   onClose: () => void;
 }) {
@@ -229,15 +232,27 @@ export function PlanModal({
           <div className="plan-modal-bilingual">
             <div className="plan-modal-pane">
               <div className="plan-modal-pane-label">译文</div>
-              <MarkdownContent content={translatedPlan} dark={dark} />
+              <MarkdownContent
+                content={translatedPlan}
+                dark={dark}
+                onPreviewLocalFile={onPreviewLocalFile}
+              />
             </div>
             <div className="plan-modal-pane">
               <div className="plan-modal-pane-label">原文</div>
-              <MarkdownContent content={plan} dark={dark} />
+              <MarkdownContent
+                content={plan}
+                dark={dark}
+                onPreviewLocalFile={onPreviewLocalFile}
+              />
             </div>
           </div>
         ) : (
-          <MarkdownContent content={activeText} dark={dark} />
+          <MarkdownContent
+            content={activeText}
+            dark={dark}
+            onPreviewLocalFile={onPreviewLocalFile}
+          />
         )}
       </div>
     </Modal>

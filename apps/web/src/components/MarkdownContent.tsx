@@ -1,10 +1,12 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink } from 'lucide-react';
+import { buildLocalFileUrl, openLocalFile, type ApiRequestError } from '../api/client.js';
+import { markdownUrlTransform, parseLocalFileUrl, type ParsedLocalFileUrl } from '../localFileUrl.js';
 
 let diagramId = 0;
 
@@ -84,29 +86,288 @@ function CodeBlock({ language, source }: { language: string; source: string }) {
 const plugins = [remarkGfm, remarkMath];
 const renderers = [rehypeKatex];
 
+let lastLocalFileStatusAnnouncement = '';
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0;pointer-events:none';
+    document.body.append(field);
+    field.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      field.remove();
+      previousFocus?.focus({ preventScroll: true });
+    }
+  }
+}
+
+export type LocalFilePreviewOutcome =
+  | { status: 'previewed' }
+  | { status: 'fallback'; reason: 'not_previewable' | 'directory' }
+  | { status: 'error'; code?: string; statusCode?: number; message?: string };
+
+interface LocalFileStatus {
+  text: string;
+  tone: 'ok' | 'error';
+  kind: 'open' | 'copy';
+}
+
+function LocalFileLink({
+  file,
+  onPreviewLocalFile,
+  children,
+}: {
+  file: ParsedLocalFileUrl;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
+  children: ReactNode;
+}) {
+  const [status, setStatus] = useState<LocalFileStatus | null>(null);
+  const openingRef = useRef(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const viewUrl = buildLocalFileUrl(file.filePath);
+  const downloadUrl = buildLocalFileUrl(file.filePath, { download: true });
+
+  function showStatus(
+    text: string,
+    tone: 'ok' | 'error',
+    kind: 'open' | 'copy',
+    durationMs = tone === 'error' ? 3200 : 2000,
+  ): void {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    let announcement = text;
+    if (announcement === lastLocalFileStatusAnnouncement) {
+      announcement += '\u00A0';
+    }
+    lastLocalFileStatusAnnouncement = announcement;
+    setStatus({ text: announcement, tone, kind });
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setStatus(null);
+    }, durationMs);
+  }
+
+  function triggerDownload(): void {
+    const anchor = document.createElement('a');
+    anchor.href = downloadUrl;
+    anchor.download = file.fileName;
+    anchor.style.display = 'none';
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  async function openWithNativeFallback(successNotice = '已打开'): Promise<void> {
+    try {
+      await openLocalFile(file.filePath);
+      showStatus(successNotice, 'ok', 'open');
+    } catch (err) {
+      const apiErr = err as ApiRequestError;
+      if (apiErr.code === 'NO_NATIVE_OPENER' || apiErr.status === 501) {
+        triggerDownload();
+        showStatus('已改为下载', 'ok', 'open');
+      } else if (apiErr.code === 'LOOPBACK_ONLY' || apiErr.status === 403) {
+        const copied = await copyTextToClipboard(file.filePath);
+        if (copied) {
+          showStatus('非本机模式，已复制路径', 'ok', 'open');
+        } else {
+          showStatus('仅本机模式可打开', 'error', 'open');
+        }
+      } else if (apiErr.code === 'NOT_FOUND' || apiErr.status === 404) {
+        showStatus('文件不存在', 'error', 'open');
+      } else {
+        showStatus(apiErr.message || '打开失败', 'error', 'open');
+      }
+    }
+  }
+
+  async function handleOpen(event: MouseEvent<HTMLAnchorElement>): Promise<void> {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    if (openingRef.current) return;
+    openingRef.current = true;
+
+    try {
+      if (!onPreviewLocalFile) {
+        await openWithNativeFallback('已打开');
+        return;
+      }
+
+      const outcome = await onPreviewLocalFile(file);
+      if (outcome.status === 'previewed') {
+        showStatus('已在侧边栏预览', 'ok', 'open');
+      } else if (outcome.status === 'fallback') {
+        await openWithNativeFallback(
+          outcome.reason === 'not_previewable' ? '已用系统程序打开' : '已打开',
+        );
+      } else if (outcome.code === 'ACCESS_DENIED') {
+        showStatus('无权读取文件', 'error', 'open');
+      } else if (
+        outcome.code === 'LOOPBACK_ONLY' ||
+        (outcome.statusCode === 403 && outcome.code !== 'FORBIDDEN_ORIGIN')
+      ) {
+        const copied = await copyTextToClipboard(file.filePath);
+        if (copied) {
+          showStatus('非本机模式，已复制路径', 'ok', 'open');
+        } else {
+          showStatus('仅本机模式可打开', 'error', 'open');
+        }
+      } else if (outcome.code === 'NOT_FOUND' || outcome.statusCode === 404) {
+        showStatus('文件不存在', 'error', 'open');
+      } else {
+        showStatus(outcome.message || '预览失败', 'error', 'open');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      showStatus(msg || '预览失败', 'error', 'open');
+    } finally {
+      openingRef.current = false;
+    }
+  }
+
+  async function handleNativeOpen(): Promise<void> {
+    if (openingRef.current) return;
+    openingRef.current = true;
+    try {
+      await openWithNativeFallback('已用系统程序打开');
+    } finally {
+      openingRef.current = false;
+    }
+  }
+
+  async function handleCopyPath(): Promise<void> {
+    const copied = await copyTextToClipboard(file.filePath);
+    if (copied) {
+      showStatus('已复制路径', 'ok', 'copy');
+    } else {
+      showStatus('复制失败', 'error', 'copy');
+    }
+  }
+
+  return (
+    <span className="local-file-link">
+      <a
+        className="local-file-open"
+        href={viewUrl}
+        title={
+          onPreviewLocalFile
+            ? `点击在侧边栏预览：${file.displayPath}`
+            : `点击用系统默认程序打开：${file.displayPath}`
+        }
+        onClick={(e) => void handleOpen(e)}
+      >
+        {children}
+      </a>
+      <span className="local-file-actions">
+        {onPreviewLocalFile && (
+          <button
+            type="button"
+            className="local-file-action"
+            aria-label={`用系统默认程序打开 ${file.fileName}`}
+            title={`用系统默认程序打开：${file.displayPath}`}
+            onClick={() => void handleNativeOpen()}
+          >
+            <ExternalLink size={12} aria-hidden="true" />
+          </button>
+        )}
+        <a
+          className="local-file-action"
+          href={downloadUrl}
+          download={file.fileName}
+          aria-label={`下载文件 ${file.fileName}`}
+          title={`下载文件：${file.fileName}`}
+        >
+          <Download size={12} aria-hidden="true" />
+        </a>
+        <button
+          type="button"
+          className="local-file-action"
+          aria-label={`复制路径 ${file.filePath}`}
+          title={`复制路径：${file.filePath}`}
+          data-copied={status?.kind === 'copy' && status.tone === 'ok' ? '' : undefined}
+          data-failed={status?.kind === 'copy' && status.tone === 'error' ? '' : undefined}
+          onClick={() => void handleCopyPath()}
+        >
+          {status?.kind === 'copy' && status.tone === 'ok' ? (
+            <Check size={12} aria-hidden="true" />
+          ) : (
+            <Copy size={12} aria-hidden="true" />
+          )}
+        </button>
+        <span
+          className="local-file-tip"
+          role="status"
+          data-visible={status ? '' : undefined}
+          data-tone={status?.tone}
+        >
+          {status?.text ?? ''}
+        </span>
+      </span>
+    </span>
+  );
+}
+
 export const MarkdownContent = memo(function MarkdownContent({
   content,
   dark,
+  onPreviewLocalFile,
 }: {
   content: string;
   dark: boolean;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }) {
   return (
     <div className="markdown">
       <Markdown
         remarkPlugins={plugins}
         rehypePlugins={renderers}
+        urlTransform={markdownUrlTransform}
         components={{
           table: ({ children }) => (
             <div className="table-scroll">
               <table>{children}</table>
             </div>
           ),
-          a: ({ children, href }) => (
-            <a href={href} target="_blank" rel="noreferrer">
-              {children}
-            </a>
-          ),
+          a: ({ children, href }) => {
+            if (!href) {
+              return <span>{children}</span>;
+            }
+            const localFile = parseLocalFileUrl(href);
+            if (localFile) {
+              return (
+                <LocalFileLink file={localFile} onPreviewLocalFile={onPreviewLocalFile}>
+                  {children}
+                </LocalFileLink>
+              );
+            }
+            return (
+              <a href={href} target="_blank" rel="noreferrer">
+                {children}
+              </a>
+            );
+          },
           pre: ({ node, children }) => {
             const code = node?.children[0];
             if (code?.type !== 'element' || code.tagName !== 'code') return <pre>{children}</pre>;

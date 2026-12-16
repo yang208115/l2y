@@ -44,6 +44,27 @@ export function formatTokenCount(count: number): string {
 }
 
 /**
+ * Formats token counts for the context breakdown panel (e.g., 240, 12.6k, 47.0k, 1.05M).
+ */
+export function formatContextTokens(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return '0';
+  const safe = Math.round(count);
+  if (safe < 1000) return String(safe);
+  if (safe < 1_000_000) {
+    return `${(safe / 1000).toFixed(1)}k`;
+  }
+  return `${(safe / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
+}
+
+/**
+ * Formats a context percentage with one decimal place (e.g., 9.2%, 0.0%).
+ */
+export function formatContextPercent(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0.0%';
+  return `${Math.min(100, Math.max(0, pct)).toFixed(1)}%`;
+}
+
+/**
  * Formats an integer with thousand separators for exact token inspection.
  */
 export function formatExactNumber(count: number): string {

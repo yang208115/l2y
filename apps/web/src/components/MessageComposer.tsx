@@ -48,6 +48,7 @@ import {
 import { folderName, formatBytes } from '../format.js';
 import { AgyModelPicker } from './AgyModelPicker.js';
 import { BrandMark } from './Avatar.js';
+import { ContextUsagePopover } from './ContextUsagePopover.js';
 import { PersonaPicker } from './PersonaPicker.js';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel.js';
 import { ReasoningSlider } from './ReasoningSlider.js';
@@ -70,6 +71,8 @@ interface Props {
   empty: boolean;
   artifacts: Artifact[];
   onSettings: () => void;
+  onOpenSessionSettings?: () => void;
+  contextRefreshSeq?: number;
   onOpenAgents?: () => void;
   onOpenSkills?: () => void;
   onOpenMcp?: () => void;
@@ -183,6 +186,8 @@ export function MessageComposer({
   onEditQueued,
   onDeleteQueued,
   onSettings,
+  onOpenSessionSettings,
+  contextRefreshSeq = 0,
   onOpenAgents,
   onOpenSkills,
   onOpenMcp,
@@ -797,6 +802,16 @@ export function MessageComposer({
                   <ChevronDown size={13} />
                 </button>
               )}
+
+              <ContextUsagePopover
+                roomId={room?.id}
+                workspacePath={workspacePath}
+                personaId={persona?.id ?? room?.defaultPersonaId ?? defaultPersonaId}
+                activeAgent={activeAgent}
+                participants={participants}
+                refreshSeq={contextRefreshSeq}
+                onOpenSessionStats={onOpenSessionSettings}
+              />
 
               <button
                 type="button"

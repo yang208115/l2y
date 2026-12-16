@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  partitionTurnSegments,
   planTranslationKey,
   reasoningTranslationKey,
   stripCodexDirectives,
@@ -8,6 +9,8 @@ import {
   type ArtifactType,
   type AskQuestionPrompt,
   type ChatMessage,
+  type ExecutionProcessSummary,
+  type IndexedMessageSegment,
   type MessageSegment,
   type Persona,
   type PlanStep,
@@ -30,6 +33,7 @@ import {
   FileText,
   Image as ImageIcon,
   Languages,
+  Layers,
   Loader2,
   MinusCircle,
   Pencil,
@@ -40,9 +44,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatBytes, formatClockTime, formatRelativeTime } from '../format.js';
+import type { ParsedLocalFileUrl } from '../localFileUrl.js';
 import type { TranslationStatusEntry } from '../useSession.js';
 import { AgentAvatar } from './Avatar.js';
-import { MarkdownContent } from './MarkdownContent.js';
+import { MarkdownContent, type LocalFilePreviewOutcome } from './MarkdownContent.js';
 import { PlanExitBar, PlanModal, type ActivePlanLocator } from './PlanModal.js';
 import { QuestionCard, stripFallbackQuestionText } from './QuestionCard.js';
 import { groupMessagesIntoTurns, TurnJumpRail } from './TurnJumpRail.js';
@@ -432,6 +437,84 @@ function cleanAgentText(content: string, agent?: AgentKind, questions?: AskQuest
   return questions ? stripFallbackQuestionText(withoutDirectives, questions) : withoutDirectives;
 }
 
+function resolveCopyableAnswerText(msg: ChatMessage, replyTarget?: AgentKind): string {
+  const rawFallback = replyTarget === 'codex' ? stripCodexDirectives(msg.content) : msg.content;
+  if (!msg.segments?.length) return rawFallback;
+  const partitioned = partitionTurnSegments(msg.segments, {
+    collapseProcess: true,
+    cleanText: (text) => cleanAgentText(text, replyTarget, msg.questions),
+  });
+  if (partitioned.processSegments.length > 0 && partitioned.finalText) {
+    return partitioned.finalText;
+  }
+  return rawFallback;
+}
+
+function ExecutionProcessTrace({
+  processSegments,
+  summary,
+  translationStatuses,
+  children,
+}: {
+  processSegments: IndexedMessageSegment[];
+  summary: ExecutionProcessSummary;
+  translationStatuses?: Record<string, TranslationStatusEntry>;
+  children: React.ReactNode;
+}) {
+  const metaParts: string[] = [];
+  if (summary.reportCount > 0) {
+    metaParts.push(`${summary.reportCount} 条过程汇报`);
+  }
+  if (summary.toolCallCount > 0) {
+    metaParts.push(`${summary.toolCallCount} 次工具调用`);
+  }
+  if (summary.planCount > 0) {
+    metaParts.push(`${summary.planCount} 份计划`);
+  }
+  if (summary.reasoningCount > 0) {
+    metaParts.push(
+      summary.reasoningDurationMs > 0
+        ? `思考 ${seconds(summary.reasoningDurationMs)}`
+        : `${summary.reasoningCount} 次思考`,
+    );
+  }
+
+  const translating = processSegments.some(({ segment }) => {
+    if (segment.type === 'reasoning' && segment.content) {
+      return translationStatuses?.[reasoningTranslationKey(segment.content)]?.status === 'running';
+    }
+    if (segment.type === 'plan_exit') {
+      return translationStatuses?.[planTranslationKey(segment.toolCallId)]?.status === 'running';
+    }
+    return false;
+  });
+
+  return (
+    <details className="execution-process">
+      <summary>
+        <Layers size={14} aria-hidden="true" />
+        <span className="execution-process-title">执行过程</span>
+        {metaParts.length > 0 && (
+          <span className="execution-process-meta">{metaParts.join(' · ')}</span>
+        )}
+        {summary.hasToolError && (
+          <span className="execution-process-badge" data-error="true">
+            含出错调用
+          </span>
+        )}
+        {translating && (
+          <span className="trace-status-badge">
+            <Loader2 size={11} className="spin" aria-hidden="true" />
+            <span>翻译中...</span>
+          </span>
+        )}
+        <ChevronRight size={14} className="chevron" aria-hidden="true" />
+      </summary>
+      <div className="execution-process-body">{children}</div>
+    </details>
+  );
+}
+
 function TurnSegments({
   messageId,
   taskId,
@@ -445,10 +528,12 @@ function TurnSegments({
   dark,
   liveNow,
   agent,
+  collapseProcess = false,
   utilityAiConfigured,
   translationStatuses,
   onTranslateMessage,
   onOpenPlan,
+  onPreviewLocalFile,
 }: {
   messageId?: string;
   taskId?: string;
@@ -462,10 +547,12 @@ function TurnSegments({
   dark: boolean;
   liveNow?: number;
   agent?: AgentKind;
+  collapseProcess?: boolean;
   utilityAiConfigured?: boolean;
   translationStatuses?: Record<string, TranslationStatusEntry>;
   onTranslateMessage?: (messageId: string, input: TranslateMessageInput) => Promise<void>;
   onOpenPlan?: (locator: ActivePlanLocator) => void;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }) {
   const displayContent = cleanAgentText(content, agent, questions);
   const canTranslateMessage = Boolean(utilityAiConfigured && messageId && onTranslateMessage);
@@ -488,13 +575,27 @@ function TurnSegments({
               : undefined
           }
         />
-        {displayContent && <MarkdownContent content={displayContent} dark={dark} />}
+        {displayContent && (
+          <MarkdownContent
+            content={displayContent}
+            dark={dark}
+            onPreviewLocalFile={onPreviewLocalFile}
+          />
+        )}
       </>
     );
   }
 
+  const partitioned = partitionTurnSegments(segments, {
+    collapseProcess,
+    cleanText: (text) => cleanAgentText(text, agent, questions),
+  });
+
   let renderedTextCount = 0;
-  const nodes = segments.map((seg, idx) => {
+  const renderSegment = (
+    { segment: seg, index: idx }: IndexedMessageSegment,
+    opts?: { inProcess?: boolean },
+  ) => {
     if (seg.type === 'reasoning') {
       const durationMs =
         seg.durationMs +
@@ -559,19 +660,41 @@ function TurnSegments({
     }
     const cleaned = cleanAgentText(seg.content, agent, questions);
     if (!cleaned.trim()) return null;
-    renderedTextCount++;
+    if (!opts?.inProcess) {
+      renderedTextCount++;
+    }
     return (
-      <div key={`m-${idx}`} className="turn-text-segment">
-        <MarkdownContent content={cleaned} dark={dark} />
+      <div
+        key={`m-${idx}`}
+        className={opts?.inProcess ? 'turn-text-segment is-process-report' : 'turn-text-segment'}
+      >
+        <MarkdownContent
+          content={cleaned}
+          dark={dark}
+          onPreviewLocalFile={onPreviewLocalFile}
+        />
       </div>
     );
-  });
+  };
 
   return (
     <>
-      {nodes}
+      {partitioned.processSegments.length > 0 && partitioned.processSummary && (
+        <ExecutionProcessTrace
+          processSegments={partitioned.processSegments}
+          summary={partitioned.processSummary}
+          translationStatuses={translationStatuses}
+        >
+          {partitioned.processSegments.map((item) => renderSegment(item, { inProcess: true }))}
+        </ExecutionProcessTrace>
+      )}
+      {partitioned.visibleSegments.map((item) => renderSegment(item))}
       {renderedTextCount === 0 && displayContent.trim().length > 0 && (
-        <MarkdownContent content={displayContent} dark={dark} />
+        <MarkdownContent
+          content={displayContent}
+          dark={dark}
+          onPreviewLocalFile={onPreviewLocalFile}
+        />
       )}
     </>
   );
@@ -633,6 +756,7 @@ function LiveAnswer({
   utilityAiConfigured,
   translationStatuses,
   onOpenPlan,
+  onPreviewLocalFile,
 }: {
   draft: StreamingDraft;
   persona?: Persona;
@@ -640,6 +764,7 @@ function LiveAnswer({
   utilityAiConfigured?: boolean;
   translationStatuses?: Record<string, TranslationStatusEntry>;
   onOpenPlan: (locator: ActivePlanLocator) => void;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -729,6 +854,7 @@ function LiveAnswer({
           utilityAiConfigured={utilityAiConfigured}
           translationStatuses={translationStatuses}
           onOpenPlan={onOpenPlan}
+          onPreviewLocalFile={onPreviewLocalFile}
         />
         {draft.questions && (
           <QuestionCard prompt={draft.questions} answered={false} disabled />
@@ -755,6 +881,7 @@ interface Props {
   onTranslateMessage?: (messageId: string, input: TranslateMessageInput) => Promise<void>;
   onTranslateDraft?: (input: TranslateDraftInput) => Promise<void>;
   onSelectArtifact: (artifact: Artifact) => void;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
   onAnswerQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
   onRollbackMessage?: (message: ChatMessage) => Promise<void>;
   onEditMessage?: (message: ChatMessage, content: string) => Promise<void>;
@@ -780,6 +907,7 @@ export function ChatTimeline({
   onTranslateMessage,
   onTranslateDraft,
   onSelectArtifact,
+  onPreviewLocalFile,
   onAnswerQuestions,
   onRollbackMessage,
   onEditMessage,
@@ -854,6 +982,20 @@ export function ChatTimeline({
       }
     },
     [onEditMessage, busy, actingId, editDraft],
+  );
+
+  const handlePlanPreviewLocalFile = useCallback(
+    async (file: ParsedLocalFileUrl): Promise<LocalFilePreviewOutcome> => {
+      if (!onPreviewLocalFile) {
+        return { status: 'error', message: '预览不可用' };
+      }
+      const outcome = await onPreviewLocalFile(file);
+      if (outcome.status === 'previewed') {
+        setActivePlan(null);
+      }
+      return outcome;
+    },
+    [onPreviewLocalFile],
   );
 
   const supportsScrollTargetGroup = useMemo(checkScrollTargetGroupSupport, []);
@@ -1218,7 +1360,7 @@ export function ChatTimeline({
                           name={msg.senderName}
                           persona={persona}
                           timestamp={msg.createdAt}
-                          copyText={replyTarget === 'codex' ? stripCodexDirectives(msg.content) : msg.content}
+                          copyText={resolveCopyableAnswerText(msg, replyTarget)}
                         />
                         <TurnSegments
                           messageId={msg.id}
@@ -1232,10 +1374,12 @@ export function ChatTimeline({
                           questions={msg.questions}
                           dark={dark}
                           agent={replyTarget}
+                          collapseProcess
                           utilityAiConfigured={utilityAiConfigured}
                           translationStatuses={translationStatuses}
                           onTranslateMessage={onTranslateMessage}
                           onOpenPlan={setActivePlan}
+                          onPreviewLocalFile={onPreviewLocalFile}
                         />
                         {msg.questions && (
                           <QuestionCard
@@ -1336,6 +1480,7 @@ export function ChatTimeline({
                   utilityAiConfigured={utilityAiConfigured}
                   translationStatuses={translationStatuses}
                   onOpenPlan={setActivePlan}
+                  onPreviewLocalFile={onPreviewLocalFile}
                 />
               )}
             </section>
@@ -1349,6 +1494,7 @@ export function ChatTimeline({
               utilityAiConfigured={utilityAiConfigured}
               translationStatuses={translationStatuses}
               onOpenPlan={setActivePlan}
+              onPreviewLocalFile={onPreviewLocalFile}
             />
           )}
         </div>
@@ -1439,6 +1585,7 @@ export function ChatTimeline({
             translationError={planStatus?.status === 'error' ? planStatus.error : undefined}
             canTranslate={utilityAiConfigured && Boolean(onModalTranslate)}
             onTranslate={onModalTranslate}
+            onPreviewLocalFile={onPreviewLocalFile ? handlePlanPreviewLocalFile : undefined}
             dark={dark}
             onClose={() => setActivePlan(null)}
           />
