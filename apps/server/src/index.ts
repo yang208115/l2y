@@ -10,9 +10,11 @@ import { AdapterRegistry } from './adapters/types.js';
 import { loadConfig } from './config.js';
 import { ApprovalGate } from './core/approvals.js';
 import { ArtifactStore } from './core/artifacts.js';
+import { ContextAnalysisService } from './core/context-analysis.js';
 import { RoomEventBus } from './core/events.js';
 import { RoomHub } from './core/hub.js';
 import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
+import { TerminalManager } from './core/terminal.js';
 import { UtilityAiService } from './core/utility-ai.js';
 import { createRepositories } from './db/repos.js';
 import { initDatabase } from './db/sqlite.js';
@@ -26,9 +28,10 @@ import { createMcpRoutes } from './routes/mcp.js';
 import { createMemoryRoutes } from './routes/memories.js';
 import { createPersonaRoutes } from './routes/personas.js';
 import { createSettingsRoutes } from './routes/settings.js';
-import { createRoomRoutes } from './routes/rooms.js';
+import { createContextRoutes, createRoomRoutes } from './routes/rooms.js';
 import { createSiwcRoutes } from './routes/siwc.js';
 import { createSkillRoutes } from './routes/skills.js';
+import { createWorkbenchRoutes } from './routes/workbench.js';
 import { createWorkspaceRoutes } from './routes/workspaces.js';
 import { McpManager } from './mcp/manager.js';
 import {
@@ -78,6 +81,13 @@ const agyAdapter = new AgyAcpAdapter({
   settings: repos.settings,
   acpMessages: repos.acpMessages,
 });
+const contextAnalysis = new ContextAnalysisService({
+  repos,
+  mcpManager,
+  dataDir: config.dataDir,
+  siwc,
+  agyAdapter,
+});
 const adapters = new AdapterRegistry();
 adapters.register(
   new PersonalAgentAdapter({
@@ -90,6 +100,7 @@ adapters.register(
     artifactsRepo: repos.artifacts,
     dataDir: config.dataDir,
     siwc,
+    onContextSnapshot: (roomId, snapshot) => contextAnalysis.recordPersonalSnapshot(roomId, snapshot),
   }),
 );
 adapters.register(new CodexAdapter());
@@ -102,6 +113,9 @@ const utilityAi = new UtilityAiService({
   siwc,
   siwcModels,
 });
+const terminalManager = new TerminalManager({
+  available: isLoopbackHost(config.host),
+});
 const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl, undefined, utilityAi);
 
 const app = new Hono();
@@ -110,7 +124,7 @@ app.use(
   '*',
   cors({
     origin: ['http://127.0.0.1:5173', 'http://localhost:5173'],
-    allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'x-l2y-token'],
   }),
 );
@@ -151,12 +165,20 @@ app.route(
 app.route('/api/mcp', createMcpRoutes(repos.mcpServers, mcpManager));
 app.route('/api/custom-agents', createCustomAgentRoutes(repos.customAgents));
 app.route('/api/workspaces', createWorkspaceRoutes(repos));
-app.route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts));
+app.route('/api/context', createContextRoutes(contextAnalysis));
+app.route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts, contextAnalysis));
 app.route('/api/approvals', createApprovalRoutes(repos.approvals, approvals));
 app.route('/api/artifacts', createArtifactRoutes(repos.artifacts, artifacts));
 app.route('/api/agents', createAgentRoutes(adapters, agyAdapter, repos.settings, siwc, siwcModels));
 app.route('/api/siwc', createSiwcRoutes(siwc, siwcUsage, siwcModels));
 app.route('/api/fs', createFsRoutes({ available: isLoopbackHost(config.host) }));
+app.route(
+  '/api/workbench',
+  createWorkbenchRoutes({
+    available: isLoopbackHost(config.host),
+    terminals: terminalManager,
+  }),
+);
 app.route('/internal/hooks', createHookRoutes(hub));
 
 const server = serve(
@@ -170,8 +192,16 @@ const server = serve(
   },
 );
 
+server.on('upgrade', (req, socket, head) => {
+  if (!terminalManager.handleUpgrade(req, socket, head)) {
+    socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+    socket.destroy();
+  }
+});
+
 const shutdown = (signal: string): void => {
   console.log(`[l2y-server] received ${signal}, shutting down...`);
+  terminalManager.closeAll();
   void mcpManager.closeAll();
   void siwc.close();
   instanceLock.release();

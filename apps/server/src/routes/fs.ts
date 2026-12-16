@@ -1,8 +1,11 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Hono } from 'hono';
+import { Readable } from 'node:stream';
+import { Hono, type Context } from 'hono';
+import { inferMimeType } from '../core/artifacts.js';
+import { isLoopbackHost } from '../siwc/constants.js';
 
 export interface DirectoryEntry {
   name: string;
@@ -23,13 +26,30 @@ export interface PickDirectoryResult {
   path: string | null;
 }
 
+export interface OpenLocalPathResult {
+  ok: true;
+  path: string;
+  kind: 'file' | 'directory';
+}
+
 export interface FsRouteOptions {
   available: boolean;
   canPickNative?: boolean;
   pickDirectory?: (initialPath?: string) => Promise<PickDirectoryResult>;
+  canOpenNative?: boolean;
+  openPath?: (targetPath: string) => Promise<void>;
 }
 
 type NativePickerKind = 'zenity' | 'kdialog' | 'yad' | 'osascript' | 'powershell';
+type NativeOpenerKind = 'xdg-open' | 'gio' | 'open' | 'powershell';
+
+const SAFE_INLINE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'application/pdf',
+]);
 
 function findExecutableInPath(name: string): boolean {
   const pathEnv = process.env.PATH || '';
@@ -55,6 +75,121 @@ function detectNativePicker(): NativePickerKind | null {
     }
   }
   return null;
+}
+
+function detectNativeOpener(): NativeOpenerKind | null {
+  if (process.platform === 'darwin') return 'open';
+  if (process.platform === 'win32') return 'powershell';
+  if (process.platform === 'linux') {
+    if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return null;
+    for (const cmd of ['xdg-open', 'gio'] as const) {
+      if (findExecutableInPath(cmd)) return cmd;
+    }
+  }
+  return null;
+}
+
+function isAllowedLocalRequest(c: Context): boolean {
+  const secFetchSite = c.req.header('sec-fetch-site')?.trim().toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+
+  const origin = c.req.header('origin')?.trim();
+  if (origin) {
+    try {
+      const parsed = new URL(origin);
+      if (!isLoopbackHost(parsed.hostname)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function resolveStrictLocalPath(rawPath?: string): string | null {
+  if (!rawPath || /[\0\r\n]/.test(rawPath)) return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  const isHome = trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\');
+  if (!isHome && !path.isAbsolute(trimmed)) return null;
+  return expandHome(trimmed);
+}
+
+function launchDetachedOpener(cmd: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let child: ReturnType<typeof spawn>;
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer);
+        graceTimer = undefined;
+      }
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+
+    try {
+      child = spawn(cmd, args, {
+        detached: true,
+        stdio: 'ignore',
+      });
+    } catch (err) {
+      finish(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+
+    child.once('error', (err) => {
+      finish(err);
+    });
+
+    child.once('exit', (code, signal) => {
+      if (code === 0) {
+        finish();
+      } else {
+        const detail = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
+        finish(new Error(`系统打开程序退出异常（${detail}）`));
+      }
+    });
+
+    child.once('spawn', () => {
+      graceTimer = setTimeout(() => {
+        try {
+          child.unref();
+        } catch {
+          /* Ignore unref failures if process already exited. */
+        }
+        finish();
+      }, 250);
+      graceTimer.unref?.();
+    });
+  });
+}
+
+async function openPathNative(targetPath: string): Promise<void> {
+  const opener = detectNativeOpener();
+  if (!opener) {
+    throw new Error('当前系统环境未检测到可用的桌面打开程序');
+  }
+  switch (opener) {
+    case 'open':
+      return launchDetachedOpener('open', [targetPath]);
+    case 'powershell':
+      return launchDetachedOpener('powershell', [
+        '-NoProfile',
+        '-Command',
+        `Invoke-Item -LiteralPath '${targetPath.replaceAll("'", "''")}'`,
+      ]);
+    case 'xdg-open':
+      return launchDetachedOpener('xdg-open', [targetPath]);
+    case 'gio':
+      return launchDetachedOpener('gio', ['open', targetPath]);
+  }
 }
 
 function expandHome(inputPath?: string): string {
@@ -149,10 +284,17 @@ async function pickDirectoryNative(initialPath?: string): Promise<PickDirectoryR
 export function createFsRoutes(options: FsRouteOptions): Hono {
   const app = new Hono();
   const canPickNative = options.canPickNative ?? Boolean(options.pickDirectory || detectNativePicker());
+  const canOpenNative = options.canOpenNative ?? Boolean(options.openPath || detectNativeOpener());
 
   app.use('*', async (c, next) => {
     if (!options.available) {
-      return c.json({ error: '本地目录浏览仅在回环地址（127.0.0.1）模式下可用' }, 403);
+      return c.json(
+        {
+          error: '本地文件访问仅在回环地址（127.0.0.1）模式下可用',
+          code: 'LOOPBACK_ONLY',
+        },
+        403,
+      );
     }
     await next();
   });
@@ -219,6 +361,113 @@ export function createFsRoutes(options: FsRouteOptions): Hono {
 
     const result = await (options.pickDirectory ?? pickDirectoryNative)(initialPath);
     return c.json(result);
+  });
+
+  app.get('/file', async (c) => {
+    if (!isAllowedLocalRequest(c)) {
+      return c.json({ error: '禁止跨站访问本地文件', code: 'FORBIDDEN_ORIGIN' }, 403);
+    }
+
+    const target = resolveStrictLocalPath(c.req.query('path'));
+    if (!target) {
+      return c.json({ error: '请提供有效的本地绝对路径', code: 'INVALID_PATH' }, 400);
+    }
+
+    const stat = await fs.promises.stat(target).catch(() => null);
+    if (!stat) {
+      return c.json({ error: `文件不存在：${target}`, code: 'NOT_FOUND' }, 404);
+    }
+    if (!stat.isFile()) {
+      return c.json({ error: `该路径不是文件：${target}`, code: 'NOT_A_FILE' }, 400);
+    }
+
+    try {
+      await fs.promises.access(target, fs.constants.R_OK);
+    } catch {
+      return c.json({ error: `无权读取文件：${target}`, code: 'ACCESS_DENIED' }, 403);
+    }
+
+    const mime = inferMimeType(target);
+    const forceDownload = c.req.query('download') === '1';
+    const disposition = !forceDownload && SAFE_INLINE_MIMES.has(mime) ? 'inline' : 'attachment';
+    const rawName = (path.basename(target) || 'file').replace(/[\r\n\0]/g, '').trim() || 'file';
+    const asciiName = rawName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\;]/g, '_');
+    const encodedName = encodeURIComponent(rawName);
+
+    const headers = {
+      'Content-Type': mime,
+      'Content-Length': String(stat.size),
+      'Content-Disposition': `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Cache-Control': 'no-store',
+    };
+
+    if (stat.size === 0) {
+      return new Response(new Uint8Array(0), { status: 200, headers });
+    }
+
+    const stream = Readable.toWeb(fs.createReadStream(target)) as unknown as ReadableStream;
+    return new Response(stream, { status: 200, headers });
+  });
+
+  app.post('/open', async (c) => {
+    if (!isAllowedLocalRequest(c)) {
+      return c.json({ error: '禁止跨站访问本地文件', code: 'FORBIDDEN_ORIGIN' }, 403);
+    }
+
+    const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
+    if (!contentType.includes('application/json')) {
+      return c.json({ error: '需要 application/json 请求体', code: 'UNSUPPORTED_MEDIA_TYPE' }, 415);
+    }
+
+    let body: { path?: unknown } | null = null;
+    try {
+      body = (await c.req.json()) as { path?: unknown };
+    } catch {
+      return c.json({ error: '请求体 JSON 格式无效', code: 'INVALID_BODY' }, 400);
+    }
+
+    const target = resolveStrictLocalPath(typeof body?.path === 'string' ? body.path : undefined);
+    if (!target) {
+      return c.json({ error: '请提供有效的本地绝对路径', code: 'INVALID_PATH' }, 400);
+    }
+
+    const stat = await fs.promises.stat(target).catch(() => null);
+    if (!stat) {
+      return c.json({ error: `文件不存在：${target}`, code: 'NOT_FOUND' }, 404);
+    }
+    if (!stat.isFile() && !stat.isDirectory()) {
+      return c.json({ error: `不支持打开该路径类型：${target}`, code: 'UNSUPPORTED_PATH' }, 400);
+    }
+
+    if (!canOpenNative) {
+      return c.json(
+        {
+          error: '当前系统环境未检测到可用的桌面打开程序，请改为下载文件。',
+          code: 'NO_NATIVE_OPENER',
+        },
+        501,
+      );
+    }
+
+    try {
+      await (options.openPath ?? openPathNative)(target);
+    } catch (err) {
+      return c.json(
+        {
+          error: err instanceof Error ? err.message : '打开本地文件失败',
+          code: 'OPEN_FAILED',
+        },
+        500,
+      );
+    }
+
+    return c.json<OpenLocalPathResult>({
+      ok: true,
+      path: target,
+      kind: stat.isDirectory() ? 'directory' : 'file',
+    });
   });
 
   return app;
