@@ -16,6 +16,7 @@ import {
   type Artifact,
 } from '@l2y/shared';
 import { inferMimeType, type ArtifactStore } from '../core/artifacts.js';
+import { ContextAnalysisService } from '../core/context-analysis.js';
 import type { RoomEventBus } from '../core/events.js';
 import type { RoomHub } from '../core/hub.js';
 import { WorkspaceLockError } from '../core/workspace-lock.js';
@@ -71,13 +72,39 @@ function queueErrorStatus(error: unknown): 400 | 404 | 409 {
   return 400;
 }
 
+export function createContextRoutes(contextAnalysis: ContextAnalysisService): Hono {
+  const app = new Hono();
+
+  app.get('/preview', (c) => {
+    const rawWs = c.req.query('workspacePath')?.trim() ?? '';
+    const personaId = c.req.query('personaId')?.trim() || undefined;
+    let workspacePath = '';
+    if (rawWs) {
+      const resolved = resolveWorkspacePath(rawWs);
+      if (fs.statSync(resolved, { throwIfNoEntry: false })?.isDirectory()) {
+        workspacePath = resolved;
+      }
+    }
+    return c.json({
+      context: contextAnalysis.previewDraftContext({
+        workspacePath,
+        personaId,
+      }),
+    });
+  });
+
+  return app;
+}
+
 export function createRoomRoutes(
   repos: Repositories,
   bus: RoomEventBus,
   hub: RoomHub,
   artifacts?: ArtifactStore,
+  contextAnalysis?: ContextAnalysisService,
 ): Hono {
   const app = new Hono();
+  const analyzer = contextAnalysis ?? new ContextAnalysisService({ repos });
 
   app.get('/', (c) => {
     return c.json({ rooms: repos.rooms.list() });
@@ -134,11 +161,13 @@ export function createRoomRoutes(
   });
 
   app.delete('/:id', (c) => {
-    if (hub.isRoomBusy(c.req.param('id'))) {
+    const roomId = c.req.param('id');
+    if (hub.isRoomBusy(roomId)) {
       return c.json({ error: 'Stop the active task before deleting the session.' }, 409);
     }
-    const deleted = repos.rooms.delete(c.req.param('id'));
+    const deleted = repos.rooms.delete(roomId);
     if (!deleted) return c.json({ error: 'Room not found' }, 404);
+    analyzer.clearRoomSnapshot(roomId);
     return c.json({ ok: true });
   });
 
@@ -314,6 +343,28 @@ export function createRoomRoutes(
     }
   });
 
+  app.get('/:id/handoffs', (c) => {
+    const roomId = c.req.param('id');
+    if (!repos.rooms.getById(roomId)) return c.json({ error: 'Room not found' }, 404);
+    return c.json({ paused: repos.tasks.pausedHandoffs(roomId) });
+  });
+
+  app.post('/:id/handoffs/:sourceTaskId/resume', (c) => {
+    const { id, sourceTaskId } = c.req.param();
+    if (!repos.rooms.getById(id)) return c.json({ error: 'Room not found' }, 404);
+    const task = hub.resumeHandoff(id, sourceTaskId);
+    if (!task) return c.json({ error: 'Handoff unavailable or user messages pending.' }, 409);
+    return c.json({ task }, 201);
+  });
+
+  app.delete('/:id/handoffs/:sourceTaskId', (c) => {
+    const { id, sourceTaskId } = c.req.param();
+    if (!repos.rooms.getById(id)) return c.json({ error: 'Room not found' }, 404);
+    if (!repos.tasks.discardHandoff(id, sourceTaskId)) return c.json({ error: 'Paused handoff not found' }, 404);
+    bus.emit(id, { type: 'handoffs_updated', roomId: id, paused: repos.tasks.pausedHandoffs(id) });
+    return c.json({ ok: true });
+  });
+
   app.get('/:id/tasks', (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
@@ -324,6 +375,12 @@ export function createRoomRoutes(
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
     return c.json({ stats: repos.tasks.getRoomSessionStats(room.id, room.workspacePath) });
+  });
+
+  app.get('/:id/context', (c) => {
+    const room = repos.rooms.getById(c.req.param('id'));
+    if (!room) return c.json({ error: 'Room not found' }, 404);
+    return c.json({ context: analyzer.analyzeRoomContext(room.id) });
   });
 
   app.post('/:id/tasks/:taskId/cancel', async (c) => {

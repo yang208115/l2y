@@ -530,6 +530,55 @@ export class McpManager {
     return { tools, summaries };
   }
 
+  /**
+   * Synchronously inspects already-connected MCP servers without initiating any new connections.
+   */
+  getCachedTools(
+    servers: readonly McpServer[],
+    workspacePath?: string,
+  ): { tools: ResolvedMcpTool[]; summaries: McpRuntimeSummary[] } {
+    const enabled = servers.filter((s) => s.enabled);
+    if (enabled.length === 0) {
+      return { tools: [], summaries: [] };
+    }
+
+    const usedNames = new Set<string>();
+    const tools: ResolvedMcpTool[] = [];
+    const summaries: McpRuntimeSummary[] = [];
+
+    for (const server of enabled) {
+      const effectiveCwd = server.transport === 'stdio' ? this.resolveStdioCwd(server, workspacePath) : '';
+      const key = connectionFingerprint(server, effectiveCwd);
+      let conn = this.connections.get(key);
+      if (!conn) {
+        for (const candidate of this.connections.values()) {
+          if (candidate.serverId === server.id && candidate.tools) {
+            conn = candidate;
+            break;
+          }
+        }
+      }
+      if (!conn?.tools) continue;
+
+      summaries.push({
+        serverId: server.id,
+        slug: server.slug,
+        name: server.name,
+        toolCount: conn.tools.length,
+      });
+      for (const tool of conn.tools) {
+        const exposedName = buildMcpToolName(server.slug, tool.name, usedNames);
+        tools.push({
+          exposedName,
+          server,
+          tool: { ...tool, exposedName },
+        });
+      }
+    }
+
+    return { tools, summaries };
+  }
+
   async callTool(
     resolved: ResolvedMcpTool,
     args: Record<string, unknown>,

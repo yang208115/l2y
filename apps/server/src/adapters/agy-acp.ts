@@ -58,6 +58,19 @@ export class AgyAcpAdapter implements AgentAdapter {
     return { selectedModel, selectedThoughtLevel };
   }
 
+  getCachedCapabilities(): AgyCapabilities | undefined {
+    const { selectedModel, selectedThoughtLevel } = this.readSelectedConfig();
+    if (!this.cachedProbe) return undefined;
+    return {
+      available: true,
+      defaultModel: this.cachedProbe.defaultModel,
+      defaultThoughtLevel: this.cachedProbe.defaultThoughtLevel,
+      selectedModel,
+      selectedThoughtLevel,
+      models: this.cachedProbe.models,
+    };
+  }
+
   async getCapabilities(options: { cwd?: string; refresh?: boolean } = {}): Promise<AgyCapabilities> {
     const { selectedModel, selectedThoughtLevel } = this.readSelectedConfig();
 
