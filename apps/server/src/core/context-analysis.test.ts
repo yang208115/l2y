@@ -8,11 +8,14 @@ import { Hono } from 'hono';
 import { ApprovalGate } from './approvals.js';
 import { ArtifactStore } from './artifacts.js';
 import {
+  AGY_AUTO_COMPACT_CONTEXT_WINDOW,
   buildCacheBreakdown,
   CONTEXT_CATEGORY_LABELS,
   ContextAnalysisService,
   estimateTokens,
   reconcileBreakdownToTotal,
+  resolveAgyEffectiveContextWindow,
+  resolveModelContextWindow,
 } from './context-analysis.js';
 import { RoomEventBus } from './events.js';
 import { RoomHub } from './hub.js';
@@ -436,9 +439,10 @@ test('ContextAnalysisService analyzes Personal preview, live runtime snapshots, 
   assert.equal(context.agents.agy.source, 'acp_telemetry');
   assert.equal(context.agents.agy.model, 'Gemini 4 Neon High');
   assert.equal(context.agents.agy.usedTokens, 47000);
-  assert.equal(context.agents.agy.contextWindow, 512000);
-  assert.equal(context.agents.agy.freeTokens, 465000);
-  assert.equal(context.agents.agy.usedPercent, 9.2);
+  assert.equal(context.agents.agy.contextWindow, 500000);
+  assert.equal(context.agents.agy.freeTokens, 453000);
+  assert.equal(context.agents.agy.usedPercent, 9.4);
+  assert.match(context.agents.agy.note ?? '', /500k/);
   assert.equal(context.agents.agy.categories.reduce((s, c) => s + c.tokens, 0), 47000);
   assert.ok(context.agents.agy.categories.some((c) => c.key === 'rules'));
   assert.ok(context.agents.agy.categories.some((c) => c.key === 'skills'));
@@ -605,4 +609,212 @@ test('ContextAnalysisService clears snapshot on DELETE /api/rooms/:id and recove
   const afterDeleteCtx = service.analyzeRoomContext(room.id);
   assert.equal(afterDeleteCtx.agents.personal.source, 'estimated');
   assert.notEqual(afterDeleteCtx.agents.personal.usedTokens, 12345);
+});
+
+test('AGY effective context window caps at 500k auto-compaction limit while preserving smaller models and Personal Google windows', (t) => {
+  assert.equal(AGY_AUTO_COMPACT_CONTEXT_WINDOW, 500_000);
+  assert.equal(resolveAgyEffectiveContextWindow(1_048_576), 500_000);
+  assert.equal(resolveAgyEffectiveContextWindow(200_000), 200_000);
+  assert.equal(resolveAgyEffectiveContextWindow(undefined), 500_000);
+  assert.equal(resolveModelContextWindow('google', 'gemini-2.5-pro'), 1_048_576);
+
+  const { workspacePath, repos, service } = setupEnv(t);
+
+  const createRoomWithAgyTask = (
+    title: string,
+    taskId: string,
+    round: number,
+    contextUsed: number,
+    contextSize: number,
+  ) => {
+    const now = Date.now() + round * 1000;
+    const room = repos.rooms.create(
+      { title, workspacePath, participants: ['personal', 'agy'] },
+      'default-personal',
+    );
+    repos.tasks.create({
+      id: taskId,
+      roomId: room.id,
+      agent: 'agy',
+      workspacePath,
+      prompt: 'Check context window',
+      inputArtifactIds: [],
+      usage: {
+        inputTokens: contextUsed - 1000,
+        outputTokens: 1000,
+        totalTokens: contextUsed,
+        contextUsed,
+        contextSize,
+      },
+      status: 'completed',
+      round,
+      outputArtifactIds: [],
+      startedAt: now,
+      finishedAt: now + 100,
+    });
+    return room;
+  };
+
+  // 1. 1M-class AGY session capped to 500k (263k / 500k = 52.6%)
+  const cappedRoom = createRoomWithAgyTask('AGY 1M Capped', 't-agy-cap-1', 1, 263000, 1048576);
+  const cappedCtx = service.analyzeRoomContext(cappedRoom.id);
+  assert.equal(cappedCtx.agents.agy.contextWindow, 500000);
+  assert.equal(cappedCtx.agents.agy.freeTokens, 237000);
+  assert.equal(cappedCtx.agents.agy.usedPercent, 52.6);
+  assert.match(cappedCtx.agents.agy.note ?? '', /500k/);
+
+  // 2. Momentarily exceeding 500k right before compaction clamps freeTokens=0 and usedPercent=100
+  const overRoom = createRoomWithAgyTask('AGY Over 500k', 't-agy-over-1', 2, 510000, 1048576);
+  const overCtx = service.analyzeRoomContext(overRoom.id);
+  assert.equal(overCtx.agents.agy.contextWindow, 500000);
+  assert.equal(overCtx.agents.agy.freeTokens, 0);
+  assert.equal(overCtx.agents.agy.usedPercent, 100);
+
+  // 3. Smaller 200k model keeps 200k window and does not claim 500k cap
+  const smallRoom = createRoomWithAgyTask('AGY 200k Model', 't-agy-200k-1', 3, 40000, 200000);
+  const smallCtx = service.analyzeRoomContext(smallRoom.id);
+  assert.equal(smallCtx.agents.agy.contextWindow, 200000);
+  assert.equal(smallCtx.agents.agy.freeTokens, 160000);
+  assert.equal(smallCtx.agents.agy.usedPercent, 20);
+  assert.doesNotMatch(smallCtx.agents.agy.note ?? '', /500k/);
+});
+
+test('ContextAnalysisService estimates post-compaction AGY context and resets transcript history on CHECKPOINT', (t) => {
+  const { agyHomeDir, workspacePath, repos, service } = setupEnv(t);
+
+  // 1. Legacy or newly completed /compact task must estimate post-compaction usage instead of locking at 100%
+  {
+    const now = Date.now();
+    const sid = '384074ca-6a24-4b63-8592-be9f0df5a5e3';
+    const transcriptDir = path.join(agyHomeDir, 'antigravity-cli', 'brain', sid, '.system_generated', 'logs');
+    fs.mkdirSync(transcriptDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(transcriptDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'x'.repeat(200_000) }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', content: 'y'.repeat(200_000) }),
+        JSON.stringify({ step_index: 2, type: 'CHECKPOINT', output_tokens: 4926, content: '# Resuming from a compaction' }),
+      ].join('\n'),
+    );
+
+    const room = repos.rooms.create(
+      { title: 'AGY Compacted', workspacePath, participants: ['personal', 'agy'] },
+      'default-personal',
+    );
+    repos.tasks.create({
+      id: 't-agy-pre-compact',
+      roomId: room.id,
+      agent: 'agy',
+      workspacePath,
+      prompt: 'Previous task',
+      inputArtifactIds: [],
+      externalSessionId: sid,
+      usage: {
+        inputTokens: 458000,
+        outputTokens: 2810,
+        totalTokens: 460810,
+        contextUsed: 460810,
+        contextSize: 1048576,
+      },
+      status: 'completed',
+      round: 1,
+      outputArtifactIds: [],
+      startedAt: now,
+      finishedAt: now + 100,
+    });
+    repos.tasks.create({
+      id: 't-agy-compact-1',
+      roomId: room.id,
+      agent: 'agy',
+      workspacePath,
+      prompt: '/compact',
+      inputArtifactIds: [],
+      externalSessionId: sid,
+      // Simulate legacy persisted usage where contextUsed was mistakenly recorded as 505887
+      usage: {
+        inputTokens: 500961,
+        outputTokens: 4926,
+        totalTokens: 505887,
+        reasoningTokens: 529,
+        contextUsed: 505887,
+        contextSize: 1048576,
+      },
+      status: 'completed',
+      round: 2,
+      outputArtifactIds: [],
+      startedAt: now + 200,
+      finishedAt: now + 300,
+    });
+
+    const ctx = service.analyzeRoomContext(room.id);
+    assert.equal(ctx.agents.agy.hasData, true);
+    assert.equal(ctx.agents.agy.isEstimate, true);
+    assert.equal(ctx.agents.agy.source, 'estimated');
+    assert.equal(ctx.agents.agy.contextWindow, 500000);
+    assert.ok(ctx.agents.agy.usedTokens < 50000, `expected < 50000, got ${ctx.agents.agy.usedTokens}`);
+    assert.ok((ctx.agents.agy.usedPercent ?? 100) < 15, `expected < 15%, got ${ctx.agents.agy.usedPercent}`);
+    assert.equal(ctx.agents.agy.cache, undefined);
+    const messagesCat = ctx.agents.agy.categories.find((c) => c.key === 'messages');
+    assert.equal(messagesCat?.tokens, 4397);
+    assert.match(ctx.agents.agy.note ?? '', /已压缩/);
+    assert.match(ctx.agents.agy.note ?? '', /500k/);
+
+    // 2. Subsequent normal turn uses CHECKPOINT + new turn tokens only (pre-compaction history discarded)
+    fs.appendFileSync(
+      path.join(transcriptDir, 'transcript.jsonl'),
+      '\n' + JSON.stringify({ step_index: 3, type: 'USER_INPUT', content: 'next turn' }),
+    );
+    repos.tasks.create({
+      id: 't-agy-post-compact',
+      roomId: room.id,
+      agent: 'agy',
+      workspacePath,
+      prompt: 'next turn',
+      inputArtifactIds: [],
+      externalSessionId: sid,
+      usage: {
+        inputTokens: 16000,
+        outputTokens: 500,
+        totalTokens: 16500,
+        contextUsed: 16500,
+        contextSize: 1048576,
+      },
+      status: 'completed',
+      round: 3,
+      outputArtifactIds: [],
+      startedAt: now + 400,
+      finishedAt: now + 500,
+    });
+
+    const postCtx = service.analyzeRoomContext(room.id);
+    assert.equal(postCtx.agents.agy.source, 'acp_telemetry');
+    assert.equal(postCtx.agents.agy.usedTokens, 16500);
+    assert.equal(postCtx.agents.agy.model, 'gemini-4-neon-high');
+    const postMessages = postCtx.agents.agy.categories.find((c) => c.key === 'messages');
+    assert.ok(postMessages && postMessages.tokens < 6000, `expected pre-compaction turns discarded, got ${postMessages?.tokens}`);
+  }
+
+  // 3. Unbound /compact task with no prior AGY task reports no data yet
+  {
+    const room = repos.rooms.create(
+      { title: 'AGY Unbound Compact', workspacePath, participants: ['personal', 'agy'] },
+      'default-personal',
+    );
+    const now = Date.now();
+    repos.tasks.create({
+      id: 't-agy-unbound-compact',
+      roomId: room.id,
+      agent: 'agy',
+      workspacePath,
+      prompt: '/compact',
+      inputArtifactIds: [],
+      status: 'completed',
+      round: 1,
+      outputArtifactIds: [],
+      startedAt: now,
+      finishedAt: now + 10,
+    });
+    const ctx = service.analyzeRoomContext(room.id);
+    assert.equal(ctx.agents.agy.hasData, false);
+  }
 });

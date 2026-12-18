@@ -77,7 +77,7 @@ export function ContextBreakdownCard({
     ? Math.min(100, (usedTokens / contextWindow) * 100)
     : undefined);
   const freePercent = usedPercent !== undefined ? Math.max(0, 100 - usedPercent) : undefined;
-  const barDenominator = contextWindow && contextWindow > 0 ? contextWindow : Math.max(1, usedTokens);
+  const barDenominator = Math.max(contextWindow && contextWindow > 0 ? contextWindow : 0, usedTokens, 1);
 
   const barAriaLabel = analysis?.hasData
     ? usedPercent !== undefined
