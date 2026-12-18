@@ -762,7 +762,7 @@ test('settings API validates and persists maxHandoffs and RoomHub applies change
   assert.equal(agyCount, 1);
 });
 
-test('migrating an old rooms table adds auto_approve and RoomRepo persists toggles', (t) => {
+test('migrating an old rooms table adds auto_approve/approval_mode and RoomRepo persists modes', (t) => {
   const { config, workspacePath } = setup(t);
   config.dbPath = path.join(workspacePath, 'legacy-rooms.db');
   const legacy = new Database(config.dbPath);
@@ -777,12 +777,33 @@ test('migrating an old rooms table adds auto_approve and RoomRepo persists toggl
   const db = initDatabase(config);
   const { rooms } = createRepositories(db);
   assert.equal(rooms.getById('r1')?.autoApprove, false);
+  assert.equal(rooms.getById('r1')?.approvalMode, 'manual');
 
   const created = rooms.create({ title: 'Auto', autoApprove: true }, 'default-personal');
   assert.equal(created.autoApprove, true);
-  assert.equal(rooms.update(created.id, { autoApprove: false })?.autoApprove, false);
-  assert.equal(rooms.update(created.id, { autoApprove: true })?.autoApprove, true);
+  assert.equal(created.approvalMode, 'auto');
+  const guarded = rooms.update(created.id, { approvalMode: 'ai_guard' });
+  assert.equal(guarded?.approvalMode, 'ai_guard');
+  assert.equal(guarded?.autoApprove, false);
+  assert.equal(rooms.update(created.id, { autoApprove: true })?.approvalMode, 'auto');
   db.close();
+
+  // Also verify migrating a rooms table that already had auto_approve=1 without approval_mode
+  const midDbPath = path.join(workspacePath, 'mid-rooms.db');
+  const mid = new Database(midDbPath);
+  mid.exec(`CREATE TABLE rooms (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_path TEXT NOT NULL,
+    default_persona_id TEXT NOT NULL, participants_json TEXT NOT NULL,
+    auto_approve INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  INSERT INTO rooms VALUES ('r2','MidAuto','','default-personal','["personal"]',1,1,1)`);
+  mid.close();
+  const db2 = initDatabase({ ...config, dbPath: midDbPath });
+  const { rooms: rooms2 } = createRepositories(db2);
+  assert.equal(rooms2.getById('r2')?.autoApprove, true);
+  assert.equal(rooms2.getById('r2')?.approvalMode, 'auto');
+  db2.close();
 });
 
 test('PATCH /api/rooms/:id autoApprove drains pending approvals, bypasses subsequent prompts, and restores prompts when disabled', async (t) => {
@@ -858,11 +879,20 @@ test('PATCH /api/rooms/:id autoApprove drains pending approvals, bypasses subseq
     1,
   );
 
+  // Switching to ai_guard persists mode without draining existing pending approval
+  const guardRes = await request(`rooms/${room.id}`, { approvalMode: 'ai_guard' }, 'PATCH');
+  assert.equal(guardRes.status, 200);
+  const { room: guardRoom } = (await guardRes.json()) as { room: Room };
+  assert.equal(guardRoom.approvalMode, 'ai_guard');
+  assert.equal(guardRoom.autoApprove, false);
+  assert.equal(repos.approvals.listPending(room.id).length, 1);
+
   // Enable autoApprove while task is waiting on first approval
-  const enableRes = await request(`rooms/${room.id}`, { autoApprove: true }, 'PATCH');
+  const enableRes = await request(`rooms/${room.id}`, { approvalMode: 'auto' }, 'PATCH');
   assert.equal(enableRes.status, 200);
   const { room: enabledRoom } = (await enableRes.json()) as { room: Room };
   assert.equal(enabledRoom.autoApprove, true);
+  assert.equal(enabledRoom.approvalMode, 'auto');
 
   await secondResultReady;
   assert.equal(secondDone, true);

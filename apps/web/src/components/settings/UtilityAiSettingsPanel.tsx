@@ -218,7 +218,7 @@ export function UtilityAiSettingsPanel({
               </h2>
             </div>
             <p className="mt-1 text-[12.5px] text-[var(--ink-muted)]">
-              配置一个轻量快速的专用模型，用于在后台异步翻译 AI 思考过程与 Agy 输出的计划，并在 Agy 生成计划后结合完整上下文自动提炼会话标题。
+              配置一个轻量快速的专用模型，用于在后台异步翻译 AI 思考过程与 Agy 输出的计划，并在 Agy 生成计划后结合完整上下文自动提炼会话标题。此处的 API 密钥与 Base URL 也会同步供工作区「AI 安全风控（Qwen decision-model）」复用。
             </p>
           </div>
           <span className={status?.configured ? 'status-pill good' : 'status-pill'}>

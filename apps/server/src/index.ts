@@ -15,6 +15,7 @@ import { RoomEventBus } from './core/events.js';
 import { RoomHub } from './core/hub.js';
 import { ProfileMemoryService } from './core/profile-memory.js';
 import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
+import { SafetyGuardService } from './core/safety-engine.js';
 import { TerminalManager } from './core/terminal.js';
 import { UtilityAiService } from './core/utility-ai.js';
 import { createRepositories } from './db/repos.js';
@@ -120,10 +121,14 @@ const utilityAi = new UtilityAiService({
   siwc,
   siwcModels,
 });
+const safetyGuard = new SafetyGuardService({
+  settings: repos.settings,
+  siwc,
+});
 const terminalManager = new TerminalManager({
   available: isLoopbackHost(config.host),
 });
-const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl, undefined, utilityAi);
+const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl, undefined, utilityAi, safetyGuard);
 
 const app = new Hono();
 

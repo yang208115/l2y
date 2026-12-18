@@ -14,6 +14,7 @@ import type {
   AgyThoughtLevelOptionSchema,
   ApplyProfileMemoryPatchInputSchema,
   ApplyProfileMemoryPatchResultSchema,
+  ApprovalModeSchema,
   ApprovalRequestSchema,
   ApprovalStatusSchema,
   ArtifactSchema,
@@ -75,6 +76,8 @@ import type {
   RoomSessionStatsSchema,
   SettingValueSourceSchema,
   ReasoningEffortSchema,
+  SafetyGuardActionSchema,
+  SafetyGuardVerdictSchema,
   UpdateProfileMemoryConfigInputSchema,
   UpdateProviderSettingsInputSchema,
   ResolveApprovalInputSchema,
@@ -211,7 +214,10 @@ export type AgentContextSource = z.infer<typeof AgentContextSourceSchema>;
 export type AgentContextAnalysis = z.infer<typeof AgentContextAnalysisSchema>;
 export type RoomContextAnalysis = z.infer<typeof RoomContextAnalysisSchema>;
 export type Artifact = z.infer<typeof ArtifactSchema>;
+export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
+export type SafetyGuardAction = z.infer<typeof SafetyGuardActionSchema>;
+export type SafetyGuardVerdict = z.infer<typeof SafetyGuardVerdictSchema>;
 export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;
 
 export type AgentHealth = z.infer<typeof AgentHealthSchema>;

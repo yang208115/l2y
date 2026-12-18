@@ -960,14 +960,245 @@
   color: var(--ink-primary);
 }
 
-.auto-approve-chip[aria-pressed="true"] {
+.auto-approve-chip[aria-pressed="true"],
+.auto-approve-chip[data-mode="auto"] {
   background: var(--warn-soft);
   color: var(--warn);
   border-color: var(--warn-border);
 }
 
-.auto-approve-chip[aria-pressed="true"]:hover:not(:disabled) {
+.auto-approve-chip[aria-pressed="true"]:hover:not(:disabled),
+.auto-approve-chip[data-mode="auto"]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--warn) 18%, var(--warn-soft));
+}
+
+.auto-approve-chip[data-mode="ai_guard"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.auto-approve-chip[data-mode="ai_guard"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 16%, var(--accent-soft));
+}
+
+.auto-approve-chip[data-mode="manual"] {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  border-color: transparent;
+}
+
+.auto-approve-chip[data-mode="manual"]:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.approval-mode-segment[aria-pressed="false"] {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  border-color: transparent;
+}
+
+.approval-mode-segment[aria-pressed="false"]:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.approval-mode-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.approval-mode-trigger[aria-expanded="true"] {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.approval-mode-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.approval-mode-caret {
+  opacity: 0.72;
+  transition: transform 0.14s ease;
+}
+
+.approval-mode-trigger[aria-expanded="true"] .approval-mode-caret {
+  transform: rotate(180deg);
+}
+
+.approval-mode-popover {
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-dialog);
+  inline-size: min(312px, calc(100vw - 16px));
+  max-inline-size: calc(100vw - 16px);
+  overflow: visible;
+}
+
+@supports (position-area: block-end) {
+  .approval-mode-popover {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    inset: auto;
+    margin: 6px 0 0;
+  }
+}
+
+@supports not (position-area: block-end) {
+  .approval-mode-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: 60;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports selector(:popover-open) {
+    .approval-mode-popover {
+      opacity: 0;
+      translate: 0 -0.25rem;
+      transition: opacity, translate, display, overlay;
+      transition-duration: 0.14s;
+      transition-behavior: allow-discrete;
+    }
+
+    .approval-mode-popover:popover-open {
+      opacity: 1;
+      translate: 0 0;
+      transition-duration: 0.1s;
+    }
+
+    @starting-style {
+      .approval-mode-popover:popover-open {
+        opacity: 0;
+        translate: 0 -0.25rem;
+      }
+    }
+  }
+}
+
+.approval-mode-menu {
+  --menu-icon-size: 1rem;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  gap: 2px;
+}
+
+.approval-mode-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approval-mode-menu button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  inline-size: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.approval-mode-menu button::before {
+  content: "";
+  flex: none;
+  inline-size: var(--menu-icon-size);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--accent-ink);
+  text-align: center;
+}
+
+.approval-mode-menu button[aria-checked="true"]::before {
+  content: "✓" / "";
+}
+
+.approval-mode-menu button:hover:not(:disabled) {
+  background: var(--bg-subtle);
+}
+
+.approval-mode-menu button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--bg-subtle);
+}
+
+.approval-mode-menu button[aria-checked="true"] {
+  background: color-mix(in srgb, var(--bg-subtle) 85%, var(--accent-soft));
+}
+
+.approval-mode-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.approval-mode-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.approval-mode-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.approval-mode-item-desc {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.approval-mode-key-pill {
+  margin-inline-start: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+}
+
+.approval-mode-key-pill.ready {
+  background: var(--good-soft);
+  color: var(--good);
+}
+
+.approval-mode-key-pill.missing {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.approval-mode-sep {
+  margin: 4px 6px;
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.approval-mode-config-link {
+  align-items: center !important;
+  font-size: 12px !important;
+  font-weight: 550;
+  color: var(--accent-ink) !important;
 }
 
 .topbar-actions {
@@ -2830,6 +3061,22 @@
   color: var(--warn);
 }
 
+.approval-safety-note {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.approval-safety-note[data-degraded="true"] {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: var(--warn-border);
+}
+
 .approval-card pre {
   max-height: 120px;
   font-size: 12px;
@@ -3730,6 +3977,16 @@
 
 .composer-auto-approve-badge:hover:not(:disabled) {
   background: color-mix(in srgb, var(--warn) 18%, var(--warn-soft));
+}
+
+.composer-auto-approve-badge[data-mode="ai_guard"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.composer-auto-approve-badge[data-mode="ai_guard"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 16%, var(--accent-soft));
 }
 
 .suggestions-pills {

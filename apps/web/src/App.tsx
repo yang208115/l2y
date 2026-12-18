@@ -3,6 +3,7 @@ import {
   titleTranslationKey,
   type AgentKind,
   type AgyCapabilities,
+  type ApprovalMode,
   type Artifact,
   type CustomAgent,
   type Persona,
@@ -90,7 +91,8 @@ interface SessionProps {
   onSelectPersona: (personaId: string) => Promise<void> | void;
   agyCaps?: AgyCapabilities;
   agyLoading?: boolean;
-  autoApprove: boolean;
+  approvalMode: ApprovalMode;
+  safetyGuardReady: boolean;
   dark: boolean;
   soundEnabled: boolean;
   collapsed: boolean;
@@ -98,7 +100,7 @@ interface SessionProps {
   onBind: () => void;
   onRename: (title: string) => Promise<void>;
   onUpdateParticipants: (participants: AgentKind[]) => Promise<void>;
-  onToggleAutoApprove: (next: boolean) => Promise<void>;
+  onChangeApprovalMode: (next: ApprovalMode) => Promise<void>;
   onSettings: (tab: SettingsTab) => void;
   onChangeReasoningEffort?: (effort: ReasoningEffort | '') => Promise<void>;
   onLoadAgyModels?: (refresh?: boolean) => Promise<void>;
@@ -132,7 +134,8 @@ function Session({
   onSelectPersona,
   agyCaps,
   agyLoading,
-  autoApprove,
+  approvalMode,
+  safetyGuardReady,
   dark,
   soundEnabled,
   collapsed,
@@ -140,7 +143,7 @@ function Session({
   onBind,
   onRename,
   onUpdateParticipants,
-  onToggleAutoApprove,
+  onChangeApprovalMode,
   onSettings,
   onChangeReasoningEffort,
   onLoadAgyModels,
@@ -385,7 +388,8 @@ function Session({
       <WorkspaceBar
         room={room}
         workspacePath={workspacePath}
-        autoApprove={autoApprove}
+        approvalMode={approvalMode}
+        safetyGuardReady={safetyGuardReady}
         collapsed={collapsed}
         onExpand={onExpand}
         onBind={onBind}
@@ -393,7 +397,8 @@ function Session({
         utilityAiConfigured={utilityAiConfigured}
         generatingTitle={generatingTitle}
         onGenerateTitle={onGenerateTitle}
-        onToggleAutoApprove={onToggleAutoApprove}
+        onChangeApprovalMode={onChangeApprovalMode}
+        onOpenUtilityAiSettings={() => onSettings('Utility AI')}
         artifactCount={artifacts.length}
         onOpenArtifacts={() => setDrawer(true)}
         onOpenCollaborators={() => onSettings('Collaborators')}
@@ -494,7 +499,7 @@ function Session({
         onResolve={(id, approved) => {
           void resolveApproval(id, approved).catch(onError);
         }}
-        onAutoApprove={() => onToggleAutoApprove(true)}
+        onAutoApprove={() => onChangeApprovalMode('auto')}
       />
 
       <MessageComposer
@@ -510,8 +515,8 @@ function Session({
         onSelectPersona={onSelectPersona}
         agyCaps={agyCaps}
         agyLoading={agyLoading}
-        autoApprove={autoApprove}
-        onToggleAutoApprove={onToggleAutoApprove}
+        approvalMode={approvalMode}
+        onChangeApprovalMode={onChangeApprovalMode}
         empty={loaded && !messages.length && !streaming}
         artifacts={artifacts}
         onSettings={() => onSettings('Personas')}
@@ -638,14 +643,14 @@ function Session({
           persona={persona}
           personas={personas}
           defaultPersonaId={defaultPersonaId}
-          autoApprove={autoApprove}
           refreshKey={taskUpdateSeq}
           onClose={() => setSessionSettingsOpen(false)}
+          approvalMode={approvalMode}
           onBind={onBind}
           onRename={onRename}
           onSelectPersona={onSelectPersona}
           onUpdateParticipants={onUpdateParticipants}
-          onToggleAutoApprove={onToggleAutoApprove}
+          onChangeApprovalMode={onChangeApprovalMode}
         />
       )}
     </>
@@ -717,7 +722,7 @@ export default function App() {
   const [activeId, setActiveId] = useState<string>();
   const [draftWorkspacePath, setDraftWorkspacePath] = useState('');
   const [draftPersonaId, setDraftPersonaId] = useState<string>();
-  const [draftAutoApprove, setDraftAutoApprove] = useState(false);
+  const [draftApprovalMode, setDraftApprovalMode] = useState<ApprovalMode>('manual');
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>(
     readCollapsedWorkspaces,
   );
@@ -750,7 +755,13 @@ export default function App() {
 
   const room = rooms.find((r) => r.id === activeId);
   const activeWorkspacePath = room ? room.workspacePath : draftWorkspacePath;
-  const autoApprove = room ? room.autoApprove : draftAutoApprove;
+  const approvalMode: ApprovalMode = room
+    ? (room.approvalMode ?? (room.autoApprove ? 'auto' : 'manual'))
+    : draftApprovalMode;
+  const safetyGuardReady = Boolean(
+    utilityAiStatus?.safetyGuardReady
+    ?? (utilityAiStatus && utilityAiStatus.apiKeySource !== 'none' && utilityAiStatus.apiKeySource !== 'oauth'),
+  );
   const sessionKey = room?.id ?? `draft:${draftWorkspacePath}`;
   const selectedAgent: AgentKind = activeWorkspacePath ? (agentBySession[sessionKey] ?? 'personal') : 'personal';
   const setSessionAgent = useCallback((key: string, next: AgentKind) => {
@@ -934,7 +945,7 @@ export default function App() {
     setActiveId(undefined);
     setDraftWorkspacePath(workspacePath);
     setDraftPersonaId(undefined);
-    setDraftAutoApprove(false);
+    setDraftApprovalMode('manual');
     clearError();
     if (workspacePath) {
       expandWorkspace(workspacePath);
@@ -1011,7 +1022,7 @@ export default function App() {
         workspacePath: draftWorkspacePath,
         title: '新对话',
         defaultPersonaId: draftPersonaId,
-        autoApprove: draftAutoApprove,
+        approvalMode: draftApprovalMode,
       });
       let uploadedIds: string[] = [];
       if (files.length > 0) {
@@ -1032,7 +1043,7 @@ export default function App() {
         expandWorkspace(created.workspacePath);
       }
       setDraftPersonaId(undefined);
-      setDraftAutoApprove(false);
+      setDraftApprovalMode('manual');
       const nextAgent = input.targetAgent ?? agentBySession[`draft:${draftWorkspacePath}`] ?? 'personal';
       setSessionAgent(created!.id, nextAgent);
       setActiveId(created.id);
@@ -1108,14 +1119,14 @@ export default function App() {
     }
   }
 
-  async function toggleAutoApprove(next: boolean) {
+  async function changeApprovalMode(next: ApprovalMode) {
     clearError();
     if (!room) {
-      setDraftAutoApprove(next);
+      setDraftApprovalMode(next);
       return;
     }
     try {
-      replaceRoom(await updateRoom(room.id, { autoApprove: next }));
+      replaceRoom(await updateRoom(room.id, { approvalMode: next }));
     } catch (err) {
       report(err as Error);
     }
@@ -1266,7 +1277,8 @@ export default function App() {
           onSelectPersona={selectPersona}
           agyCaps={agyCaps}
           agyLoading={agyLoading}
-          autoApprove={autoApprove}
+          approvalMode={approvalMode}
+          safetyGuardReady={safetyGuardReady}
           dark={dark}
           soundEnabled={soundEnabled}
           collapsed={collapsed}
@@ -1274,7 +1286,7 @@ export default function App() {
           onBind={() => setFolder('bind')}
           onRename={renameCurrentRoom}
           onUpdateParticipants={updateParticipants}
-          onToggleAutoApprove={toggleAutoApprove}
+          onChangeApprovalMode={changeApprovalMode}
           onSettings={setSettings}
           onChangeReasoningEffort={changeReasoningEffort}
           onLoadAgyModels={loadAgyModels}

@@ -7,6 +7,8 @@ import {
   AgentHandoffSchema,
   type AgentKind,
   type AgentTokenStats,
+  type ApprovalMode,
+  ApprovalModeSchema,
   type ApprovalRequest,
   type ApprovalStatus,
   type Artifact,
@@ -153,6 +155,7 @@ interface RoomRow {
   workspace_path: string;
   default_persona_id: string;
   participants_json: string;
+  approval_mode?: string | null;
   auto_approve: number;
   created_at: number;
   updated_at: number;
@@ -407,14 +410,22 @@ function mapMemory(row: MemoryRow): Memory {
   };
 }
 
+function resolveApprovalModeFromRow(row: Pick<RoomRow, 'approval_mode' | 'auto_approve'>): ApprovalMode {
+  const parsed = row.approval_mode ? ApprovalModeSchema.safeParse(row.approval_mode) : undefined;
+  if (parsed?.success) return parsed.data;
+  return row.auto_approve ? 'auto' : 'manual';
+}
+
 function mapRoom(row: RoomRow): Room {
+  const approvalMode = resolveApprovalModeFromRow(row);
   return {
     id: row.id,
     title: row.title,
     workspacePath: row.workspace_path,
     defaultPersonaId: row.default_persona_id,
     participants: JSON.parse(row.participants_json) as AgentKind[],
-    autoApprove: Boolean(row.auto_approve),
+    approvalMode,
+    autoApprove: approvalMode === 'auto',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -747,12 +758,15 @@ export class RoomRepo {
     const titleSource: RoomTitleSource = isDefaultRoomTitle(title) ? 'default' : 'manual';
     const defaultPersonaId = input.defaultPersonaId ?? fallbackPersonaId;
     const workspacePath = input.workspacePath ?? '';
+    const approvalMode: ApprovalMode =
+      input.approvalMode ?? (input.autoApprove ? 'auto' : 'manual');
+    const autoApprove = approvalMode === 'auto';
     this.db.transaction(() => {
       this.db
         .prepare(`
           INSERT INTO rooms (
-            id, title, title_source, workspace_path, default_persona_id, participants_json, auto_approve, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, title, title_source, workspace_path, default_persona_id, participants_json, approval_mode, auto_approve, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           id,
@@ -761,7 +775,8 @@ export class RoomRepo {
           workspacePath,
           defaultPersonaId,
           JSON.stringify(input.participants ?? ['personal', 'codex', 'agy']),
-          input.autoApprove ? 1 : 0,
+          approvalMode,
+          autoApprove ? 1 : 0,
           now,
           now,
         );
@@ -780,13 +795,19 @@ export class RoomRepo {
     const existing = this.getById(id);
     if (!existing) return undefined;
 
+    const approvalMode: ApprovalMode =
+      input.approvalMode
+      ?? (input.autoApprove !== undefined
+        ? (input.autoApprove ? 'auto' : 'manual')
+        : existing.approvalMode);
     const updated: Room = {
       ...existing,
       title: input.title ?? existing.title,
       workspacePath: input.workspacePath ?? existing.workspacePath,
       defaultPersonaId: input.defaultPersonaId ?? existing.defaultPersonaId,
       participants: input.participants ?? existing.participants,
-      autoApprove: input.autoApprove ?? existing.autoApprove,
+      approvalMode,
+      autoApprove: approvalMode === 'auto',
       updatedAt: Date.now(),
     };
     const nextTitleSource =
@@ -799,7 +820,7 @@ export class RoomRepo {
         this.db
           .prepare(`
             UPDATE rooms
-            SET title = ?, title_source = ?, workspace_path = ?, default_persona_id = ?, participants_json = ?, auto_approve = ?, updated_at = ?
+            SET title = ?, title_source = ?, workspace_path = ?, default_persona_id = ?, participants_json = ?, approval_mode = ?, auto_approve = ?, updated_at = ?
             WHERE id = ?
           `)
           .run(
@@ -808,6 +829,7 @@ export class RoomRepo {
             updated.workspacePath,
             updated.defaultPersonaId,
             JSON.stringify(updated.participants),
+            updated.approvalMode,
             updated.autoApprove ? 1 : 0,
             updated.updatedAt,
             id,
@@ -816,7 +838,7 @@ export class RoomRepo {
         this.db
           .prepare(`
             UPDATE rooms
-            SET title = ?, workspace_path = ?, default_persona_id = ?, participants_json = ?, auto_approve = ?, updated_at = ?
+            SET title = ?, workspace_path = ?, default_persona_id = ?, participants_json = ?, approval_mode = ?, auto_approve = ?, updated_at = ?
             WHERE id = ?
           `)
           .run(
@@ -824,6 +846,7 @@ export class RoomRepo {
             updated.workspacePath,
             updated.defaultPersonaId,
             JSON.stringify(updated.participants),
+            updated.approvalMode,
             updated.autoApprove ? 1 : 0,
             updated.updatedAt,
             id,

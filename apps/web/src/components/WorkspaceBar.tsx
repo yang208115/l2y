@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Room } from '@l2y/shared';
+import type { ApprovalMode, Room } from '@l2y/shared';
 import {
   ArrowUp,
   ChevronRight,
@@ -16,19 +16,19 @@ import {
   PanelLeftOpen,
   PanelRight,
   Pencil,
-  Shield,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import { listDirectories, pickDirectory, type DirectoryListing } from '../api/client.js';
 import { folderName } from '../format.js';
+import { ApprovalModeMenu } from './ApprovalModeMenu.js';
 import { Modal } from './Modal.js';
 
 interface Props {
   room?: Room;
   workspacePath: string;
-  autoApprove: boolean;
+  approvalMode: ApprovalMode;
+  safetyGuardReady?: boolean;
   collapsed: boolean;
   onExpand: () => void;
   onBind: () => void;
@@ -36,7 +36,8 @@ interface Props {
   utilityAiConfigured?: boolean;
   generatingTitle?: boolean;
   onGenerateTitle?: () => Promise<void>;
-  onToggleAutoApprove: (next: boolean) => Promise<void> | void;
+  onChangeApprovalMode: (next: ApprovalMode) => Promise<void> | void;
+  onOpenUtilityAiSettings?: () => void;
   onOpenArtifacts: () => void;
   onOpenCollaborators: () => void;
   onOpenSessionSettings: () => void;
@@ -48,7 +49,8 @@ interface Props {
 export function WorkspaceBar({
   room,
   workspacePath,
-  autoApprove,
+  approvalMode,
+  safetyGuardReady = false,
   collapsed,
   onExpand,
   onBind,
@@ -56,7 +58,8 @@ export function WorkspaceBar({
   utilityAiConfigured = false,
   generatingTitle = false,
   onGenerateTitle,
-  onToggleAutoApprove,
+  onChangeApprovalMode,
+  onOpenUtilityAiSettings,
   onOpenArtifacts,
   onOpenCollaborators,
   onOpenSessionSettings,
@@ -70,7 +73,6 @@ export function WorkspaceBar({
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [manualGeneratingTitle, setManualGeneratingTitle] = useState(false);
-  const [togglingAuto, setTogglingAuto] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -208,27 +210,12 @@ export function WorkspaceBar({
       )}
 
       {path && (
-        <button
-          type="button"
-          className="auto-approve-chip"
-          aria-pressed={autoApprove}
-          disabled={togglingAuto}
-          title={
-            autoApprove
-              ? '本会话已开启自动批准（所有工具调用自动放行），点击关闭'
-              : '开启本会话自动批准（所有工具调用将自动放行）'
-          }
-          onClick={() => {
-            if (togglingAuto) return;
-            setTogglingAuto(true);
-            void Promise.resolve(onToggleAutoApprove(!autoApprove)).finally(() => {
-              setTogglingAuto(false);
-            });
-          }}
-        >
-          {autoApprove ? <ShieldCheck size={14} /> : <Shield size={14} />}
-          <span className="auto-approve-label">{autoApprove ? '自动批准中' : '自动批准'}</span>
-        </button>
+        <ApprovalModeMenu
+          mode={approvalMode}
+          safetyGuardReady={safetyGuardReady}
+          onChange={onChangeApprovalMode}
+          onOpenUtilityAiSettings={onOpenUtilityAiSettings}
+        />
       )}
 
       <div className="topbar-actions">

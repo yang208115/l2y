@@ -99,6 +99,23 @@ export class ApprovalGate {
     return this.repo.create(approval);
   }
 
+  autoDeny(params: CreateApprovalParams): ApprovalRequest {
+    const now = Date.now();
+    const approval: ApprovalRequest = {
+      id: crypto.randomUUID(),
+      roomId: params.roomId,
+      taskId: params.taskId,
+      agent: params.agent,
+      toolName: params.toolName,
+      description: params.description,
+      payload: params.payload,
+      status: 'denied',
+      createdAt: now,
+      resolvedAt: now,
+    };
+    return this.repo.create(approval);
+  }
+
   resolveDetailed(id: string, approved: boolean): ResolveApprovalResult | undefined {
     return this.transition(id, approved ? 'approved' : 'denied');
   }

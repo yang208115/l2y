@@ -136,12 +136,32 @@ export const UpdatePersonaInputSchema = z.object({
   enabledAgentIds: z.array(z.string()).nullable().optional(),
 });
 
+export const ApprovalModeSchema = z.enum(['manual', 'ai_guard', 'auto']);
+
+export const SafetyGuardActionSchema = z.enum(['allow', 'ask_user', 'block']);
+
+export const SafetyGuardVerdictSchema = z.object({
+  action: SafetyGuardActionSchema,
+  reason: z.string(),
+  maxRiskScore: z.number().min(0).max(1),
+  topRisk: z.string().optional(),
+  overallAction: SafetyGuardActionSchema.optional(),
+  overallActionProbs: z.record(z.string(), z.number()).optional(),
+  riskLevelScore: z.number().min(0).max(3).optional(),
+  staticSignals: z.array(z.string()).default([]),
+  degraded: z.boolean().default(false),
+  inputTokens: z.number().int().nonnegative().default(0),
+  latencyMs: z.number().nonnegative().default(0),
+  requestId: z.string().optional(),
+});
+
 export const RoomSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1).max(120),
   workspacePath: z.string().default(''),
   defaultPersonaId: z.string().min(1),
   participants: z.array(AgentKindSchema).min(1),
+  approvalMode: ApprovalModeSchema.default('manual'),
   autoApprove: z.boolean().default(false),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
@@ -152,6 +172,7 @@ export const CreateRoomInputSchema = z.object({
   workspacePath: z.string().trim().optional(),
   defaultPersonaId: z.string().trim().min(1).optional(),
   participants: z.array(AgentKindSchema).min(1).default(['personal', 'codex', 'agy']),
+  approvalMode: ApprovalModeSchema.optional(),
   autoApprove: z.boolean().optional(),
 });
 
@@ -160,6 +181,7 @@ export const UpdateRoomInputSchema = z.object({
   workspacePath: z.string().trim().optional(),
   defaultPersonaId: z.string().trim().min(1).optional(),
   participants: z.array(AgentKindSchema).min(1).optional(),
+  approvalMode: ApprovalModeSchema.optional(),
   autoApprove: z.boolean().optional(),
 });
 
@@ -225,6 +247,7 @@ export const UtilityAiSettingsStatusSchema = z.object({
   translateReasoning: z.boolean(),
   translatePlan: z.boolean(),
   autoTitleOnPlan: z.boolean(),
+  safetyGuardReady: z.boolean().optional(),
 });
 
 export const UpdateUtilityAiSettingsInputSchema = z.strictObject({

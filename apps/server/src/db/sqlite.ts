@@ -124,6 +124,7 @@ export function initDatabase(config: AppConfig): SqliteDb {
       workspace_path TEXT NOT NULL,
       default_persona_id TEXT NOT NULL,
       participants_json TEXT NOT NULL,
+      approval_mode TEXT NOT NULL DEFAULT 'manual',
       auto_approve INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
@@ -377,6 +378,10 @@ export function initDatabase(config: AppConfig): SqliteDb {
     const roomColumns = db.pragma('table_info(rooms)') as Array<{ name: string }>;
     if (!roomColumns.some((column) => column.name === 'auto_approve')) {
       db.exec('ALTER TABLE rooms ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!roomColumns.some((column) => column.name === 'approval_mode')) {
+      db.exec("ALTER TABLE rooms ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'manual'");
+      db.exec("UPDATE rooms SET approval_mode = 'auto' WHERE auto_approve = 1");
     }
     if (!roomColumns.some((column) => column.name === 'title_source')) {
       db.exec("ALTER TABLE rooms ADD COLUMN title_source TEXT NOT NULL DEFAULT 'first_message'");

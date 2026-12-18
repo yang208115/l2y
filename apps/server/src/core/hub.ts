@@ -54,6 +54,7 @@ import {
 } from './collab/handoff-guard.js';
 import type { RoomEventBus } from './events.js';
 import { resolveMaxHandoffs } from './provider-settings.js';
+import type { SafetyGuardService } from './safety-engine.js';
 import { shouldSkipAutoTranslation, type UtilityAiService } from './utility-ai.js';
 
 export type SendQueuedNowResult =
@@ -188,6 +189,7 @@ export class RoomHub {
     private readonly callbackUrl = 'http://127.0.0.1:4321/internal/hooks/codex',
     private readonly maxHandoffsOverride?: number,
     private readonly utilityAi?: UtilityAiService,
+    private readonly safetyGuard?: SafetyGuardService,
   ) {
     this.continuations = new Continuations(repos);
   }
@@ -196,6 +198,14 @@ export class RoomHub {
 
   private getMaxHandoffs(): number {
     return this.maxHandoffsOverride ?? resolveMaxHandoffs(this.repos.settings);
+  }
+
+  private getRecentUserTurns(roomId: string): string[] {
+    return this.repos.messages
+      .listByRoom(roomId)
+      .filter((msg) => msg.senderType === 'user' && msg.content.trim())
+      .slice(-2)
+      .map((msg) => msg.content.trim().slice(0, 140));
   }
 
   resolveTargetAgent(content: string, explicitTarget?: AgentKind): AgentKind {
@@ -1646,18 +1656,67 @@ export class RoomHub {
         },
         requestApproval: async (req) => {
           if (signal.aborted || settled) return false;
-          if (this.repos.rooms.getById(task.roomId)?.autoApprove) {
+          const activeRoom = this.repos.rooms.getById(task.roomId);
+          const approvalMode = activeRoom?.approvalMode ?? (activeRoom?.autoApprove ? 'auto' : 'manual');
+          if (approvalMode === 'auto') {
             this.approvals.autoApprove(req);
             return !signal.aborted && !settled;
           }
+
+          let requestToGate = req;
+          if (approvalMode === 'ai_guard' && this.safetyGuard) {
+            ctx?.emit({
+              type: 'status',
+              status: 'running',
+              detail: `AI 风控评估中 · ${req.toolName}`.slice(0, 120),
+            });
+            const verdict = await this.safetyGuard.inspectApproval({
+              request: req,
+              userIntent: task.prompt,
+              workspacePath: task.workspacePath || undefined,
+              recentUserMessages: this.getRecentUserTurns(task.roomId),
+              signal,
+            });
+            if (signal.aborted || settled) return false;
+
+            const payloadWithGuard = { ...req.payload, _safetyGuard: verdict };
+            requestToGate = { ...req, payload: payloadWithGuard };
+
+            if (verdict.action === 'allow') {
+              this.approvals.autoApprove(requestToGate);
+              if (!handle!.pendingApprovals) {
+                ctx?.emit({ type: 'status', status: 'running', detail: undefined });
+              }
+              return !signal.aborted && !settled;
+            }
+
+            if (verdict.action === 'block') {
+              this.approvals.autoDeny(requestToGate);
+              if (!handle!.pendingApprovals) {
+                ctx?.emit({ type: 'status', status: 'running', detail: undefined });
+              }
+              const desc = req.description ? ` (${req.description.slice(0, 120)})` : '';
+              const blockMsg = this.repos.messages.create({
+                roomId: task.roomId,
+                senderType: 'system',
+                senderName: 'AI 安全风控',
+                content: `已拦截高危工具调用 ${req.toolName}${desc}：${verdict.reason}`,
+                taskId,
+                artifactIds: [],
+              });
+              this.bus.emit(task.roomId, { type: 'message_created', message: blockMsg });
+              return false;
+            }
+          }
+
           handle!.pendingApprovals++;
-          const detail = (req.description
-            ? `等待审批 ${req.toolName} · ${req.description}`
-            : `等待审批 ${req.toolName}`
+          const detail = (requestToGate.description
+            ? `等待审批 ${requestToGate.toolName} · ${requestToGate.description}`
+            : `等待审批 ${requestToGate.toolName}`
           ).slice(0, 120);
           ctx?.emit({ type: 'status', status: 'waiting_approval', detail });
           try {
-            const approved = await this.approvals.request(req);
+            const approved = await this.approvals.request(requestToGate);
             return approved && !signal.aborted && !settled;
           } finally {
             handle!.pendingApprovals--;

@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type {
   AgentKind,
+  ApprovalMode,
   ExternalSessionBinding,
   Persona,
   Room,
@@ -13,6 +14,7 @@ import {
   FolderPlus,
   RefreshCw,
   Shield,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { getRoomContext, getRoomStats } from '../api/client.js';
@@ -34,14 +36,14 @@ interface SessionSettingsModalProps {
   persona?: Persona;
   personas: Persona[];
   defaultPersonaId: string;
-  autoApprove: boolean;
+  approvalMode: ApprovalMode;
   refreshKey?: number;
   onClose: () => void;
   onBind: () => void;
   onRename: (title: string) => Promise<void>;
   onSelectPersona: (personaId: string) => Promise<void> | void;
   onUpdateParticipants: (participants: AgentKind[]) => Promise<void>;
-  onToggleAutoApprove: (next: boolean) => Promise<void> | void;
+  onChangeApprovalMode: (next: ApprovalMode) => Promise<void> | void;
 }
 
 const ALL_AGENTS: readonly AgentKind[] = ['personal', 'codex', 'agy'];
@@ -140,14 +142,14 @@ export function SessionSettingsModal({
   persona,
   personas,
   defaultPersonaId,
-  autoApprove,
+  approvalMode,
   refreshKey = 0,
   onClose,
   onBind,
   onRename,
   onSelectPersona,
   onUpdateParticipants,
-  onToggleAutoApprove,
+  onChangeApprovalMode,
 }: SessionSettingsModalProps) {
   const baseId = useId();
   const codexIdDom = `${baseId}-codex-sid`;
@@ -699,31 +701,48 @@ export function SessionSettingsModal({
               </div>
 
               <div className="session-config-item">
-                <span className="session-config-label">自动批准工具</span>
-                <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                <span className="session-config-label">工具审批策略</span>
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
                   <span className="text-[12.5px] text-[var(--ink-muted)]">
                     {workspacePath
-                      ? autoApprove
-                        ? '已开启：当前会话的所有工具调用将自动放行'
-                        : '关闭：写文件或执行命令前会请求你的确认'
-                      : '绑定工作区后可为当前会话开启自动批准'}
+                      ? approvalMode === 'auto'
+                        ? '自动批准：当前会话的所有工具调用将直接放行'
+                        : approvalMode === 'ai_guard'
+                          ? 'AI 安全风控：先经千问决策模型评估（复用辅助 AI 密钥），低危放行、高危拦截、可疑转人工'
+                          : '手动审批：写文件或执行命令前会请求你的确认'
+                      : '绑定工作区后可配置当前会话的工具审批策略'}
                   </span>
-                  <button
-                    type="button"
-                    className="auto-approve-chip shrink-0"
-                    aria-pressed={autoApprove}
-                    disabled={!workspacePath || togglingAuto}
-                    onClick={() => {
-                      if (togglingAuto) return;
-                      setTogglingAuto(true);
-                      void Promise.resolve(onToggleAutoApprove(!autoApprove)).finally(() => {
-                        setTogglingAuto(false);
-                      });
-                    }}
-                  >
-                    {autoApprove ? <ShieldCheck size={14} /> : <Shield size={14} />}
-                    <span>{autoApprove ? '已开启' : '未开启'}</span>
-                  </button>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="工具审批策略">
+                    {(
+                      [
+                        { value: 'manual', label: '手动审批', Icon: Shield },
+                        { value: 'ai_guard', label: 'AI 安全风控', Icon: ShieldAlert },
+                        { value: 'auto', label: '自动批准', Icon: ShieldCheck },
+                      ] as const
+                    ).map(({ value, label, Icon }) => {
+                      const active = approvalMode === value;
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          className="auto-approve-chip approval-mode-segment shrink-0"
+                          data-mode={value}
+                          aria-pressed={active}
+                          disabled={!workspacePath || togglingAuto}
+                          onClick={() => {
+                            if (togglingAuto || approvalMode === value) return;
+                            setTogglingAuto(true);
+                            void Promise.resolve(onChangeApprovalMode(value)).finally(() => {
+                              setTogglingAuto(false);
+                            });
+                          }}
+                        >
+                          <Icon size={14} />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 

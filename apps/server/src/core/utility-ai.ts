@@ -257,6 +257,7 @@ export function utilityAiStatus(
     translateReasoning: resolved.translateReasoning,
     translatePlan: resolved.translatePlan,
     autoTitleOnPlan: resolved.autoTitleOnPlan,
+    safetyGuardReady: Boolean(resolved.apiKey || process.env.DASHSCOPE_API_KEY?.trim()),
   };
 }
 

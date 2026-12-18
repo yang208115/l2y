@@ -14,6 +14,7 @@ import {
   MAX_UPLOAD_TOTAL_BYTES,
   type AgentKind,
   type AgyCapabilities,
+  type ApprovalMode,
   type Artifact,
   type CustomAgent,
   type Persona,
@@ -39,6 +40,7 @@ import {
   Lightbulb,
   Paperclip,
   PenLine,
+  ShieldAlert,
   ShieldCheck,
   Square,
   TerminalSquare,
@@ -66,8 +68,8 @@ interface Props {
   onSelectPersona: (personaId: string) => Promise<void> | void;
   agyCaps?: AgyCapabilities;
   agyLoading?: boolean;
-  autoApprove?: boolean;
-  onToggleAutoApprove?: (next: boolean) => Promise<void> | void;
+  approvalMode?: ApprovalMode;
+  onChangeApprovalMode?: (next: ApprovalMode) => Promise<void> | void;
   empty: boolean;
   artifacts: Artifact[];
   onSettings: () => void;
@@ -173,8 +175,8 @@ export function MessageComposer({
   onSelectPersona,
   agyCaps,
   agyLoading,
-  autoApprove,
-  onToggleAutoApprove,
+  approvalMode = 'manual',
+  onChangeApprovalMode,
   empty,
   artifacts,
   onCancel,
@@ -876,15 +878,18 @@ export function MessageComposer({
             {activeSlashSkill && <span>将激活技能 /{activeSlashSkill.slug}</span>}
             {builtInMention && <span>将直接发送给 @{builtInMention}</span>}
             {activeCustomMention && <span>将由自定义 Agent「{activeCustomMention.name}」执行</span>}
-            {bound && autoApprove && onToggleAutoApprove && (
+            {bound && approvalMode !== 'manual' && onChangeApprovalMode && (
               <button
                 type="button"
                 className="composer-auto-approve-badge"
-                title="点击关闭本会话自动批准"
-                onClick={() => void onToggleAutoApprove(false)}
+                data-mode={approvalMode}
+                title="点击切回手动审批"
+                onClick={() => void onChangeApprovalMode('manual')}
               >
-                <ShieldCheck size={12} />
-                <span>自动批准已开启 · 关闭</span>
+                {approvalMode === 'ai_guard' ? <ShieldAlert size={12} /> : <ShieldCheck size={12} />}
+                <span>
+                  {approvalMode === 'ai_guard' ? 'AI 安全风控中 · 切回手动' : '自动批准已开启 · 切回手动'}
+                </span>
               </button>
             )}
           </div>

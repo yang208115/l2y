@@ -135,7 +135,10 @@ export function createRoomRoutes(
     });
     if (!updated) return c.json({ error: 'Room not found' }, 404);
     bus.emit(id, { type: 'room_updated', room: updated });
-    if (parsed.autoApprove === true) {
+    if (
+      parsed.approvalMode === 'auto'
+      || (parsed.approvalMode === undefined && parsed.autoApprove === true)
+    ) {
       hub.approveAllForRoom(id);
     }
     return c.json({ room: updated });

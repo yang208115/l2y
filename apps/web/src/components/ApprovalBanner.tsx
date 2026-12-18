@@ -1,6 +1,14 @@
 import { useState } from 'react';
-import type { ApprovalRequest } from '@l2y/shared';
+import type { ApprovalRequest, SafetyGuardVerdict } from '@l2y/shared';
 import { Check, CheckCheck, ShieldAlert, Terminal, X } from 'lucide-react';
+
+function readSafetyGuardVerdict(payload: Record<string, unknown>): SafetyGuardVerdict | undefined {
+  const raw = payload._safetyGuard;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.reason !== 'string' || typeof obj.action !== 'string') return undefined;
+  return obj as unknown as SafetyGuardVerdict;
+}
 
 function diffLineClass(line: string): string {
   if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) {
@@ -41,7 +49,10 @@ function ApprovalPayloadPreview({ item }: { item: ApprovalRequest }) {
     );
   }
 
-  return <pre className="preview">{JSON.stringify(item.payload, null, 2)}</pre>;
+  const sanitizedPayload = Object.fromEntries(
+    Object.entries(item.payload).filter(([key]) => key !== '_safetyGuard'),
+  );
+  return <pre className="preview">{JSON.stringify(sanitizedPayload, null, 2)}</pre>;
 }
 
 export function ApprovalBanner({
@@ -70,7 +81,9 @@ export function ApprovalBanner({
   return (
     <div className="approval-dock" role="region" aria-label="待审批的工具调用">
       <div className="approval-stack">
-        {approvals.map((item) => (
+        {approvals.map((item) => {
+          const guard = readSafetyGuardVerdict(item.payload);
+          return (
           <section key={item.id} className="approval-card">
             <div className="approval-card-head">
               <ShieldAlert size={16} />
@@ -80,6 +93,15 @@ export function ApprovalBanner({
               </span>
               <code className="approval-tool">{item.toolName}</code>
             </div>
+            {guard && (
+              <div className="approval-safety-note" data-degraded={guard.degraded ? 'true' : 'false'}>
+                <span>
+                  {guard.degraded ? 'AI 风控降级' : 'AI 风控建议确认'}
+                  {guard.riskLevelScore !== undefined ? ` · 风险 ${guard.riskLevelScore.toFixed(2)}/3` : ''}
+                  {` · ${guard.reason}`}
+                </span>
+              </div>
+            )}
             {item.description && (
               <p className="text-[13px] text-[var(--ink-secondary)]">{item.description}</p>
             )}
@@ -113,7 +135,8 @@ export function ApprovalBanner({
               </button>
             </div>
           </section>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
