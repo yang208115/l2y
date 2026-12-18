@@ -61,6 +61,12 @@ export interface ResolvedHandoffContext {
   evidence?: HandoffEvidence;
 }
 
+export interface AdapterTelemetryHooks {
+  markRequestStart: (at?: number) => void;
+  markModelActivity: (at?: number) => void;
+  setModel: (model?: string, provider?: string) => void;
+}
+
 export interface AdapterRunContext {
   task: Task;
   persona?: Persona;
@@ -79,6 +85,7 @@ export interface AdapterRunContext {
   requestApproval: (
     req: Omit<ApprovalRequest, 'id' | 'status' | 'createdAt' | 'resolvedAt'>,
   ) => Promise<boolean>;
+  telemetry?: AdapterTelemetryHooks;
 }
 
 export interface AdapterSteerInput {
@@ -112,6 +119,7 @@ export interface AgentAdapter {
   cancel(taskId: string): Promise<void>;
   steer?(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult>;
   askSideQuestion?(ctx: AdapterSideQuestionContext): Promise<string>;
+  resolveActiveModel?(workspacePath: string): { model?: string; provider?: string } | undefined;
 }
 
 export class AdapterRegistry {

@@ -159,6 +159,7 @@ export function initDatabase(config: AppConfig): SqliteDb {
       input_artifact_ids_json TEXT NOT NULL,
       external_session_id TEXT,
       usage_json TEXT,
+      telemetry_json TEXT,
       handoff_json TEXT,
       status TEXT NOT NULL,
       round INTEGER NOT NULL,
@@ -405,6 +406,9 @@ export function initDatabase(config: AppConfig): SqliteDb {
     }
     if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'usage_json')) {
       db.exec('ALTER TABLE tasks ADD COLUMN usage_json TEXT');
+    }
+    if (taskColumns.length > 0 && !taskColumns.some((column) => column.name === 'telemetry_json')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN telemetry_json TEXT');
     }
     const backfilledUsageRow = db
       .prepare("SELECT value FROM settings WHERE key = 'task_usage_backfilled_v1'")

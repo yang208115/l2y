@@ -8,6 +8,7 @@ import {
   type TokenUsage,
 } from '@l2y/shared';
 import { firstString, object, type JsonObject } from './process.js';
+import type { AdapterTelemetryHooks } from './types.js';
 
 const tools = new Set([
   'command_execution', 'mcp_tool_call', 'tool_call', 'function_call',
@@ -23,7 +24,10 @@ export class CodexStream {
   private readonly partial = new Map<string, string>();
   private readonly emitted = new Map<string, string>();
 
-  constructor(private readonly emit: (event: AgentEvent) => void) {}
+  constructor(
+    private readonly emit: (event: AgentEvent) => void,
+    private readonly telemetry?: AdapterTelemetryHooks,
+  ) {}
 
   accept(event: JsonObject): void {
     const id = firstString(event.thread_id, event.session_id);
@@ -33,6 +37,10 @@ export class CodexStream {
     }
 
     const type = firstString(event.type);
+    if (type === 'thread.started' || type === 'turn.started') {
+      this.telemetry?.markRequestStart();
+      return;
+    }
     if (type === 'turn.failed' || type === 'error') {
       this.failure = firstString(event.message, object(event.error).message, event.error, 'Codex turn failed');
       return;
@@ -50,6 +58,10 @@ export class CodexStream {
 
     const item = object(event.item);
     const kind = firstString(item.type);
+    if (type === 'reasoning.delta' || type === 'response.reasoning_summary_text.delta') {
+      this.telemetry?.markModelActivity();
+      return;
+    }
     const itemId = firstString(item.id, event.item_id);
     const message = kind === 'agent_message' || kind === 'assistant_message';
     if (['agent_message_delta', 'assistant_message_delta', 'response.output_text.delta',

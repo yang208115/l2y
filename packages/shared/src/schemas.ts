@@ -435,6 +435,64 @@ export const AcpMessageRecordSchema = z.object({
   createdAt: z.number().int().nonnegative(),
 });
 
+export const TaskStepTelemetrySchema = z.object({
+  stepIndex: z.number().int().nonnegative(),
+  startedAt: z.number().int().nonnegative(),
+  firstTokenAt: z.number().int().nonnegative().optional(),
+  finishedAt: z.number().int().nonnegative(),
+  modelTimeMs: z.number().int().nonnegative(),
+  decodeTimeMs: z.number().int().nonnegative(),
+  firstTokenMs: z.number().int().nonnegative().optional(),
+  streamingMs: z.number().int().nonnegative().optional(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative().optional(),
+  cacheWriteTokens: z.number().int().nonnegative().optional(),
+  reasoningTokens: z.number().int().nonnegative().optional(),
+  speedTokPerSec: z.number().nonnegative().optional(),
+  wholeSpeedTokPerSec: z.number().nonnegative().optional(),
+  tpsMode: z.enum(['stream', 'whole']).optional(),
+  model: z.string().optional(),
+  role: z.string().optional(),
+  isAuxiliary: z.boolean().optional(),
+});
+
+export const TaskTelemetrySchema = z.object({
+  model: z.string().optional(),
+  provider: z.string().optional(),
+  stepCount: z.number().int().nonnegative(),
+  modelTimeMs: z.number().int().nonnegative(),
+  decodeTimeMs: z.number().int().nonnegative(),
+  toolTimeMs: z.number().int().nonnegative(),
+  approvalWaitMs: z.number().int().nonnegative().optional(),
+  firstTokenMs: z.number().int().nonnegative().optional(),
+  peakSpeedTokPerSec: z.number().nonnegative().optional(),
+  latestSpeedTokPerSec: z.number().nonnegative().optional(),
+  steps: z.array(TaskStepTelemetrySchema).optional(),
+});
+
+export const SessionPerformanceStatsSchema = z.object({
+  turnCount: z.number().int().nonnegative(),
+  stepCount: z.number().int().nonnegative(),
+  measuredTaskCount: z.number().int().nonnegative(),
+  averageSpeedTokPerSec: z.number().nonnegative().optional(),
+  peakRequestSpeedTokPerSec: z.number().nonnegative().optional(),
+  latestSpeedTokPerSec: z.number().nonnegative().optional(),
+  cacheHitPercent: z.number().min(0).max(100).optional(),
+  modelTimeMs: z.number().int().nonnegative(),
+  decodeTimeMs: z.number().int().nonnegative(),
+  toolTimeMs: z.number().int().nonnegative(),
+  latestFirstTokenMs: z.number().int().nonnegative().optional(),
+  averageFirstTokenMs: z.number().int().nonnegative().optional(),
+  p50FirstTokenMs: z.number().int().nonnegative().optional(),
+  p90FirstTokenMs: z.number().int().nonnegative().optional(),
+  apiEquivalentUsd: z.number().nonnegative().optional(),
+  cacheSavingsUsd: z.number().nonnegative().optional(),
+  pricedTaskCount: z.number().int().nonnegative(),
+  latestModel: z.string().optional(),
+  telemetrySource: z.enum(['agy_db', 'codex_rollout', 'task_telemetry', 'mixed']).optional(),
+});
+
 export const StreamingDraftSchema = z.object({
   taskId: z.string(),
   agent: AgentKindSchema,
@@ -450,6 +508,7 @@ export const StreamingDraftSchema = z.object({
   segments: z.array(MessageSegmentSchema).optional(),
   steps: z.array(PlanStepSchema).optional(),
   questions: AskQuestionPromptSchema.optional(),
+  telemetry: TaskTelemetrySchema.optional(),
 });
 
 export const ChatMessageSchema = z.object({
@@ -544,6 +603,7 @@ export const TaskSchema = z.object({
   inputArtifactIds: z.array(z.string()),
   externalSessionId: z.string().optional(),
   usage: TokenUsageSchema.optional(),
+  telemetry: TaskTelemetrySchema.optional(),
   handoff: AgentHandoffSchema.optional(),
   treeBefore: z.string().optional(),
   treeAfter: z.string().optional(),
@@ -581,6 +641,7 @@ export const AgentTokenStatsSchema = z.object({
   reasoningTokens: z.number().int().nonnegative(),
   latestContextUsed: z.number().int().nonnegative().optional(),
   latestContextSize: z.number().int().nonnegative().optional(),
+  performance: SessionPerformanceStatsSchema.optional(),
 });
 
 export const TaskTokenSummarySchema = z.object({
@@ -590,6 +651,9 @@ export const TaskTokenSummarySchema = z.object({
   status: TaskStatusSchema,
   externalSessionId: z.string().optional(),
   usage: TokenUsageSchema.optional(),
+  telemetry: TaskTelemetrySchema.optional(),
+  model: z.string().optional(),
+  estimatedCostUsd: z.number().nonnegative().optional(),
   startedAt: z.number().int().nonnegative(),
   finishedAt: z.number().int().nonnegative().optional(),
 });
@@ -610,6 +674,7 @@ export const RoomSessionStatsSchema = z.object({
     cachedInputTokens: z.number().int().nonnegative(),
     cacheWriteTokens: z.number().int().nonnegative(),
     reasoningTokens: z.number().int().nonnegative(),
+    performance: SessionPerformanceStatsSchema.optional(),
   }),
   byAgent: z.array(AgentTokenStatsSchema),
   recentTasks: z.array(TaskTokenSummarySchema),
@@ -830,6 +895,10 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('usage_updated'),
     usage: TokenUsageSchema,
+  }),
+  z.object({
+    type: z.literal('telemetry_updated'),
+    telemetry: TaskTelemetrySchema,
   }),
   z.object({
     type: z.literal('artifact_created'),

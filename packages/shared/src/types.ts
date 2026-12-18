@@ -80,6 +80,7 @@ import type {
   ProviderSettingsStatusSchema,
   QueuedMessageSchema,
   RoomSessionStatsSchema,
+  SessionPerformanceStatsSchema,
   SettingValueSourceSchema,
   ReasoningEffortSchema,
   SafetyGuardActionSchema,
@@ -100,6 +101,8 @@ import type {
   StreamingToolCallSchema,
   TaskSchema,
   TaskStatusSchema,
+  TaskStepTelemetrySchema,
+  TaskTelemetrySchema,
   TaskTokenSummarySchema,
   TokenUsageSchema,
   ToolCategorySchema,
@@ -210,6 +213,9 @@ export type UpdateQueuedMessageInput = z.infer<typeof UpdateQueuedMessageInputSc
 export type StreamingDraft = z.infer<typeof StreamingDraftSchema>;
 export type TokenUsage = z.infer<typeof TokenUsageSchema>;
 export type Task = z.infer<typeof TaskSchema>;
+export type TaskStepTelemetry = z.infer<typeof TaskStepTelemetrySchema>;
+export type TaskTelemetry = z.infer<typeof TaskTelemetrySchema>;
+export type SessionPerformanceStats = z.infer<typeof SessionPerformanceStatsSchema>;
 export type ExternalSessionBinding = z.infer<typeof ExternalSessionBindingSchema>;
 export type AgentTokenStats = z.infer<typeof AgentTokenStatsSchema>;
 export type TaskTokenSummary = z.infer<typeof TaskTokenSummarySchema>;

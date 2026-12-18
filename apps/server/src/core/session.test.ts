@@ -2800,7 +2800,8 @@ test('tasks migration adds usage_json, backfills historical Agy usage from acp_m
   assert.equal(stats.externalSessions.agy?.sessionId, 'agy-curr-ws-1');
   assert.equal(stats.externalSessionHistory.length, 3);
 
-  assert.deepEqual(stats.totals, {
+  const { performance: totalsPerf, ...totalsCounts } = stats.totals;
+  assert.deepEqual(totalsCounts, {
     taskCount: 4,
     recordedTaskCount: 3,
     inputTokens: 1600,
@@ -2810,6 +2811,10 @@ test('tasks migration adds usage_json, backfills historical Agy usage from acp_m
     cacheWriteTokens: 10,
     reasoningTokens: 85,
   });
+  assert.equal(totalsPerf?.turnCount, 4);
+  assert.equal(totalsPerf?.measuredTaskCount, 2);
+  assert.equal(totalsPerf?.stepCount, 2);
+  assert.equal(totalsPerf?.cacheHitPercent, 58.8);
 
   const personalStats = stats.byAgent.find((a) => a.agent === 'personal')!;
   assert.equal(personalStats.taskCount, 1);

@@ -344,7 +344,7 @@ export class CodexAdapter implements AgentAdapter {
     this.cancellations.set(task.id, cancel);
     signal.addEventListener('abort', cancel, { once: true });
 
-    const stream = new CodexStream(emit);
+    const stream = new CodexStream(emit, ctx.telemetry);
     try {
       const inGitRepo = Boolean(task.externalSessionId) || await isGitWorkspace(task.workspacePath);
       if (stopping) return;
@@ -361,6 +361,7 @@ export class CodexAdapter implements AgentAdapter {
       const model = this.selectedModel(task.workspacePath);
       if (model) {
         args.splice(1, 0, '--model', model);
+        ctx.telemetry?.setModel(model, 'openai');
       }
       const env: NodeJS.ProcessEnv = {
         ...process.env,

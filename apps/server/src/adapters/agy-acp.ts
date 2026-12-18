@@ -131,6 +131,15 @@ export class AgyAcpAdapter implements AgentAdapter {
     };
   }
 
+  resolveActiveModel(workspacePath?: string): { model?: string; provider?: string } | undefined {
+    const { selectedModel } = this.readSelectedConfig();
+    const cached = this.getCachedProbe(workspacePath);
+    const value = selectedModel || cached?.defaultModel;
+    if (!value) return undefined;
+    const friendly = cached?.models.find((m) => m.value === value)?.name || value;
+    return { model: friendly, provider: 'google' };
+  }
+
   async getCapabilities(options: { cwd?: string; refresh?: boolean } = {}): Promise<AgyCapabilities> {
     const { selectedModel, selectedThoughtLevel } = this.readSelectedConfig();
     const targetCwd = this.resolveProbeCwd(options.cwd);

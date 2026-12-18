@@ -379,7 +379,7 @@ export function createRoomRoutes(
   app.get('/:id/stats', (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
-    return c.json({ stats: repos.tasks.getRoomSessionStats(room.id, room.workspacePath) });
+    return c.json({ stats: analyzer.getEnrichedRoomStats(room.id) });
   });
 
   app.get('/:id/context', (c) => {

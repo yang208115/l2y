@@ -1258,6 +1258,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
           if (flushed) emitTextDelta(flushed);
         };
 
+        ctx.telemetry?.markRequestStart();
         const result = (this.options.streamText ?? streamText)({
           model,
           instructions: instructions || undefined,
@@ -1303,6 +1304,9 @@ export class PersonalAgentAdapter implements AgentAdapter {
           for await (const part of result.fullStream) {
             if (signal.aborted || part.type === 'abort') return;
             switch (part.type) {
+              case 'start-step':
+                ctx.telemetry?.markRequestStart();
+                break;
               case 'steering-message':
                 flushDeduper();
                 currentStepSteeringMessages.push(part.message);

@@ -232,6 +232,13 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
     };
   }
 
+  if (event.type === 'telemetry_updated') {
+    return {
+      ...prev,
+      telemetry: event.telemetry,
+    };
+  }
+
   const draft = closeActiveReasoning(prev, now);
   switch (event.type) {
     case 'status':

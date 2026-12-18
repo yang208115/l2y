@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import {
+  aggregatePerformanceStats,
+  estimateApiEquivalentUsd,
   extractToolInputDetail,
   type AcpMessageRecord,
   type AgentHandoff,
@@ -44,6 +46,7 @@ import {
   type StreamingToolCall,
   type Task,
   type TaskStatus,
+  type TaskTelemetry,
   type TaskTokenSummary,
   type TokenUsage,
   type UpdateCustomAgentInput,
@@ -219,6 +222,7 @@ interface TaskRow {
   input_artifact_ids_json: string;
   external_session_id: string | null;
   usage_json: string | null;
+  telemetry_json: string | null;
   handoff_json: string | null;
   tree_before: string | null;
   tree_after: string | null;
@@ -495,6 +499,14 @@ function mapTask(row: TaskRow): Task {
       usage = undefined;
     }
   }
+  let telemetry: TaskTelemetry | undefined;
+  if (row.telemetry_json) {
+    try {
+      telemetry = JSON.parse(row.telemetry_json) as TaskTelemetry;
+    } catch {
+      telemetry = undefined;
+    }
+  }
   return {
     id: row.id,
     roomId: row.room_id,
@@ -505,6 +517,7 @@ function mapTask(row: TaskRow): Task {
     inputArtifactIds: JSON.parse(row.input_artifact_ids_json) as string[],
     externalSessionId: row.external_session_id ?? undefined,
     ...(usage ? { usage } : {}),
+    ...(telemetry ? { telemetry } : {}),
     handoff: row.handoff_json ? (JSON.parse(row.handoff_json) as AgentHandoff) : undefined,
     treeBefore: row.tree_before ?? undefined,
     treeAfter: row.tree_after ?? undefined,
@@ -1593,8 +1606,8 @@ export class TaskRepo {
     this.db
       .prepare(`
         INSERT INTO tasks (
-          id, room_id, agent, custom_agent_id, workspace_path, prompt, input_artifact_ids_json, external_session_id, usage_json, handoff_json, tree_before, tree_after, head_before, head_after, tree_complete, status, round, summary, error, output_artifact_ids_json, started_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, room_id, agent, custom_agent_id, workspace_path, prompt, input_artifact_ids_json, external_session_id, usage_json, telemetry_json, handoff_json, tree_before, tree_after, head_before, head_after, tree_complete, status, round, summary, error, output_artifact_ids_json, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         task.id,
@@ -1606,6 +1619,7 @@ export class TaskRepo {
         JSON.stringify(task.inputArtifactIds),
         task.externalSessionId ?? null,
         task.usage ? JSON.stringify(task.usage) : null,
+        task.telemetry ? JSON.stringify(task.telemetry) : null,
         task.handoff ? JSON.stringify(task.handoff) : null,
         ...snapshotValues(task),
         task.status,
@@ -1627,12 +1641,13 @@ export class TaskRepo {
     this.db
       .prepare(`
         UPDATE tasks
-        SET external_session_id = ?, usage_json = ?, tree_before = ?, tree_after = ?, head_before = ?, head_after = ?, tree_complete = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
+        SET external_session_id = ?, usage_json = ?, telemetry_json = ?, tree_before = ?, tree_after = ?, head_before = ?, head_after = ?, tree_complete = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
         WHERE id = ?
       `)
       .run(
         updated.externalSessionId ?? null,
         updated.usage ? JSON.stringify(updated.usage) : null,
+        updated.telemetry ? JSON.stringify(updated.telemetry) : null,
         ...snapshotValues(updated),
         updated.status,
         updated.summary ?? null,
@@ -1653,12 +1668,13 @@ export class TaskRepo {
       const res = this.db
         .prepare(`
           UPDATE tasks
-          SET external_session_id = ?, usage_json = ?, tree_before = ?, tree_after = ?, head_before = ?, head_after = ?, tree_complete = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
+          SET external_session_id = ?, usage_json = ?, telemetry_json = ?, tree_before = ?, tree_after = ?, head_before = ?, head_after = ?, tree_complete = ?, status = ?, summary = ?, error = ?, output_artifact_ids_json = ?, finished_at = ?
           WHERE id = ? AND status IN ('queued', 'running', 'waiting_approval')
         `)
         .run(
           updated.externalSessionId ?? null,
           updated.usage ? JSON.stringify(updated.usage) : null,
+          updated.telemetry ? JSON.stringify(updated.telemetry) : null,
           ...snapshotValues(updated),
           updated.status,
           updated.summary ?? null,
@@ -1676,11 +1692,15 @@ export class TaskRepo {
     })();
   }
 
-  getRoomSessionStats(roomId: string, currentWorkspacePath = ''): RoomSessionStats {
+  listAllByRoom(roomId: string): Task[] {
     const rows = this.db
       .prepare('SELECT * FROM tasks WHERE room_id = ? ORDER BY started_at ASC, rowid ASC')
       .all(roomId) as TaskRow[];
-    const tasks = rows.map(mapTask);
+    return rows.map(mapTask);
+  }
+
+  getRoomSessionStats(roomId: string, currentWorkspacePath = ''): RoomSessionStats {
+    const tasks = this.listAllByRoom(roomId);
     const normalizedCurrentWs = currentWorkspacePath.trim()
       ? path.resolve(currentWorkspacePath.trim())
       : '';
@@ -1703,7 +1723,14 @@ export class TaskRepo {
       ]),
     );
 
+    const tasksByAgent: Record<AgentKind, Task[]> = {
+      personal: [],
+      codex: [],
+      agy: [],
+    };
+
     for (const task of tasks) {
+      tasksByAgent[task.agent].push(task);
       if ((task.agent === 'codex' || task.agent === 'agy') && task.externalSessionId?.trim()) {
         const sid = task.externalSessionId.trim();
         const key = `${task.agent}:${sid}`;
@@ -1762,8 +1789,11 @@ export class TaskRepo {
       return candidates[0];
     };
 
-    const byAgent = (['personal', 'codex', 'agy'] as const).map((kind) => agentStatsMap.get(kind)!);
-    const totals = byAgent.reduce(
+    const byAgent = (['personal', 'codex', 'agy'] as const).map((kind) => ({
+      ...agentStatsMap.get(kind)!,
+      performance: aggregatePerformanceStats(tasksByAgent[kind]),
+    }));
+    const rawTotals = byAgent.reduce(
       (acc, entry) => ({
         taskCount: acc.taskCount + entry.taskCount,
         recordedTaskCount: acc.recordedTaskCount + entry.recordedTaskCount,
@@ -1785,20 +1815,34 @@ export class TaskRepo {
         reasoningTokens: 0,
       },
     );
+    const totals = {
+      ...rawTotals,
+      performance: aggregatePerformanceStats(tasks),
+    };
 
     const recentTasks: TaskTokenSummary[] = tasks
       .slice(-30)
       .reverse()
-      .map((task) => ({
-        taskId: task.id,
-        round: task.round,
-        agent: task.agent,
-        status: task.status,
-        ...(task.externalSessionId ? { externalSessionId: task.externalSessionId } : {}),
-        ...(task.usage ? { usage: task.usage } : {}),
-        startedAt: task.startedAt,
-        ...(task.finishedAt !== undefined ? { finishedAt: task.finishedAt } : {}),
-      }));
+      .map((task) => {
+        const estimatedCostUsd = estimateApiEquivalentUsd(
+          task.usage,
+          task.telemetry?.model,
+          task.telemetry?.provider,
+        );
+        return {
+          taskId: task.id,
+          round: task.round,
+          agent: task.agent,
+          status: task.status,
+          ...(task.externalSessionId ? { externalSessionId: task.externalSessionId } : {}),
+          ...(task.usage ? { usage: task.usage } : {}),
+          ...(task.telemetry ? { telemetry: task.telemetry } : {}),
+          ...(task.telemetry?.model ? { model: task.telemetry.model } : {}),
+          ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+          startedAt: task.startedAt,
+          ...(task.finishedAt !== undefined ? { finishedAt: task.finishedAt } : {}),
+        };
+      });
 
     return {
       roomId,

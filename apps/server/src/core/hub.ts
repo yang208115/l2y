@@ -57,6 +57,7 @@ import {
 import type { RoomEventBus } from './events.js';
 import { resolveMaxHandoffs } from './provider-settings.js';
 import type { SafetyGuardService } from './safety-engine.js';
+import { TaskTelemetryTracker } from './task-telemetry.js';
 import { shouldSkipAutoTranslation, type UtilityAiService } from './utility-ai.js';
 
 export type SendQueuedNowResult =
@@ -1603,6 +1604,27 @@ export class RoomHub {
 
     let ctx: AdapterRunContext | undefined;
     let handle: RunningTaskHandle | undefined;
+    const adapter = this.adapters.get(task.agent);
+    const initialModel =
+      task.agent === 'personal'
+        ? (customAgent?.model
+            ? { model: customAgent.model, provider: customAgent.provider ?? persona?.provider }
+            : persona
+              ? { model: persona.model, provider: persona.provider }
+              : undefined)
+        : adapter.resolveActiveModel?.(normalizedWorkspace);
+    const telemetryTracker = new TaskTelemetryTracker({
+      model: initialModel?.model,
+      provider: initialModel?.provider,
+      timingMode: task.agent === 'codex' ? 'whole_turn' : 'stream',
+    });
+    const refreshLazyAdapterModel = () => {
+      if (task.agent === 'personal') return;
+      const resolved = adapter.resolveActiveModel?.(normalizedWorkspace);
+      if (resolved?.model || resolved?.provider) {
+        telemetryTracker.setModel(resolved.model, resolved.provider);
+      }
+    };
 
     const scheduleMissingReasoningTranslations = (msg: ChatMessage): void => {
       if (msg.segments?.length) {
@@ -1654,7 +1676,6 @@ export class RoomHub {
         status: 'running',
       });
 
-      const adapter = this.adapters.get(task.agent);
       ctx = {
         task,
         persona,
@@ -1668,12 +1689,18 @@ export class RoomHub {
         hookToken: crypto.randomBytes(24).toString('hex'),
         callbackUrl: this.callbackUrl,
         signal,
+        telemetry: {
+          markRequestStart: (at) => telemetryTracker.markRequestStart(at ?? Date.now()),
+          markModelActivity: (at) => telemetryTracker.markModelActivity(at ?? Date.now()),
+          setModel: (model, provider) => telemetryTracker.setModel(model, provider),
+        },
         emit: (event) => {
           if (settled || (signal.aborted && event.type !== 'artifact_created')) return;
           if (event.type === 'session_bound') {
             if (event.externalSessionId === boundSession) return;
             boundSession = event.externalSessionId;
           }
+          const eventNow = Date.now();
           const prevLastSegment = handle!.draft.segments?.at(-1);
           const closedReasoningContent =
             event.type !== 'reasoning_delta'
@@ -1681,7 +1708,18 @@ export class RoomHub {
             && prevLastSegment.startedAt !== undefined
               ? prevLastSegment.content
               : undefined;
-          handle!.draft = advanceDraft(handle!.draft, event, Date.now());
+          handle!.draft = advanceDraft(handle!.draft, event, eventNow);
+          if (event.type === 'usage_updated') {
+            refreshLazyAdapterModel();
+          }
+          const telemetrySnapshot = telemetryTracker.onEvent(event, eventNow);
+          if (telemetrySnapshot) {
+            handle!.draft = advanceDraft(
+              handle!.draft,
+              { type: 'telemetry_updated', telemetry: telemetrySnapshot },
+              eventNow,
+            );
+          }
           this.bus.emit(task.roomId, {
             type: 'agent_event',
             roomId: task.roomId,
@@ -1689,6 +1727,15 @@ export class RoomHub {
             agent: task.agent,
             event,
           });
+          if (telemetrySnapshot) {
+            this.bus.emit(task.roomId, {
+              type: 'agent_event',
+              roomId: task.roomId,
+              taskId,
+              agent: task.agent,
+              event: { type: 'telemetry_updated', telemetry: telemetrySnapshot },
+            });
+          }
           if (closedReasoningContent?.trim()) {
             scheduleReasoningTranslation(closedReasoningContent);
           }
@@ -1700,7 +1747,10 @@ export class RoomHub {
           if (event.type === 'session_bound') {
             updateTaskStatus({ externalSessionId: event.externalSessionId });
           } else if (event.type === 'usage_updated') {
-            updateTaskStatus({ usage: event.usage });
+            updateTaskStatus({
+              usage: event.usage,
+              ...(telemetrySnapshot ? { telemetry: telemetrySnapshot } : {}),
+            });
           } else if (event.type === 'status') {
             updateTaskStatus({ status: event.status });
           } else if (event.type === 'artifact_created') {
@@ -1710,7 +1760,9 @@ export class RoomHub {
             settled = true;
             completedNormally = true;
             askedQuestions = Boolean(handle!.draft.questions?.questions.length);
-            const now = Date.now();
+            const now = eventNow;
+            refreshLazyAdapterModel();
+            const finalTelemetry = telemetryTracker.finalize(now);
             const postArtifactIds = handle!.pendingOutputArtifactIds.splice(0);
             const allArtifactIds = [...handle!.allOutputArtifactIds];
 
@@ -1768,7 +1820,8 @@ export class RoomHub {
                 status: 'completed',
                 summary: '',
                 outputArtifactIds: allArtifactIds,
-                finishedAt: Date.now(),
+                telemetry: finalTelemetry,
+                finishedAt: now,
               });
               return;
             }
@@ -1799,7 +1852,8 @@ export class RoomHub {
               status: 'completed',
               summary: finalText.slice(0, 200),
               outputArtifactIds: allArtifactIds,
-              finishedAt: Date.now(),
+              telemetry: finalTelemetry,
+              finishedAt: now,
             });
             if (!signal.aborted && !handle!.draft.questions?.questions.length) {
               const directive = parseHandoffDirective(finalText);
@@ -1831,6 +1885,9 @@ export class RoomHub {
           } else if (event.type === 'failed') {
             const partialMsg = persistPartialDraft('failed');
             settled = true;
+            const failNow = eventNow;
+            refreshLazyAdapterModel();
+            const finalTelemetry = telemetryTracker.finalize(failNow);
             const errArtifactIds = handle!.pendingOutputArtifactIds.splice(0);
             const allArtifactIds = [...handle!.allOutputArtifactIds];
             const errMsg = this.repos.messages.create({
@@ -1847,7 +1904,8 @@ export class RoomHub {
               error: event.error,
               ...(partialMsg?.content ? { summary: partialMsg.content.slice(0, 200) } : {}),
               outputArtifactIds: allArtifactIds,
-              finishedAt: Date.now(),
+              telemetry: finalTelemetry,
+              finishedAt: failNow,
             });
           }
         },
@@ -1911,11 +1969,13 @@ export class RoomHub {
             ? `等待审批 ${requestToGate.toolName} · ${requestToGate.description}`
             : `等待审批 ${requestToGate.toolName}`
           ).slice(0, 120);
+          telemetryTracker.onApprovalStart(Date.now());
           ctx?.emit({ type: 'status', status: 'waiting_approval', detail });
           try {
             const approved = await this.approvals.request(requestToGate);
             return approved && !signal.aborted && !settled;
           } finally {
+            telemetryTracker.onApprovalEnd(Date.now());
             handle!.pendingApprovals--;
             if (!handle!.pendingApprovals && !signal.aborted && !settled) {
               ctx?.emit({ type: 'status', status: 'running', detail: undefined });
@@ -1949,7 +2009,10 @@ export class RoomHub {
             ...(baseline?.kind === 'git' ? { treeBefore: baseline.treeBefore, headBefore: baseline.headBefore } : {}),
           });
         }
-        if (!signal.aborted) return adapter.run(activeCtx);
+        if (!signal.aborted) {
+          telemetryTracker.markStarted(Date.now());
+          return adapter.run(activeCtx);
+        }
       })();
       await createdHandle.run;
       if (!settled && !signal.aborted) ctx.emit({ type: 'completed', finalText: '' });
@@ -1959,6 +2022,9 @@ export class RoomHub {
         console.error(`[l2y-server] Task error (${task.agent}, task=${taskId}):`, error);
         const partialMsg = persistPartialDraft('failed');
         settled = true;
+        const failNow = Date.now();
+        refreshLazyAdapterModel();
+        const finalTelemetry = telemetryTracker.finalize(failNow);
         const errArtifactIds = handle?.pendingOutputArtifactIds.splice(0) ?? [];
         const allArtifactIds = handle ? [...handle.allOutputArtifactIds] : [];
         const errMsg = this.repos.messages.create({
@@ -1975,20 +2041,22 @@ export class RoomHub {
           error: message,
           ...(partialMsg?.content ? { summary: partialMsg.content.slice(0, 200) } : {}),
           outputArtifactIds: allArtifactIds,
-          finishedAt: Date.now(),
+          telemetry: finalTelemetry,
+          finishedAt: failNow,
         });
       }
     } finally {
       if (signal.aborted && !settled) {
         const partialMsg = persistPartialDraft('cancelled');
-        if (partialMsg?.content || handle?.allOutputArtifactIds.length) {
-          this.repos.tasks.update(taskId, {
-            ...(partialMsg?.content ? { summary: partialMsg.content.slice(0, 200) } : {}),
-            ...(handle?.allOutputArtifactIds.length
-              ? { outputArtifactIds: [...handle.allOutputArtifactIds] }
-              : {}),
-          });
-        }
+        refreshLazyAdapterModel();
+        const finalTelemetry = telemetryTracker.finalize(Date.now());
+        this.repos.tasks.update(taskId, {
+          telemetry: finalTelemetry,
+          ...(partialMsg?.content ? { summary: partialMsg.content.slice(0, 200) } : {}),
+          ...(handle?.allOutputArtifactIds.length
+            ? { outputArtifactIds: [...handle.allOutputArtifactIds] }
+            : {}),
+        });
       }
       settled = true;
       this.approvals.denyAllForTask(taskId);

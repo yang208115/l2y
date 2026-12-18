@@ -441,7 +441,7 @@ export class AcpClient {
   private commandsPromise: Promise<void>;
 
   constructor(
-    private readonly ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal'>,
+    private readonly ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
     private readonly options: AcpOptions = {},
   ) {
     this.readyPromise = new Promise<void>((resolve) => {
@@ -689,6 +689,21 @@ export class AcpClient {
 
       await this.applyConfiguredOptions(sessionId);
 
+      const modelConfig = this.sessionConfigOptions?.find(
+        (item) => item.id === 'model' || item.category === 'model',
+      );
+      if (modelConfig) {
+        const val = firstString(modelConfig.currentValue);
+        const optName = Array.isArray(modelConfig.options)
+          ? firstString(modelConfig.options.map(object).find((o) => firstString(o.value) === val)?.name)
+          : '';
+        const modelLabel = optName || val;
+        if (modelLabel) {
+          this.ctx.telemetry?.setModel(modelLabel, 'google');
+        }
+      }
+
+      this.ctx.telemetry?.markRequestStart();
       const initialRpc = this.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
       let trackedInitial!: Promise<void>;
       trackedInitial = initialRpc
