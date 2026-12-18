@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type {
   AgentKind,
   ApprovalMode,
@@ -21,9 +21,14 @@ import { getRoomContext, getRoomStats } from '../api/client.js';
 import {
   folderName,
   formatClockTime,
+  formatDurationCompact,
   formatExactNumber,
+  formatLatencyMs,
+  formatPercentOneDecimal,
   formatRelativeTime,
+  formatSpeedTokPerSec,
   formatTokenCount,
+  formatUsdCost,
 } from '../format.js';
 import { AgentAvatar } from './Avatar.js';
 import { ContextBreakdownCard } from './ContextBreakdownCard.js';
@@ -38,6 +43,7 @@ interface SessionSettingsModalProps {
   defaultPersonaId: string;
   approvalMode: ApprovalMode;
   refreshKey?: number;
+  initialSection?: 'sessions' | 'stats' | 'config';
   onClose: () => void;
   onBind: () => void;
   onRename: (title: string) => Promise<void>;
@@ -144,6 +150,7 @@ export function SessionSettingsModal({
   defaultPersonaId,
   approvalMode,
   refreshKey = 0,
+  initialSection,
   onClose,
   onBind,
   onRename,
@@ -158,6 +165,7 @@ export function SessionSettingsModal({
   const titleInputId = `${baseId}-title`;
   const personaSelectId = `${baseId}-persona`;
   const tableCaptionId = `${baseId}-token-table`;
+  const statsSectionRef = useRef<HTMLElement>(null);
 
   const [stats, setStats] = useState<RoomSessionStats | null>(null);
   const [contextData, setContextData] = useState<RoomContextAnalysis | null>(null);
@@ -175,6 +183,14 @@ export function SessionSettingsModal({
   useEffect(() => {
     setTitleDraft(room?.title ?? '');
   }, [room?.id, room?.title]);
+
+  useEffect(() => {
+    if (initialSection !== 'stats') return;
+    const frame = window.requestAnimationFrame(() => {
+      statsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [initialSection]);
 
   useEffect(() => {
     if (!room?.id) {
@@ -277,6 +293,10 @@ export function SessionSettingsModal({
   }
 
   const totals = stats?.totals;
+  const perf = totals?.performance;
+  const hasMeasuredPerf = Boolean(
+    perf && (perf.measuredTaskCount > 0 || perf.modelTimeMs > 0 || perf.toolTimeMs > 0),
+  );
   const cacheHitPct =
     totals && totals.inputTokens > 0 && totals.cachedInputTokens > 0
       ? Math.round((totals.cachedInputTokens / totals.inputTokens) * 100)
@@ -388,12 +408,12 @@ export function SessionSettingsModal({
           </section>
 
           {/* Section 2: Token Usage Statistics */}
-          <section className="settings-row">
+          <section ref={statsSectionRef} className="settings-row">
             <div className="settings-row-head">
               <div>
-                <h2 className="settings-row-title">Token 统计</h2>
+                <h2 className="settings-row-title">Token 与性能统计</h2>
                 <p className="settings-row-desc">
-                  汇总当前会话内个人助手、Codex 与 Antigravity 的输入、缓存、思考与输出消耗。
+                  汇总当前会话内个人助手、Codex 与 Antigravity 的消耗、纯生成速度、耗时、首字延迟与等效费用。
                 </p>
               </div>
               {error && stats && (
@@ -426,9 +446,11 @@ export function SessionSettingsModal({
                       {formatTokenCount(totals.inputTokens)}
                     </strong>
                     <span className="token-kpi-sub">
-                      {cacheHitPct > 0
-                        ? `缓存命中 ${cacheHitPct}% · 读取 ${formatTokenCount(totals.cachedInputTokens)}`
-                        : `含缓存读取 ${formatTokenCount(totals.cachedInputTokens)}`}
+                      {perf?.cacheHitPercent !== undefined
+                        ? `缓存命中 ${formatPercentOneDecimal(perf.cacheHitPercent)} · 读取 ${formatTokenCount(totals.cachedInputTokens)}`
+                        : cacheHitPct > 0
+                          ? `缓存命中 ${cacheHitPct}% · 读取 ${formatTokenCount(totals.cachedInputTokens)}`
+                          : `含缓存读取 ${formatTokenCount(totals.cachedInputTokens)}`}
                     </span>
                   </div>
 
@@ -445,16 +467,84 @@ export function SessionSettingsModal({
                   </div>
 
                   <div className="token-kpi-card">
-                    <span className="token-kpi-label">统计轮次</span>
+                    <span className="token-kpi-label">轮次 / 步数</span>
                     <strong className="token-kpi-value">
-                      {totals.recordedTaskCount} / {totals.taskCount}
+                      {perf && (hasMeasuredPerf || perf.stepCount > 0)
+                        ? `${perf.turnCount} / ${perf.stepCount}`
+                        : `${totals.taskCount} / —`}
                     </strong>
                     <span className="token-kpi-sub">
                       {totals.taskCount === 0
                         ? '暂无任务记录'
-                        : unrecordedCount > 0
-                          ? `${unrecordedCount} 轮早期任务无记录`
-                          : '全部任务已统计'}
+                        : hasMeasuredPerf
+                          ? `已记录 ${perf!.measuredTaskCount} 轮耗时明细`
+                          : perf && perf.stepCount > 0
+                            ? `已解析 ${perf.stepCount} 步模型调用`
+                            : unrecordedCount > 0
+                              ? `${unrecordedCount} 轮早期任务无记录`
+                              : '早期任务无步数明细'}
+                    </span>
+                  </div>
+
+                  <div className="token-kpi-card">
+                    <span className="token-kpi-label">平均速度</span>
+                    <strong className="token-kpi-value">
+                      {formatSpeedTokPerSec(perf?.averageSpeedTokPerSec)}
+                    </strong>
+                    <span className="token-kpi-sub">
+                      {perf?.peakRequestSpeedTokPerSec !== undefined
+                        ? `峰值 ${formatSpeedTokPerSec(perf.peakRequestSpeedTokPerSec)} · 最新 ${formatSpeedTokPerSec(perf.latestSpeedTokPerSec)}`
+                        : '完成新任务后显示实测速率'}
+                    </span>
+                  </div>
+
+                  <div className="token-kpi-card">
+                    <span className="token-kpi-label">等效 API 费用</span>
+                    <strong className="token-kpi-value">
+                      {formatUsdCost(perf?.apiEquivalentUsd)}
+                    </strong>
+                    <span className="token-kpi-sub">
+                      {perf && perf.pricedTaskCount > 0
+                        ? [
+                            `按内置费率估算 ${perf.pricedTaskCount} 项`,
+                            perf.cacheSavingsUsd && perf.cacheSavingsUsd > 0
+                              ? `缓存节省 ${formatUsdCost(perf.cacheSavingsUsd)}`
+                              : undefined,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : '未知模型费率'}
+                    </span>
+                  </div>
+
+                  <div className="token-kpi-card">
+                    <span className="token-kpi-label">模型耗时</span>
+                    <strong className="token-kpi-value">
+                      {hasMeasuredPerf ? formatDurationCompact(perf!.modelTimeMs) : '—'}
+                    </strong>
+                    <span className="token-kpi-sub">
+                      {hasMeasuredPerf
+                        ? `纯吐字 ${formatDurationCompact(perf!.decodeTimeMs)} · 工具 ${formatDurationCompact(perf!.toolTimeMs)}`
+                        : '暂无耗时记录'}
+                    </span>
+                  </div>
+
+                  <div className="token-kpi-card">
+                    <span className="token-kpi-label">首字延迟</span>
+                    <strong className="token-kpi-value">
+                      {formatLatencyMs(perf?.averageFirstTokenMs ?? perf?.latestFirstTokenMs)}
+                    </strong>
+                    <span className="token-kpi-sub">
+                      {perf?.p50FirstTokenMs !== undefined || perf?.p90FirstTokenMs !== undefined
+                        ? [
+                            perf.p50FirstTokenMs !== undefined ? `P50 ${formatLatencyMs(perf.p50FirstTokenMs)}` : undefined,
+                            perf.p90FirstTokenMs !== undefined ? `P90 ${formatLatencyMs(perf.p90FirstTokenMs)}` : undefined,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : perf?.latestFirstTokenMs !== undefined
+                          ? `最近 ${formatLatencyMs(perf.latestFirstTokenMs)}`
+                          : '等待首 Token 延迟数据'}
                     </span>
                   </div>
                 </div>
@@ -481,48 +571,64 @@ export function SessionSettingsModal({
                 >
                   <table className="token-table">
                     <caption id={tableCaptionId} className="sr-only">
-                      按智能体统计的 Token 消耗明细
+                      按智能体统计的 Token 消耗与生成性能明细
                     </caption>
                     <thead>
                       <tr>
                         <th scope="col">智能体</th>
-                        <th scope="col">轮次</th>
-                        <th scope="col">输入</th>
-                        <th scope="col">缓存读取</th>
-                        <th scope="col">输出</th>
-                        <th scope="col">总计</th>
+                        <th scope="col">轮次 / 步</th>
+                        <th scope="col">总 Token</th>
+                        <th scope="col">缓存命中</th>
+                        <th scope="col">平均速度</th>
+                        <th scope="col">峰值速度</th>
+                        <th scope="col">模型 / 工具耗时</th>
+                        <th scope="col">等效费用</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {stats.byAgent.map((entry) => (
-                        <tr key={entry.agent}>
-                          <th scope="row">
-                            <div className="flex items-center gap-2">
-                              <span className="agent-tag" data-agent={entry.agent}>
-                                @{entry.agent}
-                              </span>
-                              <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
-                                {AGENT_LABELS[entry.agent]}
-                              </span>
-                            </div>
-                          </th>
-                          <td>
-                            {entry.recordedTaskCount}/{entry.taskCount}
-                          </td>
-                          <td title={formatExactNumber(entry.inputTokens)}>
-                            {formatTokenCount(entry.inputTokens)}
-                          </td>
-                          <td title={formatExactNumber(entry.cachedInputTokens)}>
-                            {formatTokenCount(entry.cachedInputTokens)}
-                          </td>
-                          <td title={formatExactNumber(entry.outputTokens)}>
-                            {formatTokenCount(entry.outputTokens)}
-                          </td>
-                          <td className="font-semibold text-[var(--ink-primary)]" title={formatExactNumber(entry.totalTokens)}>
-                            {formatTokenCount(entry.totalTokens)}
-                          </td>
-                        </tr>
-                      ))}
+                      {stats.byAgent.map((entry) => {
+                        const agentPerf = entry.performance;
+                        const agentHasMeasured = Boolean(
+                          agentPerf && (agentPerf.measuredTaskCount > 0 || agentPerf.modelTimeMs > 0 || agentPerf.toolTimeMs > 0),
+                        );
+                        const agentHasSteps = Boolean(
+                          agentPerf && (agentHasMeasured || agentPerf.stepCount > 0),
+                        );
+                        return (
+                          <tr key={entry.agent}>
+                            <th scope="row">
+                              <div className="flex items-center gap-2">
+                                <span className="agent-tag" data-agent={entry.agent}>
+                                  @{entry.agent}
+                                </span>
+                                <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                                  {AGENT_LABELS[entry.agent]}
+                                </span>
+                              </div>
+                            </th>
+                            <td>
+                              {agentHasSteps
+                                ? `${agentPerf!.turnCount} / ${agentPerf!.stepCount}`
+                                : `${entry.recordedTaskCount}/${entry.taskCount}`}
+                            </td>
+                            <td
+                              className="font-semibold text-[var(--ink-primary)]"
+                              title={`输入 ${formatExactNumber(entry.inputTokens)} · 缓存 ${formatExactNumber(entry.cachedInputTokens)} · 输出 ${formatExactNumber(entry.outputTokens)} · 总计 ${formatExactNumber(entry.totalTokens)}`}
+                            >
+                              {formatTokenCount(entry.totalTokens)}
+                            </td>
+                            <td>{formatPercentOneDecimal(agentPerf?.cacheHitPercent)}</td>
+                            <td>{formatSpeedTokPerSec(agentPerf?.averageSpeedTokPerSec)}</td>
+                            <td>{formatSpeedTokPerSec(agentPerf?.peakRequestSpeedTokPerSec)}</td>
+                            <td>
+                              {agentHasMeasured
+                                ? `${formatDurationCompact(agentPerf!.modelTimeMs)} / ${formatDurationCompact(agentPerf!.toolTimeMs)}`
+                                : '—'}
+                            </td>
+                            <td>{formatUsdCost(agentPerf?.apiEquivalentUsd)}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -538,19 +644,40 @@ export function SessionSettingsModal({
                     <div className="settings-list-box">
                       {stats.recentTasks.map((task) => (
                         <div key={task.taskId} className="settings-list-item">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="font-mono text-[11.5px] text-[var(--ink-muted)]">
-                              #{task.round}
-                            </span>
-                            <span className="agent-tag" data-agent={task.agent}>
-                              @{task.agent}
-                            </span>
-                            <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                              {TASK_STATUS_LABELS[task.status] ?? task.status}
-                            </span>
-                            <span className="text-[11px] text-[var(--ink-muted)]">
-                              {formatClockTime(task.startedAt)}
-                            </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <span className="font-mono text-[11.5px] text-[var(--ink-muted)]">
+                                #{task.round}
+                              </span>
+                              <span className="agent-tag" data-agent={task.agent}>
+                                @{task.agent}
+                              </span>
+                              <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                                {TASK_STATUS_LABELS[task.status] ?? task.status}
+                              </span>
+                              <span className="text-[11px] text-[var(--ink-muted)]">
+                                {formatClockTime(task.startedAt)}
+                              </span>
+                              {task.model && (
+                                <span className="context-model-badge" title={task.model}>
+                                  {task.model}
+                                </span>
+                              )}
+                            </div>
+                            {task.telemetry && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                                <span className="text-[var(--good)] font-medium">
+                                  {formatSpeedTokPerSec(task.telemetry.latestSpeedTokPerSec)}
+                                </span>
+                                <span>{task.telemetry.stepCount} 步</span>
+                                <span>模型 {formatDurationCompact(task.telemetry.modelTimeMs)}</span>
+                                <span>工具 {formatDurationCompact(task.telemetry.toolTimeMs)}</span>
+                                <span>首字 {formatLatencyMs(task.telemetry.firstTokenMs)}</span>
+                                {task.estimatedCostUsd !== undefined && (
+                                  <span>{formatUsdCost(task.estimatedCostUsd)}</span>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <div className="shrink-0 font-mono text-[11.5px] text-[var(--ink-primary)] tabular-nums">
                             {task.usage ? (

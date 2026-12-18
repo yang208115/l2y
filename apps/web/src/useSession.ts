@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { advanceDraft, startDraft } from '@l2y/shared';
+import {
+  advanceDraft,
+  advanceLiveStreamSpeedState,
+  computeLiveSpeedReading,
+  createLiveStreamSpeedState,
+  startDraft,
+  type LiveSpeedReading,
+  type LiveStreamSpeedState,
+} from '@l2y/shared';
 import type {
   AgentKind,
   ApprovalRequest,
@@ -67,6 +75,7 @@ export function useSession(
   const [lastOutcome, setLastOutcome] = useState<SessionOutcome | null>(null);
   const [taskUpdateSeq, setTaskUpdateSeq] = useState(0);
   const [usageUpdateSeq, setUsageUpdateSeq] = useState(0);
+  const [liveSpeed, setLiveSpeed] = useState<LiveSpeedReading | null>(null);
   const [loaded, setLoaded] = useState(!id);
   const [connected, setConnected] = useState(!id);
   const soundEnabledRef = useRef(soundEnabled);
@@ -76,6 +85,26 @@ export function useSession(
   const generationRef = useRef(0);
   const activeIdRef = useRef(id);
   activeIdRef.current = id;
+  const liveSpeedRef = useRef<LiveStreamSpeedState | null>(null);
+
+  const syncLiveSpeed = useCallback((nextState: LiveStreamSpeedState | null, now: number) => {
+    liveSpeedRef.current = nextState;
+    const nextReading = computeLiveSpeedReading(nextState, now);
+    setLiveSpeed((prev) => {
+      if (!prev && !nextReading) return prev;
+      if (
+        prev
+        && nextReading
+        && prev.taskId === nextReading.taskId
+        && prev.agent === nextReading.agent
+        && prev.speedTokPerSec === nextReading.speedTokPerSec
+        && prev.isEstimate === nextReading.isEstimate
+      ) {
+        return prev;
+      }
+      return nextReading;
+    });
+  }, []);
 
   const refreshPausedHandoffs = useCallback(async () => {
     const roomId = activeIdRef.current;
@@ -90,6 +119,7 @@ export function useSession(
     setLastOutcome(null);
     setTaskUpdateSeq(0);
     setUsageUpdateSeq(0);
+    syncLiveSpeed(null, Date.now());
     setTranslationStatuses({});
     setPausedHandoffs([]);
     setBtw(null);
@@ -109,6 +139,9 @@ export function useSession(
         setMessages((prev) => prev.some((m) => m.id === evt.message.id) ? prev : [...prev, evt.message]);
         if (!evt.keepStreaming) {
           setStreaming((prev) => prev?.taskId === evt.message.taskId ? null : prev);
+          if (evt.message.taskId && liveSpeedRef.current?.taskId === evt.message.taskId) {
+            syncLiveSpeed(null, Date.now());
+          }
         }
       } else if (evt.type === 'message_updated') {
         setMessages((prev) => prev.map((m) => (m.id === evt.message.id ? evt.message : m)));
@@ -137,6 +170,21 @@ export function useSession(
       if (evt.type === 'connected') {
         setConnected(true);
         setStreaming(evt.draft ?? null);
+        if (evt.draft) {
+          const now = Date.now();
+          const runningToolIds = evt.draft.toolCalls
+            .filter((call) => call.status === 'running')
+            .map((call) => call.toolCallId);
+          syncLiveSpeed(
+            createLiveStreamSpeedState(evt.draft.taskId, evt.draft.agent, now, evt.draft.telemetry, {
+              pendingApproval: evt.draft.status === 'waiting_approval',
+              runningToolIds,
+            }),
+            now,
+          );
+        } else {
+          syncLiveSpeed(null, Date.now());
+        }
         setBtw(evt.btw ?? null);
         if (evt.queuedMessages) {
           setQueuedMessages(evt.queuedMessages);
@@ -186,8 +234,9 @@ export function useSession(
       } else if (evt.type === 'btw_updated') {
         setBtw(evt.btw);
       } else if (evt.type === 'agent_event' || evt.type === 'task_updated') {
+        const now = Date.now();
         if (evt.type === 'agent_event') {
-          if (evt.event.type === 'usage_updated') {
+          if (evt.event.type === 'usage_updated' || evt.event.type === 'telemetry_updated') {
             setUsageUpdateSeq((n) => n + 1);
           }
           if (evt.event.type === 'completed' || evt.event.type === 'failed') {
@@ -195,9 +244,34 @@ export function useSession(
               outcomeTasks.add(evt.taskId);
               setLastOutcome({
                 kind: evt.event.type,
-                at: Date.now(),
+                at: now,
                 agent: evt.agent,
               });
+            }
+          }
+          if (
+            evt.event.type === 'completed'
+            || evt.event.type === 'failed'
+          ) {
+            if (liveSpeedRef.current?.taskId === evt.taskId) {
+              syncLiveSpeed(null, now);
+            }
+          } else {
+            const baseState =
+              liveSpeedRef.current && liveSpeedRef.current.taskId === evt.taskId
+                ? liveSpeedRef.current
+                : createLiveStreamSpeedState(evt.taskId, evt.agent, now);
+            const nextState = advanceLiveStreamSpeedState(baseState, evt.event, now);
+            if (
+              evt.event.type === 'usage_updated'
+              || evt.event.type === 'telemetry_updated'
+              || evt.event.type === 'tool_start'
+              || evt.event.type === 'tool_end'
+              || evt.event.type === 'status'
+            ) {
+              syncLiveSpeed(nextState, now);
+            } else {
+              liveSpeedRef.current = nextState;
             }
           }
           if (soundEnabledRef.current) {
@@ -216,22 +290,46 @@ export function useSession(
               playNotificationSound(evt.event.type === 'failed' ? 'error' : 'done');
             }
           }
-        } else if (
-          (evt.task.status === 'completed' || evt.task.status === 'failed') &&
-          !outcomeTasks.has(evt.task.id)
-        ) {
-          outcomeTasks.add(evt.task.id);
-          setLastOutcome({
-            kind: evt.task.status,
-            at: Date.now(),
-            agent: evt.task.agent,
-          });
-        }
-        if (evt.type === 'task_updated') {
+        } else {
+          if (
+            (evt.task.status === 'completed' || evt.task.status === 'failed') &&
+            !outcomeTasks.has(evt.task.id)
+          ) {
+            outcomeTasks.add(evt.task.id);
+            setLastOutcome({
+              kind: evt.task.status,
+              at: now,
+              agent: evt.task.agent,
+            });
+          }
+          if (
+            evt.task.status === 'completed'
+            || evt.task.status === 'failed'
+            || evt.task.status === 'cancelled'
+          ) {
+            if (liveSpeedRef.current?.taskId === evt.task.id) {
+              syncLiveSpeed(null, now);
+            }
+          } else if (!liveSpeedRef.current || liveSpeedRef.current.taskId !== evt.task.id) {
+            syncLiveSpeed(
+              createLiveStreamSpeedState(evt.task.id, evt.task.agent, now, evt.task.telemetry, {
+                pendingApproval: evt.task.status === 'waiting_approval',
+              }),
+              now,
+            );
+          } else {
+            syncLiveSpeed(
+              advanceLiveStreamSpeedState(
+                liveSpeedRef.current,
+                { type: 'status', status: evt.task.status },
+                now,
+              ),
+              now,
+            );
+          }
           setTaskUpdateSeq((n) => n + 1);
           setUsageUpdateSeq((n) => n + 1);
         }
-        const now = Date.now();
         setStreaming((prev) => updateDraft(prev, evt, now));
       } else if (pending) pending.push(evt);
       else apply(evt);
@@ -240,7 +338,19 @@ export function useSession(
       generationRef.current += 1;
       unsubscribe();
     };
-  }, [id, onRoom, onError]);
+  }, [id, onRoom, onError, syncLiveSpeed]);
+
+  const activeStreamingTaskId = streaming?.taskId;
+  useEffect(() => {
+    if (!activeStreamingTaskId) return;
+    const timer = window.setInterval(() => {
+      if (liveSpeedRef.current?.taskId === activeStreamingTaskId) {
+        syncLiveSpeed(liveSpeedRef.current, Date.now());
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [activeStreamingTaskId, syncLiveSpeed]);
+
   return {
     messages,
     artifacts,
@@ -256,5 +366,6 @@ export function useSession(
     lastOutcome,
     taskUpdateSeq,
     usageUpdateSeq,
+    liveSpeed,
   };
 }

@@ -6872,11 +6872,13 @@ dialog.session-settings-modal .dialog-head {
   border-spacing: 0;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
-  --label-2: "轮次";
-  --label-3: "输入";
-  --label-4: "缓存读取";
-  --label-5: "输出";
-  --label-6: "总计";
+  --label-2: "轮次 / 步";
+  --label-3: "总 Token";
+  --label-4: "缓存命中";
+  --label-5: "平均速度";
+  --label-6: "峰值速度";
+  --label-7: "模型 / 工具耗时";
+  --label-8: "等效费用";
 }
 
 .token-table thead {
@@ -6918,7 +6920,7 @@ dialog.session-settings-modal .dialog-head {
   border-bottom: 0;
 }
 
-@container (width < 520px) {
+@container (width < 560px) {
   .token-table,
   .token-table thead,
   .token-table tbody,
@@ -6990,6 +6992,18 @@ dialog.session-settings-modal .dialog-head {
 
   .token-table tbody td:nth-child(6)::before {
     content: var(--label-6) "：";
+    color: var(--ink-muted);
+    font-weight: 500;
+  }
+
+  .token-table tbody td:nth-child(7)::before {
+    content: var(--label-7) "：";
+    color: var(--ink-muted);
+    font-weight: 500;
+  }
+
+  .token-table tbody td:nth-child(8)::before {
+    content: var(--label-8) "：";
     color: var(--ink-muted);
     font-weight: 500;
   }
@@ -9277,4 +9291,224 @@ dialog.session-settings-modal .dialog-head {
 
 .context-stats-link:hover {
   background: var(--accent-soft);
+}
+
+/* Token Speed Pill & Session Statistics Popover */
+.speed-popover-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.speed-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink-muted);
+  background: transparent;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.speed-trigger-btn:hover,
+.speed-trigger-btn[data-open="true"] {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.speed-trigger-btn[data-has-data="true"] {
+  background: light-dark(rgba(61, 122, 90, 0.13), rgba(52, 211, 153, 0.12));
+  border-color: light-dark(rgba(61, 122, 90, 0.34), rgba(52, 211, 153, 0.32));
+  color: light-dark(#256442, #6ee7b7);
+}
+
+.speed-trigger-btn[data-has-data="true"]:hover,
+.speed-trigger-btn[data-has-data="true"][data-open="true"] {
+  background: light-dark(rgba(61, 122, 90, 0.2), rgba(52, 211, 153, 0.2));
+  border-color: light-dark(rgba(61, 122, 90, 0.5), rgba(52, 211, 153, 0.48));
+  color: light-dark(#1d5336, #a7f3d0);
+}
+
+.speed-trigger-icon {
+  flex-shrink: 0;
+}
+
+.speed-trigger-text {
+  line-height: 1;
+}
+
+@keyframes speed-estimating-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
+
+.speed-trigger-btn[data-estimating="true"] .speed-trigger-text,
+.speed-row-value[data-estimating="true"] {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .speed-trigger-btn[data-estimating="true"] .speed-trigger-text {
+    animation: speed-estimating-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+.speed-popover {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  overflow: visible;
+  max-inline-size: calc(100vw - 24px);
+}
+
+[popover].speed-popover::backdrop {
+  background: transparent;
+}
+
+.speed-popover.speed-popover-fallback {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  z-index: 45;
+}
+
+@supports (position-area: block-start) {
+  [popover].speed-popover {
+    inset: auto;
+    margin: 0;
+    position-area: block-start span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin-block-end: 10px;
+  }
+}
+
+@supports not (position-area: block-start) {
+  [popover].speed-popover {
+    position: fixed;
+    inset: auto 16px 76px auto;
+    margin: 0;
+  }
+}
+
+.speed-card {
+  width: 288px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px 13px;
+  border-radius: 14px;
+  border: 1px solid light-dark(rgba(43, 35, 25, 0.12), rgba(255, 255, 255, 0.1));
+  background: light-dark(#fffdf9, #1d1e22);
+  box-shadow: var(--shadow-dialog);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.speed-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.speed-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.speed-tab {
+  position: relative;
+  flex: none;
+  padding: 5px 9px 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ink-muted);
+  background: transparent;
+  border-radius: 6px 6px 0 0;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.speed-tab:hover {
+  color: var(--ink-primary);
+  background: light-dark(rgba(43, 35, 25, 0.04), rgba(255, 255, 255, 0.05));
+}
+
+.speed-tab[aria-selected="true"] {
+  color: var(--ink-primary);
+}
+
+.speed-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px 0;
+  border-block-end: 2px solid var(--good);
+}
+
+.speed-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.speed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.speed-row-label {
+  color: var(--ink-muted);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.speed-row-value {
+  color: var(--ink-primary);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.speed-more-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid light-dark(rgba(43, 35, 25, 0.14), rgba(255, 255, 255, 0.14));
+  background: light-dark(rgba(43, 35, 25, 0.03), rgba(255, 255, 255, 0.03));
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  font-weight: 550;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.speed-more-btn:hover,
+.speed-more-btn:focus-visible {
+  border-color: light-dark(#3b82f6, #60a5fa);
+  background: light-dark(rgba(59, 130, 246, 0.07), rgba(96, 165, 250, 0.1));
+}
+
+.speed-divider {
+  height: 1px;
+  background: light-dark(rgba(43, 35, 25, 0.1), rgba(255, 255, 255, 0.08));
 }

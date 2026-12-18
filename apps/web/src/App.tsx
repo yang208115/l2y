@@ -191,6 +191,7 @@ function Session({
     lastOutcome,
     taskUpdateSeq,
     usageUpdateSeq,
+    liveSpeed,
   } = useSession(
     room?.id,
     onRoom,
@@ -202,7 +203,7 @@ function Session({
   );
   const [transientOutcome, setTransientOutcome] = useState<SessionOutcome | null>(null);
   const [drawer, setDrawer] = useState<Artifact | true>();
-  const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
+  const [sessionSettingsTarget, setSessionSettingsTarget] = useState<'default' | 'stats' | null>(null);
   const [handoffActing, setHandoffActing] = useState(false);
   const [workbenchOpenRequest, setWorkbenchOpenRequest] = useState<WorkbenchOpenRequest | null>(null);
   const workbenchRequestSeqRef = useRef(0);
@@ -214,7 +215,7 @@ function Session({
 
   useEffect(() => {
     setRestoreDraft(undefined);
-    setSessionSettingsOpen(false);
+    setSessionSettingsTarget(null);
     setHandoffActing(false);
     setWorkbenchOpenRequest(null);
   }, [room?.id]);
@@ -417,7 +418,7 @@ function Session({
         artifactCount={artifacts.length}
         onOpenArtifacts={() => setDrawer(true)}
         onOpenCollaborators={() => onSettings('Collaborators')}
-        onOpenSessionSettings={() => setSessionSettingsOpen(true)}
+        onOpenSessionSettings={() => setSessionSettingsTarget('default')}
         workbenchOpen={workbenchOpen}
         onToggleWorkbench={onToggleWorkbench}
       />
@@ -574,8 +575,10 @@ function Session({
         empty={loaded && !messages.length && !streaming}
         artifacts={artifacts}
         onSettings={() => onSettings('Personas')}
-        onOpenSessionSettings={() => setSessionSettingsOpen(true)}
+        onOpenSessionSettings={() => setSessionSettingsTarget('stats')}
         contextRefreshSeq={usageUpdateSeq + messages.length}
+        statsRefreshSeq={usageUpdateSeq + taskUpdateSeq + messages.length}
+        liveSpeed={liveSpeed}
         onOpenAgents={() => onSettings('Agents')}
         onOpenSkills={() => onSettings('Skills')}
         onOpenMcp={() => onSettings('MCP')}
@@ -692,16 +695,17 @@ function Session({
         />
       )}
 
-      {sessionSettingsOpen && (
+      {sessionSettingsTarget && (
         <SessionSettingsModal
           room={room}
           workspacePath={workspacePath}
           persona={persona}
           personas={personas}
           defaultPersonaId={defaultPersonaId}
-          refreshKey={taskUpdateSeq}
-          onClose={() => setSessionSettingsOpen(false)}
           approvalMode={approvalMode}
+          refreshKey={taskUpdateSeq + usageUpdateSeq}
+          initialSection={sessionSettingsTarget === 'stats' ? 'stats' : undefined}
+          onClose={() => setSessionSettingsTarget(null)}
           onBind={onBind}
           onRename={onRename}
           onSelectPersona={onSelectPersona}

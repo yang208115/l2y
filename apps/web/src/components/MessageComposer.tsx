@@ -20,6 +20,7 @@ import {
   type BtwState,
   type CodexCapabilities,
   type CustomAgent,
+  type LiveSpeedReading,
   type Persona,
   type QueuedMessage,
   type ReasoningEffort,
@@ -71,6 +72,7 @@ import type { LocalFilePreviewOutcome } from './MarkdownContent.js';
 import { PersonaPicker } from './PersonaPicker.js';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel.js';
 import { ReasoningSlider } from './ReasoningSlider.js';
+import { SessionSpeedPopover } from './SessionSpeedPopover.js';
 
 interface Props {
   room?: Room;
@@ -100,6 +102,8 @@ interface Props {
   onSettings: () => void;
   onOpenSessionSettings?: () => void;
   contextRefreshSeq?: number;
+  statsRefreshSeq?: number;
+  liveSpeed?: LiveSpeedReading | null;
   onOpenAgents?: () => void;
   onOpenSkills?: () => void;
   onOpenMcp?: () => void;
@@ -239,6 +243,8 @@ export function MessageComposer({
   onSettings,
   onOpenSessionSettings,
   contextRefreshSeq = 0,
+  statsRefreshSeq,
+  liveSpeed = null,
   onOpenAgents,
   onOpenSkills,
   onOpenMcp,
@@ -1090,6 +1096,16 @@ export function MessageComposer({
                 participants={participants}
                 refreshSeq={contextRefreshSeq}
                 onOpenSessionStats={onOpenSessionSettings}
+              />
+
+              <SessionSpeedPopover
+                roomId={room?.id}
+                activeAgent={activeAgent}
+                runningAgent={runningAgent}
+                participants={participants}
+                refreshSeq={statsRefreshSeq ?? contextRefreshSeq}
+                liveSpeed={liveSpeed}
+                onOpenMoreStats={onOpenSessionSettings}
               />
 
               <button

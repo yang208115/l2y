@@ -73,6 +73,73 @@ export function formatExactNumber(count: number): string {
 }
 
 /**
+ * Formats a decode speed in tokens per second (e.g., 150.6 tok/s, ~142.3 tok/s).
+ */
+export function formatSpeedTokPerSec(
+  speed?: number,
+  options?: { approximate?: boolean; empty?: string },
+): string {
+  if (speed === undefined || !Number.isFinite(speed) || speed <= 0) {
+    return options?.empty ?? '—';
+  }
+  const prefix = options?.approximate ? '~' : '';
+  return `${prefix}${speed.toFixed(1)} tok/s`;
+}
+
+/**
+ * Formats a millisecond duration compactly (e.g., 0s, 5s, 1m 15s, 1h 5m).
+ */
+export function formatDurationCompact(ms?: number): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return '—';
+  const rounded = Math.round(ms);
+  if (rounded === 0) return '0s';
+  if (rounded < 100) return '<0.1s';
+  if (rounded < 1000) return `${(rounded / 1000).toFixed(1)}s`;
+  const totalSec = Math.round(rounded / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (totalMin < 60) {
+    return remSec > 0 ? `${totalMin}m ${remSec}s` : `${totalMin}m`;
+  }
+  const hours = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
+}
+
+/**
+ * Formats a latency measurement (e.g. TTFT) matching `agy-powertools`:
+ * `< 1000ms` -> `XXXms`, `< 10s` -> `X.Xs` (stripping `.0`), `>= 10s` -> compact duration.
+ */
+export function formatLatencyMs(ms?: number): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return '—';
+  const num = Math.max(0, ms);
+  if (num < 1000) return `${Math.round(num)}ms`;
+  if (num < 10_000) {
+    return `${(num / 1000).toFixed(1).replace(/\.0$/, '')}s`;
+  }
+  return formatDurationCompact(num);
+}
+
+/**
+ * Formats an equivalent API USD cost (e.g., $0.36, <$0.01, or — when unknown).
+ */
+export function formatUsdCost(usd?: number): string {
+  if (usd === undefined || !Number.isFinite(usd) || usd < 0) return '—';
+  if (usd === 0) return '$0.00';
+  if (usd < 0.005) return '<$0.01';
+  return `$${usd.toFixed(2)}`;
+}
+
+/**
+ * Formats a percentage with one decimal place or — when unavailable.
+ */
+export function formatPercentOneDecimal(pct?: number): string {
+  if (pct === undefined || !Number.isFinite(pct) || pct < 0) return '—';
+  return `${Math.min(100, Math.max(0, pct)).toFixed(1)}%`;
+}
+
+/**
  * Extracts the leaf folder name from a POSIX or Windows workspace path.
  */
 export function folderName(path: string): string {
