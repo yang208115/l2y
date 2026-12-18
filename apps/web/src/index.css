@@ -1044,22 +1044,6 @@
   flex-shrink: 0;
 }
 
-.notice-strip-action {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
-  background: transparent;
-  color: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.notice-strip-action:hover {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-}
-
 /* Timeline */
 .timeline-wrap {
   position: relative;

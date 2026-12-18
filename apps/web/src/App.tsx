@@ -731,7 +731,6 @@ export default function App() {
   const [utilityAiStatus, setUtilityAiStatus] = useState<UtilityAiSettingsStatus>();
   const [online, setOnline] = useState(false);
   const [error, setError] = useState('');
-  const [errorRoomId, setErrorRoomId] = useState<string>();
   const [errorSeq, setErrorSeq] = useState(0);
   const [petSignal, setPetSignal] = useState<PetSessionSignal>({
     mood: 'idle',
@@ -776,11 +775,9 @@ export default function App() {
   ).slice(0, 6);
   const clearError = useCallback(() => {
     setError('');
-    setErrorRoomId(undefined);
   }, []);
   const report = useCallback((err: Error) => {
     setError(err.message);
-    setErrorRoomId((err as ApiRequestError).conflictRoomId);
     setErrorSeq((n) => n + 1);
   }, []);
   const handlePetSignal = useCallback((next: PetSessionSignal) => {
@@ -1241,15 +1238,6 @@ export default function App() {
           <div role="alert" className="notice-strip error">
             <span>{error}</span>
             <div className="notice-strip-actions">
-              {errorRoomId && errorRoomId !== activeId && rooms.some((r) => r.id === errorRoomId) && (
-                <button
-                  type="button"
-                  className="notice-strip-action"
-                  onClick={() => select(errorRoomId)}
-                >
-                  前往该会话
-                </button>
-              )}
               <button
                 type="button"
                 className="icon-btn"

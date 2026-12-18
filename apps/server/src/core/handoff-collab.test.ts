@@ -302,7 +302,7 @@ test('Personal adapter distinguishes user, personal, codex, agy identities, forw
   assert.equal(priorHistoryTexts.some((txt) => txt.includes('AGY 审查通过')), false);
 });
 
-test('handoff failures (disabled agent, depth limit, lock conflict) emit user-visible feedback without failing completed parent task and prevent duplicate dispatch', async (t) => {
+test('handoff failures (disabled agent, depth limit, invalid workspace) emit user-visible feedback, concurrent workspace handoffs succeed, and duplicate dispatch is prevented', async (t) => {
   const { repos, adapters, hub, workspacePath, bus } = createCollabFixture(t, 1);
 
   // 1. Disabled peer feedback + parent task stays completed
@@ -342,7 +342,7 @@ test('handoff failures (disabled agent, depth limit, lock conflict) emit user-vi
   const depthMsgs = repos.messages.listByRoom(depthRoom.id);
   assert.ok(depthMsgs.some((m) => m.senderType === 'system' && m.content.includes('maxHandoffs limit')));
 
-  // 3. Workspace lock conflict on handoff dispatch emits user-visible feedback & keeps upstream completed
+  // 3. Concurrent handoff dispatch on the same workspace succeeds while another room runs, and invalid workspace emits user-visible feedback
   const room1 = repos.rooms.create(
     { title: 'PersonalToAgy', workspacePath, participants: ['personal', 'agy'] },
     'default-personal',
@@ -382,17 +382,17 @@ test('handoff failures (disabled agent, depth limit, lock conflict) emit user-vi
   const eventsRoom1: RoomStreamEvent[] = [];
   bus.subscribe(room1.id, (e) => eventsRoom1.push(e));
 
-  // Complete an upstream Personal task in room1 (using a separate sub-workspace or before room2 locks).
+  // Complete an upstream Personal task in room1.
   const { task: personalTask } = hub.dispatchMessage(room1.id, { content: '先分析一下', inputArtifactIds: [] });
   await t.waitFor(() => assert.equal(hub.isRoomBusy(room1.id), false));
   assert.equal(repos.tasks.getById(personalTask.id)?.status, 'completed');
   const upstreamMsg = repos.messages.listByRoom(room1.id).at(-1)!;
 
-  // Lock workspace via room2, then attempt handoff dispatch in room1 -> must emit user-visible lock conflict feedback.
+  // Hold workspace active via room2, then dispatch handoff in room1 on the same workspace -> must succeed concurrently.
   const { task: holderTask } = hub.dispatchMessage(room2.id, { content: '@agy hold workspace', inputArtifactIds: [] });
   await holderReady;
 
-  const conflictTask = hub.dispatchHandoffTask(room1.id, {
+  const concurrentTask = hub.dispatchHandoffTask(room1.id, {
     sourceTaskId: personalTask.id,
     sourceMessageId: upstreamMsg.id,
     sourceAgent: 'personal',
@@ -402,18 +402,47 @@ test('handoff failures (disabled agent, depth limit, lock conflict) emit user-vi
     artifactIds: [],
     depth: 1,
   });
-  assert.equal(conflictTask, undefined);
-  assert.equal(repos.tasks.getById(personalTask.id)?.status, 'completed');
-  assert.ok(
-    repos.messages.listByRoom(room1.id).some(
-      (m) => m.senderType === 'system' && m.content.includes('Handoff failed (personal -> @agy)'),
-    ),
-  );
+  assert.ok(concurrentTask);
+  assert.equal(hub.isRoomBusy(room2.id), true);
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room1.id), false));
+  assert.equal(repos.tasks.getById(concurrentTask.id)?.status, 'completed');
+  assert.equal(hub.isRoomBusy(room2.id), true);
 
   // Release holder
   releaseHolder();
   await hub.cancelTask(holderTask.id);
   await t.waitFor(() => assert.equal(hub.isRoomBusy(room2.id), false));
+
+  // Invalid/deleted workspace during handoff emits user-visible feedback & keeps upstream completed.
+  const removableDir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-handoff-bad-ws-'));
+  t.after(() => fs.rmSync(removableDir, { recursive: true, force: true }));
+  const brokenRoom = repos.rooms.create(
+    { title: 'BrokenWorkspace', workspacePath: removableDir, participants: ['personal', 'agy'] },
+    'default-personal',
+  );
+  const { task: brokenUpstream } = hub.dispatchMessage(brokenRoom.id, { content: '分析目录', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(brokenRoom.id), false));
+  assert.equal(repos.tasks.getById(brokenUpstream.id)?.status, 'completed');
+  const brokenUpstreamMsg = repos.messages.listByRoom(brokenRoom.id).at(-1)!;
+  fs.rmSync(removableDir, { recursive: true, force: true });
+
+  const failedHandoffTask = hub.dispatchHandoffTask(brokenRoom.id, {
+    sourceTaskId: brokenUpstream.id,
+    sourceMessageId: brokenUpstreamMsg.id,
+    sourceAgent: 'personal',
+    targetAgent: 'agy',
+    instruction: '请改代码',
+    contextMessageIds: [brokenUpstreamMsg.id],
+    artifactIds: [],
+    depth: 1,
+  });
+  assert.equal(failedHandoffTask, undefined);
+  assert.equal(repos.tasks.getById(brokenUpstream.id)?.status, 'completed');
+  assert.ok(
+    repos.messages.listByRoom(brokenRoom.id).some(
+      (m) => m.senderType === 'system' && m.content.includes('Handoff failed (personal -> @agy)'),
+    ),
+  );
 
   // 4. Duplicate handoff dispatch for the same sourceTaskId + sourceMessageId is ignored
   const cleanRoom = repos.rooms.create(

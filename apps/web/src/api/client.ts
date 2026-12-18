@@ -66,7 +66,6 @@ import type {
 export interface ApiRequestError extends Error {
   code?: string;
   status?: number;
-  conflictRoomId?: string;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -83,13 +82,6 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     const error = new Error(message) as ApiRequestError;
     error.status = res.status;
     if (typeof data.code === 'string') error.code = data.code;
-    if (
-      data.conflict
-      && typeof data.conflict === 'object'
-      && typeof (data.conflict as Record<string, unknown>).roomId === 'string'
-    ) {
-      error.conflictRoomId = (data.conflict as Record<string, unknown>).roomId as string;
-    }
     throw error;
   }
   return data as T;

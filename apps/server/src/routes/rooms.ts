@@ -19,7 +19,6 @@ import { inferMimeType, type ArtifactStore } from '../core/artifacts.js';
 import { ContextAnalysisService } from '../core/context-analysis.js';
 import type { RoomEventBus } from '../core/events.js';
 import type { RoomHub } from '../core/hub.js';
-import { WorkspaceLockError } from '../core/workspace-lock.js';
 import { hydrateLegacyPlanExitMessages, type Repositories } from '../db/repos.js';
 import { resolveWorkspacePath } from './workspaces.js';
 
@@ -32,29 +31,7 @@ function isUploadedFile(value: unknown): value is File {
   );
 }
 
-function workspaceConflictBody(error: WorkspaceLockError) {
-  return {
-    error: error.message,
-    code: error.code,
-    ...(error.conflict
-      ? {
-          conflict: {
-            taskId: error.conflict.taskId,
-            roomId: error.conflict.roomId,
-            roomTitle: error.conflict.roomTitle,
-            agent: error.conflict.agent,
-            agentLabel: error.conflict.agentLabel,
-            workspacePath: error.conflict.requestedPath,
-          },
-        }
-      : {}),
-  };
-}
-
 function queueErrorStatus(error: unknown): 400 | 404 | 409 {
-  if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
-    return 409;
-  }
   const msg = error instanceof Error ? error.message : String(error);
   if (msg.includes('not found')) return 404;
   if (
@@ -189,9 +166,6 @@ export function createRoomRoutes(
       const result = hub.dispatchMessage(roomId, parsed);
       return c.json(result, 201);
     } catch (error) {
-      if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
-        return c.json(workspaceConflictBody(error), 409);
-      }
       const msg = error instanceof Error ? error.message : String(error);
       const status = msg.includes('not found') ? 404 : 400;
       return c.json({ error: msg }, status);
@@ -224,9 +198,6 @@ export function createRoomRoutes(
       const result = hub.editAndResendMessage(roomId, messageId, parsed);
       return c.json(result, 201);
     } catch (error) {
-      if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
-        return c.json(workspaceConflictBody(error), 409);
-      }
       const msg = error instanceof Error ? error.message : String(error);
       const status = msg.includes('not found')
         ? 404
@@ -294,9 +265,6 @@ export function createRoomRoutes(
       const result = hub.enqueueMessage(roomId, parsed);
       return c.json(result, 201);
     } catch (error) {
-      if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
-        return c.json(workspaceConflictBody(error), 409);
-      }
       const msg = error instanceof Error ? error.message : String(error);
       return c.json({ error: msg }, queueErrorStatus(error));
     }
@@ -335,9 +303,6 @@ export function createRoomRoutes(
       const result = await hub.sendQueuedMessageNow(roomId, queuedId);
       return c.json(result, 201);
     } catch (error) {
-      if (error instanceof WorkspaceLockError && error.code === 'LOCK_CONFLICT') {
-        return c.json(workspaceConflictBody(error), 409);
-      }
       const msg = error instanceof Error ? error.message : String(error);
       return c.json({ error: msg }, queueErrorStatus(error));
     }

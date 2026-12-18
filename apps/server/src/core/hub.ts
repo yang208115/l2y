@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   advanceDraft,
@@ -54,18 +55,35 @@ import {
 import type { RoomEventBus } from './events.js';
 import { resolveMaxHandoffs } from './provider-settings.js';
 import { shouldSkipAutoTranslation, type UtilityAiService } from './utility-ai.js';
-import { WorkspaceLockError, WorkspaceLockManager } from './workspace-lock.js';
 
 export type SendQueuedNowResult =
   | { mode: 'steered'; userMessage: ChatMessage; task: Task }
   | { mode: 'dispatched'; userMessage: ChatMessage; task: Task }
   | { mode: 'interrupted_and_dispatched'; userMessage: ChatMessage; task: Task };
 
-function formatLockAgentLabel(agent: AgentKind, customAgent?: CustomAgent): string {
-  if (customAgent) return customAgent.name;
-  if (agent === 'codex') return 'Codex';
-  if (agent === 'agy') return 'Agy';
-  return '个人助手';
+function assertWorkspaceDirectory(workspacePath: string): void {
+  const trimmed = workspacePath.trim();
+  if (!trimmed) {
+    throw new Error('Workspace path cannot be empty.');
+  }
+  const resolved = path.resolve(trimmed);
+  let canonical: string;
+  try {
+    canonical = fs.realpathSync(resolved);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Workspace path does not exist or cannot be resolved: ${resolved} (${detail})`);
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(canonical);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Workspace path cannot be inspected: ${resolved} (${detail})`);
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`Workspace path is not a directory: ${resolved}`);
+  }
 }
 
 const MAX_TASK_ERROR_CHARS = 1000;
@@ -157,7 +175,6 @@ interface RunningTaskHandle {
 export class RoomHub {
   private readonly runningTasks = new Map<string, RunningTaskHandle>();
   private readonly activeRoomIds = new Set<string>();
-  private readonly workspaceLocks = new WorkspaceLockManager();
   private readonly dispatchedHandoffs = new Set<string>();
   private readonly suppressAutoDrainRooms = new Set<string>();
   private readonly sendNowInFlightRooms = new Set<string>();
@@ -714,12 +731,7 @@ export class RoomHub {
     const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
     const taskId = crypto.randomUUID();
     if (normalizedWorkspace) {
-      this.workspaceLocks.acquire(normalizedWorkspace, taskId, {
-        roomId: room.id,
-        roomTitle: room.title,
-        agent: targetAgent,
-        agentLabel: formatLockAgentLabel(targetAgent, customAgent),
-      });
+      assertWorkspaceDirectory(normalizedWorkspace);
     }
     this.activeRoomIds.add(roomId);
 
@@ -750,7 +762,6 @@ export class RoomHub {
       }, { steerId: userMessage.id });
       this.bus.emit(roomId, { type: 'task_updated', task });
     } catch (error) {
-      this.workspaceLocks.release(taskId);
       this.activeRoomIds.delete(roomId);
       throw error;
     }
@@ -781,12 +792,7 @@ export class RoomHub {
     const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
     const taskId = crypto.randomUUID();
     if (normalizedWorkspace) {
-      this.workspaceLocks.acquire(normalizedWorkspace, taskId, {
-        roomId: room.id,
-        roomTitle: room.title,
-        agent: targetAgent,
-        agentLabel: formatLockAgentLabel(targetAgent, customAgent),
-      });
+      assertWorkspaceDirectory(normalizedWorkspace);
     }
     this.activeRoomIds.add(roomId);
 
@@ -812,7 +818,6 @@ export class RoomHub {
         const title = Array.from(rawTitle || '新对话').slice(0, 28).join('');
         const updated = this.repos.rooms.update(roomId, { title }, { titleSource: 'first_message' });
         if (updated) {
-          this.workspaceLocks.updateMetadata(taskId, { roomTitle: updated.title });
           this.bus.emit(roomId, { type: 'room_updated', room: updated });
         }
       } else {
@@ -843,7 +848,6 @@ export class RoomHub {
 
       this.bus.emit(roomId, { type: 'task_updated', task });
     } catch (error) {
-      this.workspaceLocks.release(taskId);
       this.activeRoomIds.delete(roomId);
       throw error;
     }
@@ -957,7 +961,7 @@ export class RoomHub {
     handle.controller.abort();
     this.approvals.denyAllForTask(taskId);
     await this.adapters.get(task.agent).cancel(taskId);
-    // Let the runner flush partial output, capture changes, and release its workspace lock.
+    // Let the runner flush partial output, capture changes, and clear room active state.
     await (handle.done ?? handle.run?.catch(() => {}));
 
     const updated = this.repos.tasks.updateIfNonTerminal(taskId, {
@@ -1365,7 +1369,6 @@ export class RoomHub {
                 { titleSource: 'ai' },
               );
               if (updatedRoom) {
-                this.workspaceLocks.updateMetadata(taskId, { roomTitle: updatedRoom.title });
                 this.bus.emit(task.roomId, { type: 'room_updated', room: updatedRoom });
               }
             }
@@ -1779,7 +1782,6 @@ export class RoomHub {
         uncertain = true;
         console.error('[l2y-server] Task finalization failed:', error);
       } finally {
-        this.workspaceLocks.release(taskId);
         this.runningTasks.delete(taskId);
         this.activeRoomIds.delete(task.roomId);
         resolveDone?.();
@@ -1844,7 +1846,7 @@ export class RoomHub {
     }
 
     const nextTaskId = crypto.randomUUID();
-    let lockAcquired = false;
+    let roomMarkedActive = false;
     try {
       const room = this.repos.rooms.getById(roomId);
       if (!room) return undefined;
@@ -1930,15 +1932,10 @@ export class RoomHub {
       }
 
       if (normalizedWorkspace) {
-        this.workspaceLocks.acquire(normalizedWorkspace, nextTaskId, {
-          roomId: room.id,
-          roomTitle: room.title,
-          agent: handoff.targetAgent,
-          agentLabel: formatLockAgentLabel(handoff.targetAgent),
-        });
-        lockAcquired = true;
+        assertWorkspaceDirectory(normalizedWorkspace);
       }
       this.activeRoomIds.add(roomId);
+      roomMarkedActive = true;
 
       const existingSessionId = this.repos.tasks.getLatestExternalSessionId(
         roomId,
@@ -1985,8 +1982,7 @@ export class RoomHub {
       void this.executeTask(nextTask, { handoffDepth: scopedHandoff.depth });
       return nextTask;
     } catch (error) {
-      if (lockAcquired) this.workspaceLocks.release(nextTaskId);
-      this.activeRoomIds.delete(roomId);
+      if (roomMarkedActive) this.activeRoomIds.delete(roomId);
       const reason = error instanceof Error ? error.message : String(error);
       this.emitSystemFeedback(
         roomId,
@@ -2415,9 +2411,6 @@ export class RoomHub {
       const updated = this.repos.rooms.update(roomId, { title }, { titleSource: 'ai' });
       if (!updated) {
         throw new Error(`Room not found: ${roomId}`);
-      }
-      if (activeTaskId) {
-        this.workspaceLocks.updateMetadata(activeTaskId, { roomTitle: updated.title });
       }
       this.bus.emit(roomId, { type: 'room_updated', room: updated });
       this.bus.emit(roomId, {

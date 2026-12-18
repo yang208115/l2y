@@ -17,7 +17,7 @@
 4. **Safety Boundaries, Crash Recovery & Unified Approval Gate**
    - Read-only local inspection is fast and frictionless; state-mutating operations (`write_file`, `run_command`, Codex `PermissionRequest`, ACP `session/request_permission`) all funnel into a single `ApprovalGate` with atomic SQLite idempotency (`pending` -> single terminal state).
    - On server startup, `InstanceLock` ensures another active server process is not sharing the same DB before `recoverInterruptedState()` atomically converges leftover `queued`/`running`/`waiting_approval` tasks to `failed` and pending approvals to `denied`, preserving history, artifacts, and `externalSessionId`.
-   - Every room binds to a user-specified `workspacePath`, protected by `WorkspaceLockManager` using canonical `realpathSync` and bidirectional parent/child overlap detection.
+   - Every room binds to a user-specified `workspacePath` (validated as an existing directory on dispatch), and multiple rooms can run concurrently on the same workspace.
 
 ---
 
@@ -35,7 +35,7 @@ flowchart TB
 
     subgraph Server["apps/server (Node 22 + Hono + SSE)"]
         API["REST API + Room SSE Stream"]
-        Hub["RoomHub (Message Routing, Task Lifecycle, Write Lock)"]
+        Hub["RoomHub (Message Routing, Task Lifecycle)"]
         ApprovalGate["ApprovalGate (Pending Promises + Timeout)"]
         ArtifactStore["ArtifactStore (Disk Persistence + Git Diff Extractor)"]
         HookEndpoint["POST /internal/hooks/codex"]
@@ -169,7 +169,7 @@ Events emitted via `ctx.emit(event)` (`AgentEvent`):
 ## 7. Workspace, Concurrency & Artifact Attribution Guardrails
 
 - Rooms do not enforce automatic `git worktree` creation in MVP; the user explicitly sets `workspacePath` per room.
-- `RoomHub` uses `WorkspaceLockManager` to synchronously canonicalize `workspacePath` via `fs.realpathSync` and enforce bidirectional parent/child exclusion (including symlinks, while allowing disjoint sibling paths such as `/repo` and `/repo-other`). Invalid/unresolvable paths throw immediately and never bypass locking.
+- `RoomHub` synchronously validates `workspacePath` is an existing directory via `fs.realpathSync` on dispatch (throwing immediately on invalid/unresolvable paths), while allowing multiple rooms to run concurrently on the same, symlinked, or nested directories; single-room execution remains serialized per room.
 - Before execution, `ArtifactStore.snapshotWorkspace` captures an isolated baseline without mutating `.git/index`, `HEAD`, or `.git/objects`:
   - **Git repositories** (including unborn `HEAD` and subdirectory workspaces): writes a baseline tree snapshot using a temporary `GIT_INDEX_FILE` and temporary `GIT_OBJECT_DIRECTORY` (with `GIT_ALTERNATE_OBJECT_DIRECTORIES` pointing read-only at the repo objects). At capture time, a second isolated tree snapshot is diffed via `git diff-tree -r -M --relative` against the baseline tree, accurately capturing task-window incremental edits, staged/unstaged/untracked changes, renames, deletions, and in-task commits while excluding pre-existing user changes and paths outside a subdirectory workspace.
   - **Sensitive/oversized/non-Git handling**: sensitive files (`.env`, `.env.*` except examples, keys/certs) are redacted and hashed without exposing secrets; files > 2 MiB are fingerprinted safely; symlinks and binaries are handled without reading arbitrary targets; non-Git workspaces safely degrade to bounded `file_snapshot` diffs (or `undefined` when unchanged/over file limits). Temp snapshot directories are always cleaned up in `finally` blocks.

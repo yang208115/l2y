@@ -47,7 +47,7 @@ export class Continuations {
 }
 
 // The adapter finishes its delivery receipts on exit. Never let a broken receipt
-// hold the workspace lock forever, or treat an unknown delivery as safe to replay.
+// hold the room busy forever, or treat an unknown delivery as safe to replay.
 export class SteerReceipts {
   private readonly receipts: Promise<void>[] = [];
   private readonly missed: string[] = [];

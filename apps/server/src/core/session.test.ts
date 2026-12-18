@@ -1833,20 +1833,23 @@ test('queue routes handle idle immediate dispatch, edit validation/mentions, del
   await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
 });
 
-test('POST send-now cancels active task without draining others, promotes item, and restores position on lock conflict', async (t) => {
+test('POST send-now cancels active task without draining others, promotes item, and restores position on dispatch failure', async (t) => {
   const { repos, adapters, hub, app, workspacePath } = setup(t);
+  const disposableWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-disposable-ws-'));
+  t.after(() => fs.rmSync(disposableWorkspace, { recursive: true, force: true }));
+
   const roomA = repos.rooms.create(
     { title: 'RoomA', workspacePath, participants: ['agy'] },
     'default-personal',
   );
-  const roomB = repos.rooms.create(
-    { title: 'RoomB', workspacePath, participants: ['agy'] },
+  const roomDisposable = repos.rooms.create(
+    { title: 'RoomDisposable', workspacePath: disposableWorkspace, participants: ['agy'] },
     'default-personal',
   );
 
   let holdFirstResolve: (() => void) | undefined;
   let holdSecondResolve: (() => void) | undefined;
-  let holdRoomBResolve: (() => void) | undefined;
+  let holdDisposableResolve: (() => void) | undefined;
   const executionOrder: string[] = [];
 
   adapters.register({
@@ -1855,7 +1858,7 @@ test('POST send-now cancels active task without draining others, promotes item, 
     cancel: async () => {
       holdFirstResolve?.();
       holdSecondResolve?.();
-      holdRoomBResolve?.();
+      holdDisposableResolve?.();
     },
     run: async ({ task, signal, emit }) => {
       executionOrder.push(task.prompt);
@@ -1871,9 +1874,9 @@ test('POST send-now cancels active task without draining others, promotes item, 
         });
         if (signal.aborted) return;
       }
-      if (task.prompt === '@agy room-b-lock') {
+      if (task.prompt === '@agy disposable-hold') {
         await new Promise<void>((resolve) => {
-          holdRoomBResolve = resolve;
+          holdDisposableResolve = resolve;
         });
         return;
       }
@@ -1923,51 +1926,43 @@ test('POST send-now cancels active task without draining others, promotes item, 
   });
   assert.deepEqual(executionOrder, ['@agy initial-hold', 'second queued', 'first queued']);
 
-  // 2. Restore original position if send-now fails due to workspace lock held by RoomB
-  const { task: cancelHold } = hub.dispatchMessage(roomA.id, {
-    content: '@agy initial-hold',
+  // 2. Restore original position if send-now fails due to missing workspace directory
+  const { task: cancelHold } = hub.dispatchMessage(roomDisposable.id, {
+    content: '@agy disposable-hold',
     inputArtifactIds: [],
   });
-  await t.waitFor(() => assert.ok(executionOrder.length === 4));
+  await t.waitFor(() => assert.ok(holdDisposableResolve !== undefined));
   const p1 = ((await (
-    await app.request(`/api/rooms/${roomA.id}/queue`, {
+    await app.request(`/api/rooms/${roomDisposable.id}/queue`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ content: 'lock-first', targetAgent: 'agy', inputArtifactIds: [] }),
+      body: JSON.stringify({ content: 'fail-first', targetAgent: 'agy', inputArtifactIds: [] }),
     })
   ).json()) as { queuedMessage: { id: string } }).queuedMessage;
   const p2 = ((await (
-    await app.request(`/api/rooms/${roomA.id}/queue`, {
+    await app.request(`/api/rooms/${roomDisposable.id}/queue`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ content: 'lock-second', targetAgent: 'agy', inputArtifactIds: [] }),
+      body: JSON.stringify({ content: 'fail-second', targetAgent: 'agy', inputArtifactIds: [] }),
     })
   ).json()) as { queuedMessage: { id: string } }).queuedMessage;
 
   await hub.cancelTask(cancelHold.id);
-  await t.waitFor(() => assert.equal(hub.isRoomBusy(roomA.id), false));
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(roomDisposable.id), false));
 
-  // RoomB acquires workspace lock
-  const { task: roomBTask } = hub.dispatchMessage(roomB.id, {
-    content: '@agy room-b-lock',
-    inputArtifactIds: [],
-  });
-  await t.waitFor(() => assert.ok(holdRoomBResolve !== undefined));
+  fs.rmSync(disposableWorkspace, { recursive: true, force: true });
 
-  const conflictRes = await app.request(`/api/rooms/${roomA.id}/queue/${p1.id}/send-now`, {
+  const failRes = await app.request(`/api/rooms/${roomDisposable.id}/queue/${p1.id}/send-now`, {
     method: 'POST',
   });
-  assert.equal(conflictRes.status, 409);
+  assert.equal(failRes.status, 400);
   assert.deepEqual(
-    hub.listQueuedMessages(roomA.id).map((q) => [q.id, q.content]),
+    hub.listQueuedMessages(roomDisposable.id).map((q) => [q.id, q.content]),
     [
-      [p1.id, 'lock-first'],
-      [p2.id, 'lock-second'],
+      [p1.id, 'fail-first'],
+      [p2.id, 'fail-second'],
     ],
   );
-
-  await hub.cancelTask(roomBTask.id);
-  await t.waitFor(() => assert.equal(hub.isRoomBusy(roomB.id), false));
 });
 
 test('POST send-now uses native adapter steering without cancelling active task, handles 409 rejection, cross-agent fallback, and not_delivered safety net', async (t) => {
@@ -3370,4 +3365,107 @@ test('partitionTurnSegments collapses completed execution process and preserves 
   assert.equal(cleanedRes.processSummary?.reportCount, 1);
   assert.equal(cleanedRes.processSummary?.toolCallCount, 1);
   assert.equal(cleanedRes.finalText, '最终结果在这里');
+});
+
+test('multiple rooms can run concurrently on identical, symlinked, and parent/child workspaces while invalid workspaces fail fast', async (t) => {
+  const { repos, adapters, hub, app } = setup(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-concurrent-ws-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const repo = path.join(root, 'repo');
+  const child = path.join(repo, 'packages', 'app');
+  const repoLink = path.join(root, 'repo-link');
+  const regularFile = path.join(root, 'plain.txt');
+  const danglingLink = path.join(root, 'dangling-link');
+  const removableDir = path.join(root, 'removable-dir');
+
+  fs.mkdirSync(child, { recursive: true });
+  fs.mkdirSync(removableDir, { recursive: true });
+  fs.symlinkSync(repo, repoLink, 'dir');
+  fs.writeFileSync(regularFile, 'not a dir');
+  fs.symlinkSync(path.join(root, 'missing-target'), danglingLink, 'dir');
+
+  const roomRepo = repos.rooms.create({ title: 'Repo1', workspacePath: repo, participants: ['agy'] }, 'default-personal');
+  const roomSame = repos.rooms.create({ title: 'Repo2', workspacePath: repo, participants: ['agy'] }, 'default-personal');
+  const roomLink = repos.rooms.create({ title: 'RepoLink', workspacePath: repoLink, participants: ['agy'] }, 'default-personal');
+  const roomChild = repos.rooms.create({ title: 'RepoChild', workspacePath: child, participants: ['agy'] }, 'default-personal');
+
+  const resolvers = new Map<string, () => void>();
+  const startedRooms = new Set<string>();
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async (taskId) => {
+      resolvers.get(taskId)?.();
+    },
+    run: async ({ task, emit, signal }) => {
+      startedRooms.add(task.roomId);
+      await new Promise<void>((resolve) => {
+        resolvers.set(task.id, resolve);
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      if (!signal.aborted) {
+        emit({ type: 'completed', finalText: `done:${task.roomId}` });
+      }
+    },
+  });
+
+  const { task: taskRepo } = hub.dispatchMessage(roomRepo.id, { content: '@agy run repo', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(startedRooms.has(roomRepo.id)));
+
+  const sameRes = await app.request(`/api/rooms/${roomSame.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'run same', targetAgent: 'agy', inputArtifactIds: [] }),
+  });
+  assert.equal(sameRes.status, 201);
+  const { task: taskSame } = (await sameRes.json()) as { task: { id: string } };
+
+  const { task: taskLink } = hub.dispatchMessage(roomLink.id, { content: '@agy run link', inputArtifactIds: [] });
+  const { task: taskChild } = hub.dispatchMessage(roomChild.id, { content: '@agy run child', inputArtifactIds: [] });
+
+  await t.waitFor(() => {
+    assert.ok(startedRooms.has(roomSame.id));
+    assert.ok(startedRooms.has(roomLink.id));
+    assert.ok(startedRooms.has(roomChild.id));
+  });
+
+  assert.equal(hub.isRoomBusy(roomRepo.id), true);
+  assert.equal(hub.isRoomBusy(roomSame.id), true);
+  assert.equal(hub.isRoomBusy(roomLink.id), true);
+  assert.equal(hub.isRoomBusy(roomChild.id), true);
+
+  for (const id of [taskRepo.id, taskSame.id, taskLink.id, taskChild.id]) {
+    resolvers.get(id)?.();
+  }
+
+  await t.waitFor(() => {
+    assert.equal(hub.isRoomBusy(roomRepo.id), false);
+    assert.equal(hub.isRoomBusy(roomSame.id), false);
+    assert.equal(hub.isRoomBusy(roomLink.id), false);
+    assert.equal(hub.isRoomBusy(roomChild.id), false);
+  });
+
+  for (const id of [taskRepo.id, taskSame.id, taskLink.id, taskChild.id]) {
+    assert.equal(repos.tasks.getById(id)?.status, 'completed');
+  }
+
+  // Invalid workspaces (regular file, dangling symlink, deleted dir) fail fast with HTTP 400 and leave no messages/tasks
+  const roomFile = repos.rooms.create({ title: 'BadFile', workspacePath: regularFile, participants: ['agy'] }, 'default-personal');
+  const roomDangling = repos.rooms.create({ title: 'BadLink', workspacePath: danglingLink, participants: ['agy'] }, 'default-personal');
+  const roomDeleted = repos.rooms.create({ title: 'BadDeleted', workspacePath: removableDir, participants: ['agy'] }, 'default-personal');
+  fs.rmSync(removableDir, { recursive: true, force: true });
+
+  for (const badRoom of [roomFile, roomDangling, roomDeleted]) {
+    const res = await app.request(`/api/rooms/${badRoom.id}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'should fail', targetAgent: 'agy', inputArtifactIds: [] }),
+    });
+    assert.equal(res.status, 400);
+    assert.equal(hub.isRoomBusy(badRoom.id), false);
+    assert.equal(repos.messages.listByRoom(badRoom.id).length, 0);
+    assert.equal(repos.tasks.listByRoom(badRoom.id).length, 0);
+  }
 });
