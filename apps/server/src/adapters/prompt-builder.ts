@@ -24,6 +24,7 @@ export const MAX_CUSTOM_AGENT_CHARS = 3000;
 export const MAX_HANDOFF_UPSTREAM_CHARS = 16000;
 
 export interface PersonalInstructionExtras {
+  profileCore?: string;
   skills?: readonly Skill[];
   activatedSkills?: readonly Skill[];
   customAgents?: readonly CustomAgent[];
@@ -48,6 +49,7 @@ export interface BuildAgentPromptOptions {
   roomHistory?: readonly ChatMessage[];
   collaboration?: RoomCollaborationContext;
   handoff?: ResolvedHandoffContext;
+  relevantMemoryBlock?: string;
 }
 
 const INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -349,6 +351,7 @@ export function buildAgentPrompt(
 
 export interface PersonalInstructionSections {
   basePrompt: string;
+  profileCore: string;
   runtimeContext: string;
   memories: string;
   skillsCatalog: string;
@@ -366,6 +369,11 @@ export function buildPersonalInstructionSections(
   const basePrompt = (ctx.customAgent
     ? ctx.customAgent.systemPrompt.trim()
     : ctx.persona?.systemPrompt?.trim()) ?? '';
+
+  // Keep L0 static profile isolated from specialized CustomAgent sub-agents.
+  const profileCore = !ctx.customAgent && extras?.profileCore?.trim()
+    ? extras.profileCore.trim()
+    : '';
 
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   // Keep System Prompt time at date granularity to preserve provider Prompt Cache prefixes.
@@ -497,6 +505,7 @@ export function buildPersonalInstructionSections(
 
   return {
     basePrompt,
+    profileCore,
     runtimeContext,
     memories: memoriesSection,
     skillsCatalog,
@@ -515,6 +524,7 @@ export function buildPersonalInstructions(
   const s = buildPersonalInstructionSections(ctx, memories, now, extras);
   return [
     s.basePrompt,
+    s.profileCore,
     s.runtimeContext,
     s.memories,
     s.skillsCatalog,
@@ -532,7 +542,11 @@ export function buildPersonalUserMessage(
   artifactStore: Pick<ArtifactStore, 'readContent'> & Partial<Pick<ArtifactStore, 'isTextArtifact' | 'readBuffer'>>,
   options?: BuildAgentPromptOptions,
 ): UserModelMessage {
-  const promptText = buildAgentPrompt(prompt, inputArtifacts, artifactStore, options);
+  const basePromptText = buildAgentPrompt(prompt, inputArtifacts, artifactStore, options);
+  const relevantPrefix = options?.relevantMemoryBlock?.trim();
+  const promptText = relevantPrefix
+    ? (basePromptText ? `${relevantPrefix}\n\n${basePromptText}` : relevantPrefix)
+    : basePromptText;
 
   const mediaParts: Array<ImagePart | FilePart> = [];
   if (artifactStore.readBuffer) {
@@ -567,7 +581,10 @@ export function buildPersonalUserMessage(
   };
 }
 
-export function buildPersonalModelMessages(ctx: AdapterRunContext): ModelMessage[] {
+export function buildPersonalModelMessages(
+  ctx: AdapterRunContext,
+  options?: { relevantMemoryBlock?: string },
+): ModelMessage[] {
   const { prompt } = ctx.task;
   const excludeIds = getHandoffMessageIds(ctx.handoff);
   if (ctx.triggerMessageId) excludeIds.add(ctx.triggerMessageId);
@@ -604,6 +621,7 @@ export function buildPersonalModelMessages(ctx: AdapterRunContext): ModelMessage
       currentAgent: 'personal',
       collaboration: ctx.collaboration,
       handoff: ctx.handoff,
+      relevantMemoryBlock: options?.relevantMemoryBlock,
     }),
   );
   return messages;

@@ -8769,7 +8769,9 @@ dialog.session-settings-modal .dialog-head {
   font-size: 10.5px;
   color: var(--ink-muted);
   white-space: nowrap;
-  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .context-row-tokens {

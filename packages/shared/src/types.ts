@@ -12,6 +12,8 @@ import type {
   AgyCapabilitiesSchema,
   AgyModelOptionSchema,
   AgyThoughtLevelOptionSchema,
+  ApplyProfileMemoryPatchInputSchema,
+  ApplyProfileMemoryPatchResultSchema,
   ApprovalRequestSchema,
   ApprovalStatusSchema,
   ArtifactSchema,
@@ -19,6 +21,8 @@ import type {
   AskQuestionItemSchema,
   AskQuestionPromptSchema,
   ChatMessageSchema,
+  CompileSyncPromptInputSchema,
+  CompileSyncPromptResultSchema,
   ContextBreakdownItemSchema,
   ContextCacheBreakdownSchema,
   ContextCategoryKeySchema,
@@ -32,6 +36,7 @@ import type {
   EditMessageInputSchema,
   ExternalSessionBindingSchema,
   ImportMcpJsonInputSchema,
+  ImportProfileMemoryInputSchema,
   ImportSkillInputSchema,
   McpApprovalModeSchema,
   McpServerSchema,
@@ -48,6 +53,19 @@ import type {
   PersonaSchema,
   PlanStepSchema,
   PlanStepStatusSchema,
+  ProfileArchiveSourceSchema,
+  ProfileAtomCategorySchema,
+  ProfileAtomSchema,
+  ProfileAtomUpsertSchema,
+  ProfileBundleValidationSchema,
+  ProfileCapsuleSchema,
+  ProfileCapsuleUpsertSchema,
+  ProfileFileStateSchema,
+  ProfileMemoryPatchSchema,
+  ProfileMemoryProposalSchema,
+  ProfileMemoryStatusSchema,
+  ProfilePathSourceSchema,
+  ProfileValidationIssueSchema,
   ProviderKindSchema,
   ProviderModelOptionSchema,
   ProviderConnectionTestResultSchema,
@@ -57,6 +75,7 @@ import type {
   RoomSessionStatsSchema,
   SettingValueSourceSchema,
   ReasoningEffortSchema,
+  UpdateProfileMemoryConfigInputSchema,
   UpdateProviderSettingsInputSchema,
   ResolveApprovalInputSchema,
   RoomSchema,
@@ -202,3 +221,23 @@ export type AgyCapabilities = z.infer<typeof AgyCapabilitiesSchema>;
 export type UpdateAgyConfigInput = z.infer<typeof UpdateAgyConfigInputSchema>;
 export type AgentEvent = z.infer<typeof AgentEventSchema>;
 export type RoomStreamEvent = z.infer<typeof RoomStreamEventSchema>;
+
+export type ProfileAtomCategory = z.infer<typeof ProfileAtomCategorySchema>;
+export type ProfileCapsule = z.infer<typeof ProfileCapsuleSchema>;
+export type ProfileAtom = z.infer<typeof ProfileAtomSchema>;
+export type ProfileMemoryProposal = z.infer<typeof ProfileMemoryProposalSchema>;
+export type ProfileValidationIssue = z.infer<typeof ProfileValidationIssueSchema>;
+export type ProfileBundleValidation = z.infer<typeof ProfileBundleValidationSchema>;
+export type ProfilePathSource = z.infer<typeof ProfilePathSourceSchema>;
+export type ProfileArchiveSource = z.infer<typeof ProfileArchiveSourceSchema>;
+export type ProfileFileState = z.infer<typeof ProfileFileStateSchema>;
+export type ProfileMemoryStatus = z.infer<typeof ProfileMemoryStatusSchema>;
+export type UpdateProfileMemoryConfigInput = z.infer<typeof UpdateProfileMemoryConfigInputSchema>;
+export type ImportProfileMemoryInput = z.input<typeof ImportProfileMemoryInputSchema>;
+export type ProfileAtomUpsert = z.infer<typeof ProfileAtomUpsertSchema>;
+export type ProfileCapsuleUpsert = z.infer<typeof ProfileCapsuleUpsertSchema>;
+export type ProfileMemoryPatch = z.infer<typeof ProfileMemoryPatchSchema>;
+export type ApplyProfileMemoryPatchInput = z.input<typeof ApplyProfileMemoryPatchInputSchema>;
+export type ApplyProfileMemoryPatchResult = z.infer<typeof ApplyProfileMemoryPatchResultSchema>;
+export type CompileSyncPromptInput = z.input<typeof CompileSyncPromptInputSchema>;
+export type CompileSyncPromptResult = z.infer<typeof CompileSyncPromptResultSchema>;

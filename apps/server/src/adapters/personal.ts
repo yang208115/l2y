@@ -31,6 +31,13 @@ import {
   type UserModelMessage,
 } from 'ai';
 import { resolveProviderSettings } from '../core/provider-settings.js';
+import {
+  formatRelevantMemoryBlock,
+  routeCapsules,
+  type CapsuleRouteResult,
+  type RouteCapsulesParams,
+} from '../core/capsule-router.js';
+import type { ProfileMemoryService } from '../core/profile-memory.js';
 import type {
   ArtifactRepo,
   CustomAgentRepo,
@@ -79,6 +86,8 @@ const CODEX_SUBSCRIPTION_TOOLS = new Set(['web_search', 'web_fetch', 'generate_i
 interface PersonalAgentOptions {
   settings?: SettingsRepo;
   memories?: MemoryRepo;
+  profileMemory?: ProfileMemoryService;
+  capsuleRouter?: (params: RouteCapsulesParams) => Promise<CapsuleRouteResult>;
   skills?: SkillRepo;
   mcpServers?: McpServerRepo;
   mcpManager?: McpManager;
@@ -187,6 +196,7 @@ interface BuildToolsParams {
   ctx: AdapterRunContext;
   effectivePersona: Persona | undefined;
   memories: MemoryRepo | undefined;
+  profileMemory?: ProfileMemoryService;
   siwc?: SiwcAuthManager;
   artifactsRepo?: ArtifactRepo;
   availableSkills: readonly Skill[];
@@ -203,6 +213,7 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
     ctx,
     effectivePersona,
     memories,
+    profileMemory,
     siwc,
     artifactsRepo,
     availableSkills,
@@ -217,12 +228,20 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
   const { task, signal } = ctx;
   const hasWorkspace = Boolean(task.workspacePath?.trim());
   const codexReady = Boolean(siwc?.isCodexReadySync('siwc:active'));
+  const archiveAvailable = Boolean(!isSubAgent && profileMemory?.isArchiveAvailable());
+  const profileEnabled = Boolean(!isSubAgent && profileMemory?.isEnabled());
 
   for (const definition of TOOL_REGISTRY.values()) {
     if (effectivePersona && !effectivePersona.enabledTools.includes(definition.name)) continue;
     if (CODEX_SUBSCRIPTION_TOOLS.has(definition.name) && !codexReady) continue;
     if (definition.scope === 'workspace' && !hasWorkspace) continue;
-    if (definition.category === 'memory' && !memories) continue;
+    if (definition.name === 'search_personal_archive') {
+      if (!archiveAvailable) continue;
+    } else if (definition.name === 'propose_profile_memory') {
+      if (!profileEnabled) continue;
+    } else if (definition.category === 'memory' && !memories) {
+      continue;
+    }
     if (definition.name === 'use_skill' && availableSkills.length === 0) continue;
     if (definition.name === 'delegate_agent' && (isSubAgent || availableCustomAgents.length === 0 || !delegateAgent)) {
       continue;
@@ -241,6 +260,7 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
           toolCallId: execOptions?.toolCallId,
           signal,
           memories,
+          profileMemory: isSubAgent ? undefined : profileMemory,
           siwc,
           availableSkills,
           delegateAgent,
@@ -863,7 +883,12 @@ export class PersonalAgentAdapter implements AgentAdapter {
       signal,
     });
 
+    const profileCore = !customAgent && this.options.profileMemory
+      ? this.options.profileMemory.getCoreProfile()
+      : '';
+
     const instructionSections = buildPersonalInstructionSections(ctx, contextMemories, new Date(), {
+      profileCore,
       skills: availableSkills,
       activatedSkills,
       customAgents: availableCustomAgents,
@@ -871,6 +896,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
     });
     const instructions = [
       instructionSections.basePrompt,
+      instructionSections.profileCore,
       instructionSections.runtimeContext,
       instructionSections.memories,
       instructionSections.skillsCatalog,
@@ -890,6 +916,41 @@ export class PersonalAgentAdapter implements AgentAdapter {
           },
         }
       : ctx;
+
+    let routedCapsuleIds: string[] = [];
+    let routedMethod: CapsuleRouteResult['method'] = 'none';
+    let relevantMemoryBlock = '';
+    if (!customAgent && this.options.profileMemory) {
+      const capsules = this.options.profileMemory.getCapsules();
+      if (capsules.length > 0) {
+        const recentContext = ctx.history
+          .filter(
+            (m) =>
+              m.senderType !== 'system'
+              && m.id !== ctx.triggerMessageId
+              && m.content.trim().length > 0,
+          )
+          .slice(-2)
+          .map((m) => `${m.senderType}: ${m.content.trim().slice(0, 240)}`);
+
+        try {
+          const routerFn = this.options.capsuleRouter ?? routeCapsules;
+          const routed = await routerFn({
+            prompt: effectiveCtx.task.prompt,
+            recentContext,
+            capsules,
+            settings: this.options.settings,
+            siwc: this.options.siwc,
+            signal,
+          });
+          routedCapsuleIds = routed.capsules.map((c) => c.id);
+          routedMethod = routed.method;
+          relevantMemoryBlock = formatRelevantMemoryBlock(routed.capsules);
+        } catch (err) {
+          if (signal.aborted) throw err;
+        }
+      }
+    }
 
     const maxSteps = effectivePersona?.maxSteps ?? DEFAULT_PERSONAL_MAX_STEPS;
     const { maxStreamRetries, maxTotalStreamRetries, retryBaseDelayMs } = this.getRetryLimits();
@@ -944,6 +1005,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
       },
       effectivePersona,
       memories: this.options.memories,
+      profileMemory: customAgent ? undefined : this.options.profileMemory,
       siwc: this.options.siwc,
       artifactsRepo: this.options.artifactsRepo,
       availableSkills,
@@ -977,6 +1039,9 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const steerSession = new TaskSteerSession(ctx);
     this.activeSteerings.set(ctx.task.id, steerSession);
 
+    const l0MemoryTokens = estimateTokens(instructionSections.profileCore);
+    const l1MemoryTokens = estimateTokens(relevantMemoryBlock);
+
     const staticContextItems: ContextBreakdownItem[] = [];
     if (!customAgent && this.options.onContextSnapshot) {
       const sysPromptTokens =
@@ -1008,7 +1073,25 @@ export class PersonalAgentAdapter implements AgentAdapter {
         + estimateTokens(instructionSections.activatedSkills);
       const subagentsTokens =
         estimateTokens(instructionSections.customAgents) + delegateToolTokens;
-      const memoriesTokens = estimateTokens(instructionSections.memories);
+      const memoriesTokens =
+        estimateTokens(instructionSections.memories) + l0MemoryTokens + l1MemoryTokens;
+      const memoryDetailParts: string[] = [];
+      if (l0MemoryTokens > 0) memoryDetailParts.push('L0 画像');
+      if (routedCapsuleIds.length > 0) {
+        const methodTag =
+          routedMethod === 'utility_ai'
+            ? 'AI路由'
+            : routedMethod === 'local_rules'
+              ? '规则路由'
+              : '';
+        const suffix = methodTag ? `/${methodTag}` : '';
+        memoryDetailParts.push(
+          `L1 ${routedCapsuleIds.length} 胶囊${suffix} (${routedCapsuleIds.join(', ')})`,
+        );
+      }
+      if (contextMemories.length > 0 || memoryDetailParts.length === 0) {
+        memoryDetailParts.push(`${contextMemories.length} 条记忆`);
+      }
 
       let mcpTokens = estimateTokens(instructionSections.mcpSummaries);
       for (const resolved of mcpTools) {
@@ -1059,7 +1142,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
               label: CONTEXT_CATEGORY_LABELS.memories,
               tokens: memoriesTokens,
               estimated: true,
-              detail: `${contextMemories.length} 条记忆`,
+              detail: memoryDetailParts.join(' · '),
             }]
           : []),
         ...(mcpTokens > 0
@@ -1079,7 +1162,9 @@ export class PersonalAgentAdapter implements AgentAdapter {
       messages: readonly ModelMessage[],
     ) => {
       if (customAgent || !this.options.onContextSnapshot || !stepUsage?.contextUsed) return;
-      const msgTokens = estimateModelMessagesTokens(messages) + (stepUsage.outputTokens || 0);
+      const msgTokens =
+        Math.max(0, estimateModelMessagesTokens(messages) - l1MemoryTokens)
+        + (stepUsage.outputTokens || 0);
       const rawItems: ContextBreakdownItem[] = [
         {
           key: 'messages',
@@ -1108,7 +1193,9 @@ export class PersonalAgentAdapter implements AgentAdapter {
       });
     };
 
-    let committedMessages: ModelMessage[] = buildPersonalModelMessages(effectiveCtx);
+    let committedMessages: ModelMessage[] = buildPersonalModelMessages(effectiveCtx, {
+      ...(relevantMemoryBlock ? { relevantMemoryBlock } : {}),
+    });
     let completedSteps = 0;
     let interruptedStepText = '';
     let stepRetries = 0;

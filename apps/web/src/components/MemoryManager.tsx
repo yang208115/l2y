@@ -4,6 +4,7 @@ import { Pencil, Pin, Plus, Trash2, X } from 'lucide-react';
 import { createMemory, deleteMemory, listMemories, updateMemory } from '../api/client.js';
 import { folderName, formatRelativeTime } from '../format.js';
 import { FilterPillBar } from './settings/FilterPillBar.js';
+import { ProfileMemoryPanel } from './ProfileMemoryPanel.js';
 
 const CATEGORY_LABELS: Record<MemoryCategory, string> = {
   preference: '偏好',
@@ -178,6 +179,8 @@ export function MemoryManager({ workspacePath }: { workspacePath?: string }) {
 
   return (
     <div className="fields">
+      <ProfileMemoryPanel />
+
       <p className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
         个人助手会自动将偏好、事实与项目约定写入长期记忆，并在后续对话中自动注入上下文。你可以随时检索、置顶、编辑或删除。
       </p>

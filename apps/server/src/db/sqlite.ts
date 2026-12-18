@@ -346,6 +346,34 @@ export function initDatabase(config: AppConfig): SqliteDb {
         "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('personal_tools_migrated_v4', '1', ?)",
       ).run(Date.now());
     }
+    const migratedToolsV5Row = db
+      .prepare("SELECT value FROM settings WHERE key = 'personal_tools_migrated_v5'")
+      .get() as { value: string } | undefined;
+    if (!migratedToolsV5Row) {
+      const defaultPersonaRow = db
+        .prepare("SELECT enabled_tools_json FROM personas WHERE id = 'default-personal'")
+        .get() as { enabled_tools_json: string } | undefined;
+      if (defaultPersonaRow) {
+        try {
+          const parsedTools = JSON.parse(defaultPersonaRow.enabled_tools_json) as unknown;
+          if (Array.isArray(parsedTools) && parsedTools.includes('read_file')) {
+            const merged = Array.from(
+              new Set([...parsedTools, 'search_personal_archive', 'propose_profile_memory']),
+            );
+            db.prepare('UPDATE personas SET enabled_tools_json = ?, updated_at = ? WHERE id = ?').run(
+              JSON.stringify(merged),
+              Date.now(),
+              'default-personal',
+            );
+          }
+        } catch {
+          // Ignore malformed JSON in legacy row
+        }
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('personal_tools_migrated_v5', '1', ?)",
+      ).run(Date.now());
+    }
     const roomColumns = db.pragma('table_info(rooms)') as Array<{ name: string }>;
     if (!roomColumns.some((column) => column.name === 'auto_approve')) {
       db.exec('ALTER TABLE rooms ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0');

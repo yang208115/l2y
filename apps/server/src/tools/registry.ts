@@ -8,6 +8,7 @@ import type {
   ToolScope,
 } from '@l2y/shared';
 import type { z } from 'zod';
+import type { ProfileMemoryService } from '../core/profile-memory.js';
 import type { MemoryRepo } from '../db/repos.js';
 import type { SiwcAuthManager } from '../siwc/index.js';
 import {
@@ -21,7 +22,13 @@ import {
 import { gitStatusDiffTool } from './git.js';
 import { generateImageTool } from './image.js';
 import { askQuestionTool } from './interaction.js';
-import { forgetMemoryTool, recallMemoryTool, rememberTool } from './memory.js';
+import {
+  forgetMemoryTool,
+  proposeProfileMemoryTool,
+  recallMemoryTool,
+  rememberTool,
+  searchPersonalArchiveTool,
+} from './memory.js';
 import { runCommandTool } from './shell.js';
 import { useSkillTool } from './skill.js';
 import { delegateAgentTool } from './subagent.js';
@@ -34,6 +41,7 @@ export interface ToolExecContext {
   taskId?: string;
   toolCallId?: string;
   memories?: MemoryRepo;
+  profileMemory?: ProfileMemoryService;
   siwc?: SiwcAuthManager;
   availableSkills?: readonly Skill[];
   delegateAgent?: (
@@ -97,6 +105,8 @@ const ALL_TOOLS: LocalToolDef<any>[] = [
   rememberTool,
   recallMemoryTool,
   forgetMemoryTool,
+  searchPersonalArchiveTool,
+  proposeProfileMemoryTool,
   useSkillTool,
   delegateAgentTool,
   webSearchTool,

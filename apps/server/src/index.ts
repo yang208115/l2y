@@ -13,6 +13,7 @@ import { ArtifactStore } from './core/artifacts.js';
 import { ContextAnalysisService } from './core/context-analysis.js';
 import { RoomEventBus } from './core/events.js';
 import { RoomHub } from './core/hub.js';
+import { ProfileMemoryService } from './core/profile-memory.js';
 import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
 import { TerminalManager } from './core/terminal.js';
 import { UtilityAiService } from './core/utility-ai.js';
@@ -74,6 +75,10 @@ const siwcModels = new SiwcModelsService(siwc, {
 });
 
 const mcpManager = new McpManager();
+const profileMemory = new ProfileMemoryService({
+  dataDir: config.dataDir,
+  settings: repos.settings,
+});
 
 const agyAdapter = new AgyAcpAdapter({
   mode: process.env.L2Y_AGY_MODE,
@@ -85,6 +90,7 @@ const contextAnalysis = new ContextAnalysisService({
   repos,
   mcpManager,
   dataDir: config.dataDir,
+  profileMemory,
   siwc,
   agyAdapter,
 });
@@ -93,6 +99,7 @@ adapters.register(
   new PersonalAgentAdapter({
     settings: repos.settings,
     memories: repos.memories,
+    profileMemory,
     skills: repos.skills,
     mcpServers: repos.mcpServers,
     mcpManager,
@@ -154,7 +161,13 @@ app.get('/api/health', (c) => {
 
 app.route('/api/settings', createSettingsRoutes(repos.settings, utilityAi));
 app.route('/api/personas', createPersonaRoutes(repos.personas, repos.settings));
-app.route('/api/memories', createMemoryRoutes(repos.memories));
+app.route(
+  '/api/memories',
+  createMemoryRoutes(repos.memories, {
+    profileMemory,
+    allowLocalFilesystem: isLoopbackHost(config.host),
+  }),
+);
 app.route(
   '/api/skills',
   createSkillRoutes(repos.skills, {

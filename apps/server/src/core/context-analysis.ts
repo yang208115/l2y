@@ -30,6 +30,7 @@ import { McpManager, normalizeMcpInputSchema, type McpRuntimeSummary, type Resol
 import type { SiwcAuthManager } from '../siwc/index.js';
 import { parseSkillMarkdown, resolveAvailableSkills } from '../skills/loader.js';
 import { TOOL_REGISTRY } from '../tools/registry.js';
+import type { ProfileMemoryService } from './profile-memory.js';
 
 const MAX_JSONL_BYTES = 24 * 1024 * 1024;
 const MAX_LOCAL_MD_BYTES = 512 * 1024;
@@ -81,6 +82,7 @@ export interface ContextAnalysisServiceOptions {
   repos: Repositories;
   mcpManager?: McpManager;
   dataDir?: string;
+  profileMemory?: ProfileMemoryService;
   siwc?: SiwcAuthManager;
   agyAdapter?: Pick<AgyAcpAdapter, 'getCachedCapabilities'>;
   userHomeDir?: string;
@@ -466,9 +468,12 @@ export class ContextAnalysisService {
     model?: string;
   } {
     const { workspacePath, persona, roomMessages } = params;
-    const { repos, mcpManager, dataDir, siwc } = this.options;
+    const { repos, mcpManager, dataDir, siwc, profileMemory } = this.options;
     const hasWorkspace = Boolean(workspacePath.trim());
     const codexReady = Boolean(siwc?.isCodexReadySync('siwc:active'));
+    const archiveAvailable = Boolean(profileMemory?.isArchiveAvailable());
+    const profileEnabled = Boolean(profileMemory?.isEnabled());
+    const profileCore = profileMemory?.getCoreProfile() ?? '';
     const contextMemories = repos.memories.listForContext(workspacePath, 20);
     const availableSkills = resolveAvailableSkills({
       repo: repos.skills,
@@ -493,6 +498,7 @@ export class ContextAnalysisService {
       contextMemories,
       new Date(),
       {
+        profileCore,
         skills: availableSkills,
         customAgents: availableCustomAgents,
         mcpSummaries: cachedMcp.summaries,
@@ -509,6 +515,8 @@ export class ContextAnalysisService {
       if (persona && !persona.enabledTools.includes(def.name)) continue;
       if (CODEX_SUBSCRIPTION_TOOLS.has(def.name) && !codexReady) continue;
       if (def.scope === 'workspace' && !hasWorkspace) continue;
+      if (def.name === 'search_personal_archive' && !archiveAvailable) continue;
+      if (def.name === 'propose_profile_memory' && !profileEnabled) continue;
       if (def.name === 'use_skill' && availableSkills.length === 0) continue;
       if (def.name === 'delegate_agent') {
         if (availableCustomAgents.length > 0) {
@@ -522,7 +530,13 @@ export class ContextAnalysisService {
 
     const skillsTokens = estimateTokens(sections.skillsCatalog) + estimateTokens(sections.activatedSkills);
     const subagentsTokens = estimateTokens(sections.customAgents) + delegateToolTokens;
-    const memoriesTokens = estimateTokens(sections.memories);
+    const l0MemoryTokens = estimateTokens(sections.profileCore);
+    const memoriesTokens = estimateTokens(sections.memories) + l0MemoryTokens;
+    const memoryDetailParts: string[] = [];
+    if (l0MemoryTokens > 0) memoryDetailParts.push('L0 画像');
+    if (contextMemories.length > 0 || memoryDetailParts.length === 0) {
+      memoryDetailParts.push(`${contextMemories.length} 条记忆`);
+    }
 
     let mcpTokens = estimateTokens(sections.mcpSummaries);
     for (const resolved of cachedMcp.tools) {
@@ -584,7 +598,7 @@ export class ContextAnalysisService {
             label: CONTEXT_CATEGORY_LABELS.memories,
             tokens: memoriesTokens,
             estimated: true,
-            detail: `${contextMemories.length} 条记忆`,
+            detail: memoryDetailParts.join(' · '),
           }]
         : []),
       ...(mcpTokens > 0

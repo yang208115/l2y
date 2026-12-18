@@ -3,9 +3,13 @@ import type {
   AgentHandoff,
   AgentHealth,
   AgyCapabilities,
+  ApplyProfileMemoryPatchInput,
+  ApplyProfileMemoryPatchResult,
   ApprovalRequest,
   Artifact,
   ChatMessage,
+  CompileSyncPromptInput,
+  CompileSyncPromptResult,
   CreateCustomAgentInput,
   CreateMcpServerInput,
   CreateMemoryInput,
@@ -15,6 +19,7 @@ import type {
   CustomAgent,
   EditMessageInput,
   ImportMcpJsonInput,
+  ImportProfileMemoryInput,
   ImportSkillInput,
   McpServer,
   McpServerTestResult,
@@ -22,6 +27,7 @@ import type {
   MemoryScope,
   PausedHandoff,
   Persona,
+  ProfileMemoryStatus,
   ProviderConnectionTestResult,
   ProviderKind,
   ProviderModelOption,
@@ -34,6 +40,7 @@ import type {
   UpdateCustomAgentInput,
   UpdateMcpServerInput,
   UpdateMemoryInput,
+  UpdateProfileMemoryConfigInput,
   UpdateProviderSettingsInput,
   Room,
   RoomContextAnalysis,
@@ -764,6 +771,76 @@ export async function updateMemory(id: string, input: UpdateMemoryInput): Promis
 
 export async function deleteMemory(id: string): Promise<void> {
   await requestJson<{ ok: boolean }>(`/api/memories/${id}`, { method: 'DELETE' });
+}
+
+export async function getProfileMemoryStatus(): Promise<ProfileMemoryStatus> {
+  const res = await requestJson<{ status: ProfileMemoryStatus }>('/api/memories/profile/status');
+  return res.status;
+}
+
+export async function updateProfileMemoryConfig(
+  input: UpdateProfileMemoryConfigInput,
+): Promise<ProfileMemoryStatus> {
+  const res = await requestJson<{ status: ProfileMemoryStatus }>('/api/memories/profile/config', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+  return res.status;
+}
+
+export async function importProfileMemory(input: ImportProfileMemoryInput): Promise<{
+  status: ProfileMemoryStatus;
+  importedFiles: string[];
+  snapshotDir?: string;
+  mode: 'copy' | 'bind';
+}> {
+  return requestJson<{
+    status: ProfileMemoryStatus;
+    importedFiles: string[];
+    snapshotDir?: string;
+    mode: 'copy' | 'bind';
+  }>('/api/memories/profile/import', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteProfileMemoryProposal(
+  proposalId: string,
+): Promise<{ ok: boolean; remainingCount: number }> {
+  return requestJson<{ ok: boolean; remainingCount: number }>(
+    `/api/memories/profile/inbox/${encodeURIComponent(proposalId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function compileProfileSyncPrompt(
+  input?: CompileSyncPromptInput,
+): Promise<CompileSyncPromptResult> {
+  return requestJson<CompileSyncPromptResult>('/api/memories/profile/compile-sync-prompt', {
+    method: 'POST',
+    body: JSON.stringify(input ?? {}),
+  });
+}
+
+export async function applyProfileMemoryPatch(
+  input: ApplyProfileMemoryPatchInput,
+): Promise<ApplyProfileMemoryPatchResult> {
+  const res = await fetch('/api/memories/profile/apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<ApplyProfileMemoryPatchResult> & {
+    error?: string;
+  };
+  if (typeof data.ok === 'boolean' && data.validation) {
+    return data as ApplyProfileMemoryPatchResult;
+  }
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as ApplyProfileMemoryPatchResult;
 }
 
 // --- Skills ---

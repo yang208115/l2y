@@ -1,5 +1,9 @@
 import path from 'node:path';
-import { MemoryCategorySchema, MemoryScopeSchema } from '@l2y/shared';
+import {
+  MemoryCategorySchema,
+  MemoryScopeSchema,
+  ProfileAtomCategorySchema,
+} from '@l2y/shared';
 import { z } from 'zod';
 import type { LocalToolDef } from './registry.js';
 
@@ -160,5 +164,103 @@ export const forgetMemoryTool: LocalToolDef<
     return removed > 0
       ? `Deleted ${removed} memory entry(s) for key "${input.key}".`
       : `No accessible memory found for key "${input.key}".`;
+  },
+};
+
+export const searchPersonalArchiveTool: LocalToolDef<
+  z.ZodObject<{
+    query: z.ZodString;
+    source: z.ZodOptional<z.ZodString>;
+    sinceMonth: z.ZodOptional<z.ZodString>;
+    limit: z.ZodDefault<z.ZodNumber>;
+  }>
+> = {
+  name: 'search_personal_archive',
+  label: '检索个人冷归档 (L2)',
+  description:
+    'Search the read-only L2 personal archive SQLite FTS5 index (archive.db) for past conversations, long-tail historical details, or older decisions. All results are automatically redacted before leaving the machine.',
+  userDescription: '只读全文检索个人记忆包中的 L2 冷归档库 (archive.db)，出站前自动本地脱敏。',
+  scope: 'always',
+  category: 'memory',
+  requiresApproval: false,
+  inputSchema: z.object({
+    query: z.string().trim().min(1).max(300),
+    source: z.string().trim().max(80).optional(),
+    sinceMonth: z.string().trim().regex(/^\d{4}-\d{2}$/).optional(),
+    limit: z.number().int().min(1).max(20).default(6),
+  }),
+  async execute(input, ctx) {
+    ctx.signal?.throwIfAborted();
+    if (!ctx.profileMemory || !ctx.profileMemory.isArchiveAvailable()) {
+      throw new Error('Personal archive database (archive.db) is not available.');
+    }
+
+    const res = ctx.profileMemory.searchArchive({
+      query: input.query,
+      source: input.source,
+      sinceMonth: input.sinceMonth,
+      limit: input.limit,
+    });
+
+    if (res.hits.length === 0) {
+      return `No matching L2 archive entries found for "${input.query}".`;
+    }
+
+    const header = res.usedFallbackPhrase
+      ? `Found ${res.hits.length} redacted L2 archive entry(s) (phrase-escaped fallback):`
+      : `Found ${res.hits.length} redacted L2 archive entry(s):`;
+    const lines = res.hits.map((hit) => {
+      const meta = [hit.source || 'archive', hit.month || ''].filter(Boolean).join(' · ');
+      const title = hit.title ? ` ${hit.title}` : '';
+      return `- [${hit.id}] (${meta})${title}: ${hit.excerpt}`;
+    });
+    return [header, ...lines].join('\n');
+  },
+};
+
+export const proposeProfileMemoryTool: LocalToolDef<
+  z.ZodObject<{
+    category: typeof ProfileAtomCategorySchema;
+    topic: z.ZodString;
+    statement: z.ZodString;
+    target_capsule_id: z.ZodOptional<z.ZodString>;
+  }>
+> = {
+  name: 'propose_profile_memory',
+  label: '暂存个人记忆提案',
+  description:
+    'Propose an incremental long-term profile memory update (durable tech stack switch, new primary project, or persistent preference change). Appends strictly to inbox.jsonl after privacy/secret gate checks and never mutates core_profile.md, capsules.json, or atoms_reduced.json directly.',
+  userDescription: '向个人记忆包 inbox.jsonl 暂存区提交一条经过隐私与密钥门禁校验的增量更新提案。',
+  scope: 'always',
+  category: 'memory',
+  requiresApproval: false,
+  inputSchema: z.object({
+    category: ProfileAtomCategorySchema,
+    topic: z.string().trim().min(1).max(160),
+    statement: z.string().trim().min(1).max(2000),
+    target_capsule_id: z.string().trim().min(1).max(120).optional(),
+  }),
+  async execute(input, ctx) {
+    ctx.signal?.throwIfAborted();
+    if (!ctx.profileMemory || !ctx.profileMemory.isEnabled()) {
+      throw new Error('Portable profile memory directory is not enabled.');
+    }
+
+    const res = ctx.profileMemory.appendProposal({
+      category: input.category,
+      topic: input.topic,
+      statement: input.statement,
+      target_capsule_id: input.target_capsule_id,
+      source: 'l2y_tool',
+    });
+
+    if (!res.accepted || !res.proposal) {
+      throw new Error(res.reason || 'Proposal was rejected by profile memory privacy gate.');
+    }
+
+    const targetNote = res.proposal.target_capsule_id
+      ? `, target_capsule_id=${res.proposal.target_capsule_id}`
+      : '';
+    return `Queued profile memory proposal ${res.proposal.proposal_id} in inbox.jsonl [${res.proposal.category}/${res.proposal.topic}${targetNote}]. L0/L1/atoms files remain unchanged until review and sync.`;
   },
 };
