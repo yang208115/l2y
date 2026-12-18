@@ -392,6 +392,7 @@ test('chatgpt-oauth streams via Responses API with sanitized payload, ignored pe
   assert.equal(capturedBodies.length, 2);
   assert.equal(capturedBodies[0].store, false);
   assert.equal(capturedBodies[0].stream, true);
+  assert.equal(capturedBodies[0].prompt_cache_key, ctx.task.roomId);
   assert.deepEqual(capturedBodies[0].reasoning, { effort: 'high', summary: 'detailed' });
   assert.equal('temperature' in capturedBodies[0], false);
   const inputItems = capturedBodies[0].input as Array<{ role?: string }>;

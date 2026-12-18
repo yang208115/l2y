@@ -893,12 +893,14 @@ test('Codex OAuth login (loopback + manual fallback + port collision), legacy up
   const respRes = await codexFetch(`${siwc.getResponsesBaseUrl()}/responses`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    body: JSON.stringify({ model: 'gpt-5.4', input: [], prompt_cache_key: 'room-cache-01' }),
   });
   assert.equal(respRes.status, 200);
   assert.equal(responsesHeaders['chatgpt-account-id'], 'acct-codex-01');
   assert.equal(responsesHeaders.originator, 'pi');
   assert.equal(responsesHeaders['openai-beta'], 'responses=experimental');
+  assert.equal(responsesHeaders.session_id, 'room-cache-01');
+  assert.equal(responsesBody.prompt_cache_key, 'room-cache-01');
   assert.equal(responsesBody.instructions, '');
 
   // Test port collision -> callbackListening: false + manual code#state completion

@@ -79,10 +79,19 @@ export function createSiwcFetch(
     let authCtx = await siwc.getAuthContext(reference, signal);
 
     let nextBody = init?.body;
+    let promptCacheKey: string | undefined;
     if (typeof nextBody === 'string') {
       try {
         const parsed = JSON.parse(nextBody) as unknown;
-        nextBody = JSON.stringify(sanitizeSiwcResponsesPayload(parsed, authCtx.authMode));
+        const sanitized = sanitizeSiwcResponsesPayload(parsed, authCtx.authMode);
+        if (
+          isPlainRecord(sanitized)
+          && typeof sanitized.prompt_cache_key === 'string'
+          && sanitized.prompt_cache_key.trim().length > 0
+        ) {
+          promptCacheKey = sanitized.prompt_cache_key.trim();
+        }
+        nextBody = JSON.stringify(sanitized);
       } catch {
         /* Leave non-JSON bodies untouched. */
       }
@@ -97,6 +106,9 @@ export function createSiwcFetch(
         headers.set('OpenAI-Beta', 'responses=experimental');
         headers.set('accept', 'text/event-stream');
         headers.set('user-agent', CODEX_USER_AGENT);
+        if (promptCacheKey && !headers.has('session_id')) {
+          headers.set('session_id', promptCacheKey);
+        }
       }
 
       const response = await baseFetch(input, {

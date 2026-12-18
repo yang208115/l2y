@@ -918,6 +918,16 @@ export class PersonalAgentAdapter implements AgentAdapter {
       emit({ type: 'usage_updated', usage: normalized });
     };
     const isSiwc = effectivePersona?.provider === 'chatgpt-oauth';
+    const promptCacheKey = customAgent ? undefined : ctx.task.roomId;
+    const openAiCacheOptions = isSiwc
+      ? {
+          store: false,
+          systemMessageMode: 'developer' as const,
+          ...(promptCacheKey ? { promptCacheKey } : {}),
+        }
+      : effectivePersona?.provider === 'openai' && promptCacheKey
+        ? { promptCacheKey }
+        : undefined;
     const sdkReasoning =
       effectivePersona?.reasoningEffort === 'ultra' ? 'max' : effectivePersona?.reasoningEffort;
 
@@ -1185,13 +1195,10 @@ export class PersonalAgentAdapter implements AgentAdapter {
           ...(effectivePersona?.temperature !== undefined && !isSiwc
             ? { temperature: effectivePersona.temperature }
             : {}),
-          ...(isSiwc
+          ...(openAiCacheOptions
             ? {
                 providerOptions: {
-                  openai: {
-                    store: false,
-                    systemMessageMode: 'developer' as const,
-                  },
+                  openai: openAiCacheOptions,
                 },
               }
             : {}),

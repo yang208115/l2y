@@ -368,14 +368,11 @@ export function buildPersonalInstructionSections(
     : ctx.persona?.systemPrompt?.trim()) ?? '';
 
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const formattedTime = new Intl.DateTimeFormat('sv-SE', {
+  // Keep System Prompt time at date granularity to preserve provider Prompt Cache prefixes.
+  const formattedDate = new Intl.DateTimeFormat('sv-SE', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
   }).format(now);
 
   const runtimeLines = [
@@ -385,7 +382,7 @@ export function buildPersonalInstructionSections(
       : ctx.persona?.name
         ? [`Persona: ${ctx.persona.name}`]
         : []),
-    `Current local time: ${formattedTime} (${timeZone})`,
+    `Current local time: ${formattedDate} (${timeZone})`,
     `Workspace: ${ctx.task.workspacePath || 'None (independent chat mode; workspace file/shell tools unavailable)'}`,
     'Tool guidance: When a workspace is bound, prefer targeted reads (read_file with line ranges, find_files, search_text) and edit_file over full write_file rewrites. Use ask_question when structured choices help clarify requirements. Use remember / recall_memory / forget_memory to maintain accurate cross-session memory. When available, use web_search / web_fetch for up-to-date online information and generate_image for generating or editing images (passing room artifactId or workspace filePath in referenceImages for edits).',
   ];
