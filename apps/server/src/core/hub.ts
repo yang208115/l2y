@@ -19,6 +19,8 @@ import type {
   AgentKind,
   ApprovalRequest,
   Artifact,
+  AskBtwInput,
+  BtwState,
   CustomAgent,
   MessageSegment,
   QueuedMessage,
@@ -175,6 +177,7 @@ interface RunningTaskHandle {
 
 export class RoomHub {
   private readonly runningTasks = new Map<string, RunningTaskHandle>();
+  private readonly roomBtwStates = new Map<string, { state: BtwState; controller?: AbortController }>();
   private readonly activeRoomIds = new Set<string>();
   private readonly dispatchedHandoffs = new Set<string>();
   private readonly suppressAutoDrainRooms = new Set<string>();
@@ -315,6 +318,195 @@ export class RoomHub {
     for (const handle of this.runningTasks.values()) {
       if (handle.ctx.task.roomId === roomId) return handle.draft;
     }
+  }
+
+  getBtwState(roomId: string): BtwState | null {
+    return this.roomBtwStates.get(roomId)?.state ?? null;
+  }
+
+  cancelBtw(roomId: string): BtwState | null {
+    const entry = this.roomBtwStates.get(roomId);
+    if (!entry) return null;
+    if (entry.state.status === 'running') {
+      entry.controller?.abort();
+      entry.controller = undefined;
+      entry.state = {
+        ...entry.state,
+        status: 'cancelled',
+        finishedAt: Date.now(),
+      };
+      this.bus.emit(roomId, {
+        type: 'btw_updated',
+        roomId,
+        btw: entry.state,
+      });
+    }
+    return entry.state;
+  }
+
+  dismissBtw(roomId: string): void {
+    const entry = this.roomBtwStates.get(roomId);
+    if (entry) {
+      entry.controller?.abort();
+      this.roomBtwStates.delete(roomId);
+    }
+    this.bus.emit(roomId, {
+      type: 'btw_updated',
+      roomId,
+      btw: null,
+    });
+  }
+
+  askBtw(roomId: string, input: AskBtwInput): BtwState {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    const question = input.question.trim();
+    if (!question) {
+      throw new Error('Side question cannot be empty.');
+    }
+
+    const targetAgent: AgentKind = input.targetAgent ?? 'personal';
+    const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
+    if (!normalizedWorkspace && targetAgent !== 'personal') {
+      throw new Error(`Bind a local project workspace folder before using @${targetAgent}.`);
+    }
+    if (!room.participants.includes(targetAgent)) {
+      throw new Error(`Agent "${targetAgent}" is not enabled in room "${room.title}"`);
+    }
+
+    const adapter = this.adapters.get(targetAgent);
+    if (typeof adapter.askSideQuestion !== 'function') {
+      throw new Error(`Agent "${targetAgent}" does not support /btw side questions.`);
+    }
+
+    const prev = this.roomBtwStates.get(roomId);
+    if (prev?.state.status === 'running') {
+      prev.controller?.abort();
+    }
+
+    const controller = new AbortController();
+    const state: BtwState = {
+      id: crypto.randomUUID(),
+      roomId,
+      agent: targetAgent,
+      question,
+      answer: '',
+      status: 'running',
+      startedAt: Date.now(),
+    };
+    const entry: { state: BtwState; controller?: AbortController } = { state, controller };
+    this.roomBtwStates.set(roomId, entry);
+    this.bus.emit(roomId, {
+      type: 'btw_updated',
+      roomId,
+      btw: state,
+    });
+
+    const activeTaskId = this.getActiveTaskId(roomId);
+    const activeHandle = activeTaskId ? this.runningTasks.get(activeTaskId) : undefined;
+    const activeBoundSession =
+      activeHandle && activeHandle.ctx.task.agent === targetAgent
+        ? (this.repos.tasks.getById(activeHandle.ctx.task.id)?.externalSessionId
+            ?? activeHandle.ctx.task.externalSessionId)
+        : undefined;
+    const externalSessionId =
+      activeBoundSession
+      ?? this.repos.tasks.getLatestExternalSessionId(roomId, targetAgent, normalizedWorkspace);
+
+    const liveDraft = activeHandle?.draft;
+    const liveDraftText = liveDraft
+      ? (liveDraft.content.trim() || liveDraft.reasoning.trim() || undefined)
+      : undefined;
+
+    const history = this.repos.messages.listByRoom(roomId, 40);
+    const defaultPersonaId = this.repos.settings.get('defaultPersonaId') ?? 'default-personal';
+    const persona =
+      this.repos.personas.getById(room.defaultPersonaId)
+      ?? this.repos.personas.getById(defaultPersonaId)
+      ?? this.repos.personas.list()[0];
+
+    void adapter
+      .askSideQuestion({
+        roomId,
+        workspacePath: normalizedWorkspace,
+        question,
+        externalSessionId,
+        persona,
+        history,
+        liveDraftText,
+        signal: controller.signal,
+        onDelta: (delta) => {
+          const current = this.roomBtwStates.get(roomId);
+          if (!current || current.state.id !== state.id || controller.signal.aborted) return;
+          current.state = {
+            ...current.state,
+            answer: current.state.answer + delta,
+          };
+          this.bus.emit(roomId, {
+            type: 'btw_updated',
+            roomId,
+            btw: current.state,
+          });
+        },
+      })
+      .then((finalText) => {
+        const current = this.roomBtwStates.get(roomId);
+        if (!current || current.state.id !== state.id) return;
+        current.controller = undefined;
+        if (controller.signal.aborted) {
+          if (current.state.status === 'running') {
+            current.state = {
+              ...current.state,
+              status: 'cancelled',
+              finishedAt: Date.now(),
+            };
+            this.bus.emit(roomId, { type: 'btw_updated', roomId, btw: current.state });
+          }
+          return;
+        }
+        current.state = {
+          ...current.state,
+          answer: finalText || current.state.answer,
+          status: 'completed',
+          finishedAt: Date.now(),
+        };
+        this.bus.emit(roomId, {
+          type: 'btw_updated',
+          roomId,
+          btw: current.state,
+        });
+      })
+      .catch((error) => {
+        const current = this.roomBtwStates.get(roomId);
+        if (!current || current.state.id !== state.id) return;
+        current.controller = undefined;
+        if (controller.signal.aborted) {
+          if (current.state.status === 'running') {
+            current.state = {
+              ...current.state,
+              status: 'cancelled',
+              finishedAt: Date.now(),
+            };
+            this.bus.emit(roomId, { type: 'btw_updated', roomId, btw: current.state });
+          }
+          return;
+        }
+        current.state = {
+          ...current.state,
+          status: 'failed',
+          error: formatTaskError(error),
+          finishedAt: Date.now(),
+        };
+        this.bus.emit(roomId, {
+          type: 'btw_updated',
+          roomId,
+          btw: current.state,
+        });
+      });
+
+    return state;
   }
 
   private getActiveTaskId(roomId: string): string | undefined {

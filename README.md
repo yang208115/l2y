@@ -45,6 +45,8 @@ Install and sign in to the CLIs you plan to use. The server runs them in the roo
 
 For agy, set `L2Y_AGY_MODE` (default `accept-edits`) and optionally `L2Y_AGY_SANDBOX=1` in the server environment. The adapter reapplies the mode on every turn.
 
+For codex, `CodexAdapter` defaults to `danger-full-access` (sandbox disabled, matching `L2Y_AGY_SANDBOX=0`). Set `L2Y_CODEX_SANDBOX` to `workspace-write` (or `1`) or `read-only` to restrict `codex exec` / `resume`, while `/plan` and ephemeral `/btw` remain `read-only`.
+
 Codex streams JSONL without hooks. To enable Web approvals for `PermissionRequest` events, run this from the repository root after `pnpm build` to **print** the optional hook configuration.
 
 ```sh

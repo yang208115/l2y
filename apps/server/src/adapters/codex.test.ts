@@ -14,8 +14,16 @@ import { RoomHub } from '../core/hub.js';
 import { createRepositories } from '../db/repos.js';
 import { initDatabase } from '../db/sqlite.js';
 import { createApprovalRoutes } from '../routes/approvals.js';
+import { createAgentRoutes } from '../routes/agents.js';
 import { createHookRoutes } from '../routes/hooks.js';
-import { buildCodexExecArgs, buildCodexHookConfigSnippet, CodexAdapter } from './codex.js';
+import { buildCodexExecArgs, buildCodexHookConfigSnippet, CodexAdapter, resolveCodexSandboxMode } from './codex.js';
+import {
+  buildCodexReviewArgs,
+  discoverCodexCustomPrompts,
+  expandCodexPromptTemplate,
+  parseCodexCommandInput,
+  probeCodexCapabilities,
+} from './codex-commands.js';
 import { CodexStream } from './codex-stream.js';
 import { buildAgentPrompt } from './prompt-builder.js';
 import { fixture } from './test-support.js';
@@ -37,12 +45,37 @@ test('prompt includes only selected metadata and a UTF-8 safe excerpt per artifa
 });
 
 test('exec separates fresh-only flags from resume and protects option-like prompts', () => {
-  const base = ['exec', '--json', '-s', 'workspace-write', '-C', '/work', '-o', 'out'];
+  const base = ['exec', '--json', '-s', 'danger-full-access', '-C', '/work', '-o', 'out'];
   assert.deepEqual(buildCodexExecArgs('/work', 'out', 'go', true), [...base, 'go']);
   assert.deepEqual(buildCodexExecArgs('/work', 'out', 'go', false), [...base, '--skip-git-repo-check', 'go']);
   assert.deepEqual(buildCodexExecArgs('/work', 'out', 'go', false, 'id'),
-    ['exec', 'resume', 'id', '--json', '-o', 'out', 'go']);
+    ['exec', '-s', 'danger-full-access', 'resume', 'id', '--json', '-o', 'out', 'go']);
   assert.deepEqual(buildCodexExecArgs('/work', 'out', '-x', true), [...base, '--', '-x']);
+
+  assert.deepEqual(
+    buildCodexExecArgs('/work', 'out', 'go', true, undefined, 'workspace-write'),
+    ['exec', '--json', '-s', 'workspace-write', '-C', '/work', '-o', 'out', 'go'],
+  );
+  assert.deepEqual(
+    buildCodexExecArgs('/work', 'out', 'go', true, undefined, 'read-only'),
+    ['exec', '--json', '-s', 'read-only', '-C', '/work', '-o', 'out', 'go'],
+  );
+  assert.deepEqual(
+    buildCodexExecArgs('/work', 'out', 'go', false, 'id', 'workspace-write'),
+    ['exec', '-s', 'workspace-write', 'resume', 'id', '--json', '-o', 'out', 'go'],
+  );
+  assert.deepEqual(
+    buildCodexExecArgs('/work', 'out', 'go', false, 'id', 'read-only'),
+    ['exec', '-s', 'read-only', 'resume', 'id', '--json', '-o', 'out', 'go'],
+  );
+
+  for (const raw of [undefined, '', '0', 'false', 'off', 'danger-full-access', 'unknown']) {
+    assert.equal(resolveCodexSandboxMode(raw), 'danger-full-access');
+  }
+  for (const raw of ['1', 'true', 'on', 'workspace-write', ' WORKSPACE-WRITE ']) {
+    assert.equal(resolveCodexSandboxMode(raw), 'workspace-write');
+  }
+  assert.equal(resolveCodexSandboxMode('read-only'), 'read-only');
 });
 
 test('JSONL joins deltas and final snapshots once and reports tool failures', () => {
@@ -142,7 +175,7 @@ test('resume with a failed turn and exit 0 still captures changes and clears tem
   let output = '';
   const adapter = new CodexAdapter((_, args, opts) => {
     output = args[args.indexOf('-o') + 1];
-    assert.deepEqual(args, ['exec', 'resume', 'sid', '--json', '-o', output, 'check this']);
+    assert.deepEqual(args, ['exec', '-s', 'danger-full-access', 'resume', 'sid', '--json', '-o', output, 'check this']);
     return spawn(process.execPath, ['-e', "require('fs').writeSync(1, JSON.stringify({type:'turn.failed',error:{message:'failed turn'}}))"], opts);
   });
   await assert.rejects(adapter.run(ctx), /failed turn/);
@@ -663,4 +696,416 @@ test('CodexStream emits newSegment only on the first delta of a subsequent itemI
     { type: 'text_delta', delta: '\n\nfinal', newSegment: true },
     { type: 'text_delta', delta: '!' },
   ]);
+});
+
+const fakeAppServerScript = String.raw`
+const fs = require('node:fs');
+const lines = require('node:readline').createInterface({ input: fs.createReadStream(null, { fd: 0 }) });
+const mode = process.argv[1];
+const wirePath = process.argv[2];
+const send = (msg) => fs.writeSync(1, JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+lines.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (wirePath) fs.appendFileSync(wirePath, JSON.stringify(msg) + '\n');
+  if (msg.id === 1 && msg.method === 'initialize') {
+    return send({ id: 1, result: { userAgent: 'codex-test' } });
+  }
+  if (mode === 'caps' || mode === 'no-models' || mode === 'models-only') {
+    if (mode === 'models-only' && (msg.id === 2 || msg.id === 3)) {
+      return send({ id: msg.id, error: { message: 'unsupported' } });
+    }
+    if (msg.method === 'model/list') {
+      if (mode === 'no-models') return send({ id: msg.id, error: { message: 'unsupported' } });
+      if (msg.params.cursor === 'next') {
+        return send({ id: msg.id, result: { data: [{ id: 'fast' }, { id: 'other', hidden: true }] } });
+      }
+      return send({ id: msg.id, result: {
+        data: [{ id: 'alias', model: 'smart', displayName: 'Smart', isDefault: true }],
+        nextCursor: 'next',
+      } });
+    }
+    if (msg.id === 2 && msg.method === 'skills/list') {
+      return send({
+        id: 2,
+        result: {
+          data: [
+            {
+              cwd: process.cwd(),
+              skills: [
+                { name: 'frontend-design', description: 'Build crisp UIs', scope: 'user', enabled: true, pluginId: null },
+                { name: 'disabled-skill', description: 'Should skip', scope: 'user', enabled: false, pluginId: null },
+                { name: 'plan:plan', description: 'Long desc', interface: { shortDescription: 'Build planning brief' }, scope: 'user', enabled: true, pluginId: 'plan@openai' },
+                { name: 'skill-creator', description: 'Create skills', scope: 'system', enabled: true, pluginId: null },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    if (msg.id === 3 && msg.method === 'config/read') {
+      return send({ id: 3, result: { config: { model: 'gpt-6.3-astra', model_reasoning_effort: 'high' } } });
+    }
+  } else if (mode === 'compact') {
+    if (msg.id === 2 && msg.method === 'thread/resume') {
+      return send({ id: 2, result: {} });
+    }
+    if (msg.id === 3 && msg.method === 'thread/compact/start') {
+      send({ id: 3, result: {} });
+      return send({ method: 'thread/compacted', params: { threadId: msg.params.threadId, turnId: 't1' } });
+    }
+  } else if (mode === 'sample-ok' || mode === 'sample-null') {
+    if (msg.id === 2 && msg.method === 'thread/resume') {
+      return send({ id: 2, result: { thread: { id: msg.params.threadId, turns: [{ id: 'turn-latest-1' }] } } });
+    }
+    if (msg.id === 3 && msg.method === 'thread/sample') {
+      if (mode === 'sample-null') {
+        return send({ id: 3, result: { sourceTurnId: 'turn-latest-1', responseId: 'r1', text: null } });
+      }
+      send({ method: 'thread/sample/textDelta', params: { requestId: 3, delta: 'Sample ' } });
+      return send({ id: 3, result: { sourceTurnId: 'turn-latest-1', responseId: 'r1', text: 'Sample answer!' } });
+    }
+  }
+});
+`;
+
+test('probeCodexCapabilities combines built-ins, custom prompts, and app-server skills with filesystem fallback', { timeout: 5000 }, async (t) => {
+  const { workspacePath } = fixture(t, 'codex');
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-codex-home-'));
+  t.after(() => fs.rmSync(codexHome, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(workspacePath, '.codex', 'prompts'), { recursive: true });
+  fs.writeFileSync(
+    path.join(workspacePath, '.codex', 'prompts', 'release.md'),
+    '---\ndescription: Workspace release flow\nargument-hint: <version>\n---\nRelease $1 with notes: $ARGUMENTS',
+  );
+  fs.mkdirSync(path.join(codexHome, 'prompts'), { recursive: true });
+  fs.writeFileSync(
+    path.join(codexHome, 'prompts', 'release.md'),
+    '---\ndescription: Global release flow\n---\nGlobal release',
+  );
+  fs.writeFileSync(
+    path.join(codexHome, 'prompts', 'check.md'),
+    'Run project checks carefully.',
+  );
+
+  fs.mkdirSync(path.join(codexHome, 'skills', 'fallback-skill'), { recursive: true });
+  fs.writeFileSync(
+    path.join(codexHome, 'skills', 'fallback-skill', 'SKILL.md'),
+    '---\nname: fallback-skill\ndescription: Local FS skill\n---\nDo fallback',
+  );
+
+  const prompts = discoverCodexCustomPrompts(workspacePath, codexHome);
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[0].name, 'prompts:check');
+  assert.equal(prompts[1].name, 'prompts:release');
+  assert.equal(prompts[1].description, 'Workspace release flow');
+  assert.equal(prompts[1].inputHint, '<version>');
+  assert.equal(expandCodexPromptTemplate(prompts[1].body, 'v1.2 hotfix'), 'Release v1.2 with notes: v1.2 hotfix');
+  assert.equal(expandCodexPromptTemplate('Check repo.', 'focus tests'), 'Check repo.\n\nfocus tests');
+
+  const caps = await probeCodexCapabilities(workspacePath, {
+    codexHome,
+    spawn: (_cmd, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'caps'], opts),
+  });
+  assert.equal(caps.available, true);
+  assert.equal(caps.model, 'gpt-6.3-astra');
+  assert.deepEqual(caps.models, [{ value: 'smart', name: 'Smart' }, { value: 'fast', name: 'fast' }]);
+  assert.equal(caps.reasoningEffort, 'high');
+  assert.ok(caps.commands.some((c) => c.name === 'btw' && c.category === 'builtin'));
+  assert.ok(caps.commands.some((c) => c.name === 'review' && c.category === 'builtin'));
+  assert.ok(caps.commands.some((c) => c.name === 'prompts:release' && c.category === 'prompt'));
+  assert.ok(caps.commands.some((c) => c.name === 'frontend-design' && c.trigger === '$' && c.category === 'skill'));
+  assert.ok(caps.commands.some((c) => c.name === 'plan:plan' && c.source === 'codex-plugin' && c.description === 'Build planning brief'));
+  assert.ok(!caps.commands.some((c) => c.name === 'disabled-skill'));
+
+  // Fallback when app-server spawn fails
+  const fallback = await probeCodexCapabilities(workspacePath, {
+    codexHome,
+    spawn: (_cmd, _args, opts) => spawn(process.execPath, ['-e', 'process.exit(1)'], opts),
+  });
+  assert.equal(fallback.available, true);
+  assert.ok(fallback.commands.some((c) => c.name === 'fallback-skill' && c.trigger === '$'));
+});
+
+test('Codex model list failure preserves skills and CLI config', async (t) => {
+  const { workspacePath } = fixture(t, 'codex');
+  const caps = await probeCodexCapabilities(workspacePath, {
+    spawn: (_, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'no-models'], opts),
+  });
+  assert.equal(caps.modelsError, 'unsupported');
+  assert.equal(caps.model, 'gpt-6.3-astra');
+  assert.ok(caps.commands.some((cmd) => cmd.name === 'frontend-design'));
+});
+
+test('Codex picker keeps the catalog default when skills and config are unavailable', async (t) => {
+  const { workspacePath } = fixture(t, 'codex');
+  const caps = await probeCodexCapabilities(workspacePath, {
+    codexHome: workspacePath,
+    spawn: (_, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'models-only'], opts),
+  });
+  assert.equal(caps.model, 'smart');
+  assert.equal(caps.models.length, 2);
+  assert.equal(caps.modelsError, undefined);
+});
+
+test('Codex model selection persists by workspace and applies to exec and resume until cleared', async (t) => {
+  const { repos, adapters } = createRoomFixture(t);
+  const { workspacePath, ctx } = fixture(t, 'codex');
+  const other = fixture(t, 'codex');
+  const seen: string[][] = [];
+  const makeAdapter = () => new CodexAdapter({
+    settings: repos.settings,
+    spawnAppServer: (_, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'caps'], opts),
+    spawn: (_, args, opts) => {
+      seen.push(args);
+      return spawn(process.execPath, ['-e', "require('fs').writeFileSync(process.argv[1], 'ok')", args[args.indexOf('-o') + 1]], opts);
+    },
+  });
+  const app = createAgentRoutes(adapters, undefined, repos.settings, undefined, undefined, makeAdapter());
+  const patch = (model: unknown) => app.request('/codex/config?cwd=' + encodeURIComponent(workspacePath), {
+    method: 'PATCH', body: JSON.stringify({ model }),
+  });
+  assert.equal((await patch('smart')).status, 200);
+  assert.equal((await patch('other')).status, 400);
+  assert.equal((await patch('')).status, 400);
+  const adapter = makeAdapter();
+  assert.equal((await adapter.getCapabilities({ cwd: workspacePath })).selectedModel, 'smart');
+  await adapter.run(ctx);
+  ctx.task.externalSessionId = 'thread1';
+  await adapter.run(ctx);
+  await adapter.run(other.ctx);
+  assert.deepEqual(seen[0].slice(0, 3), ['exec', '--model', 'smart']);
+  assert.deepEqual(seen[1].slice(0, 7), ['exec', '--model', 'smart', '-s', 'danger-full-access', 'resume', 'thread1']);
+  assert.ok(!seen[2].includes('--model'));
+  assert.equal((await patch(null)).status, 200);
+  assert.equal((await adapter.getCapabilities({ cwd: workspacePath })).selectedModel, undefined);
+  await adapter.run(ctx);
+  assert.ok(!seen[3].includes('--model'));
+});
+
+test('buildCodexReviewArgs and parseCodexCommandInput handle flags, mentions, and defaults', () => {
+  assert.deepEqual(parseCodexCommandInput('@codex /review --base main check auth'), {
+    kind: 'slash',
+    name: 'review',
+    args: '--base main check auth',
+  });
+  assert.deepEqual(parseCodexCommandInput('@codex $frontend-design card'), {
+    kind: 'skill',
+    name: 'frontend-design',
+    args: 'card',
+  });
+  assert.deepEqual(buildCodexReviewArgs('/ws', 'out', '', true), [
+    'exec', '-C', '/ws', 'review', '--json', '-o', 'out', '--uncommitted',
+  ]);
+  assert.deepEqual(buildCodexReviewArgs('/ws', 'out', '--base main --title "Auth PR" focus security', false), [
+    'exec', '-C', '/ws', 'review', '--json', '-o', 'out', '--skip-git-repo-check', '--base', 'main', '--title', 'Auth PR', 'focus security',
+  ]);
+});
+
+test('CodexAdapter executes /diff, /status, /compact, /review, /plan, /prompts:*, and /<skill>', { timeout: 5000 }, async (t) => {
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-codex-run-home-'));
+  t.after(() => fs.rmSync(codexHome, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(codexHome, 'prompts'), { recursive: true });
+  fs.writeFileSync(
+    path.join(codexHome, 'prompts', 'audit.md'),
+    '---\ndescription: Security audit\n---\nAudit target: $ARGUMENTS',
+  );
+
+  // 1. /diff in git repo without spawning codex
+  {
+    const { ctx, events, workspacePath } = fixture(t, 'codex');
+    execFileSync('git', ['init', '-q', workspacePath], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(workspacePath, 'a.txt'), 'v1\n');
+    execFileSync('git', ['add', 'a.txt'], { cwd: workspacePath, stdio: 'ignore' });
+    fs.writeFileSync(path.join(workspacePath, 'a.txt'), 'v2\n');
+    ctx.task.prompt = '/diff';
+    let spawned = false;
+    const adapter = new CodexAdapter({
+      codexHome,
+      spawn: () => {
+        spawned = true;
+        throw new Error('should not spawn codex');
+      },
+    });
+    await adapter.run(ctx);
+    assert.equal(spawned, false);
+    const completed = events.find((e) => e.type === 'completed');
+    assert.ok(completed && completed.type === 'completed');
+    assert.match(completed.finalText, /\+v2/);
+  }
+
+  // 2. /status without spawning codex exec
+  {
+    const { ctx, events } = fixture(t, 'codex');
+    ctx.task.prompt = '@codex /status';
+    ctx.task.externalSessionId = 'thr-123';
+    const adapter = new CodexAdapter({
+      codexHome,
+      spawnAppServer: (_cmd, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'caps'], opts),
+      spawn: () => {
+        throw new Error('should not spawn codex exec');
+      },
+    });
+    t.mock.method(adapter, 'healthCheck', async () => ({ ok: true, version: 'test' }));
+    await adapter.run(ctx);
+    const completed = events.find((e) => e.type === 'completed');
+    assert.ok(completed && completed.type === 'completed');
+    assert.match(completed.finalText, /gpt-6\.3-astra/);
+    assert.match(completed.finalText, /danger-full-access/);
+    assert.match(completed.finalText, /thr-123/);
+  }
+
+  // 3. /compact without session and with bound session via app-server
+  {
+    const { ctx, events } = fixture(t, 'codex');
+    ctx.task.prompt = '/compact';
+    const wireLog = path.join(codexHome, 'compact-wire.jsonl');
+    const adapter = new CodexAdapter({
+      codexHome,
+      spawnAppServer: (_cmd, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'compact', wireLog], opts),
+    });
+    await adapter.run(ctx);
+    const noSid = events.find((e) => e.type === 'completed');
+    assert.ok(noSid && noSid.type === 'completed');
+    assert.match(noSid.finalText, /还没有已绑定的 Codex 线程/);
+
+    const withSid = fixture(t, 'codex');
+    withSid.ctx.task.prompt = '/compact';
+    withSid.ctx.task.externalSessionId = 'thr-compact-1';
+    await adapter.run(withSid.ctx);
+    const okSid = withSid.events.find((e) => e.type === 'completed');
+    assert.ok(okSid && okSid.type === 'completed');
+    assert.match(okSid.finalText, /thr-compact-1/);
+    const wire = fs.readFileSync(wireLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.ok(wire.some((m) => m.method === 'thread/compact/start' && m.params.threadId === 'thr-compact-1'));
+  }
+
+  // 4. /review, /plan (read-only sandbox), /prompts:audit, and /frontend-design -> $frontend-design
+  {
+    const seenArgs: string[][] = [];
+    const adapter = new CodexAdapter({
+      codexHome,
+      spawnAppServer: (_cmd, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'caps'], opts),
+      spawn: (_cmd, args, opts) => {
+        seenArgs.push(args);
+        const output = args[args.indexOf('-o') + 1];
+        return spawn(process.execPath, ['-e', "require('node:fs').writeFileSync(process.argv[1], 'ok')", output], opts);
+      },
+    });
+
+    for (const prompt of [
+      '@codex /review --base main check edge cases',
+      '/plan refactor auth module',
+      '/prompts:audit auth flow',
+      '/frontend-design build card',
+    ]) {
+      const f = fixture(t, 'codex');
+      f.ctx.artifacts.captureGitDiff = async () => undefined;
+      f.ctx.task.prompt = prompt;
+      await adapter.run(f.ctx);
+    }
+
+    assert.ok(seenArgs[0].includes('review'));
+    assert.ok(seenArgs[0].includes('--base'));
+    assert.ok(!seenArgs[0].includes('-s'));
+
+    const planSandIdx = seenArgs[1].indexOf('-s');
+    assert.equal(seenArgs[1][planSandIdx + 1], 'read-only');
+    assert.match(seenArgs[1].at(-1)!, /Plan Mode/);
+
+    assert.match(seenArgs[2].at(-1)!, /Audit target: auth flow/);
+    assert.match(seenArgs[3].at(-1)!, /^\$frontend-design build card/);
+
+    // /plan forces read-only even on resumed sessions; configured sandboxMode governs regular prompts
+    const resumedPlan = fixture(t, 'codex');
+    resumedPlan.ctx.artifacts.captureGitDiff = async () => undefined;
+    resumedPlan.ctx.task.prompt = '/plan inspect resumed session';
+    resumedPlan.ctx.task.externalSessionId = 'thr-plan-1';
+    await adapter.run(resumedPlan.ctx);
+    const resumedPlanArgs = seenArgs[4];
+    assert.equal(resumedPlanArgs[resumedPlanArgs.indexOf('-s') + 1], 'read-only');
+    assert.ok(resumedPlanArgs.indexOf('-s') < resumedPlanArgs.indexOf('resume'));
+
+    const restrictedSeenArgs: string[][] = [];
+    const restrictedAdapter = new CodexAdapter({
+      codexHome,
+      sandboxMode: 'workspace-write',
+      spawn: (_cmd, args, opts) => {
+        restrictedSeenArgs.push(args);
+        const output = args[args.indexOf('-o') + 1];
+        return spawn(process.execPath, ['-e', "require('node:fs').writeFileSync(process.argv[1], 'ok')", output], opts);
+      },
+    });
+    const restricted = fixture(t, 'codex');
+    restricted.ctx.artifacts.captureGitDiff = async () => undefined;
+    restricted.ctx.task.prompt = 'check status';
+    await restrictedAdapter.run(restricted.ctx);
+    assert.equal(restrictedSeenArgs[0][restrictedSeenArgs[0].indexOf('-s') + 1], 'workspace-write');
+  }
+});
+
+test('CodexAdapter.askSideQuestion uses thread/sample when active thread exists and falls back to ephemeral exec', { timeout: 5000 }, async (t) => {
+  // 1. Native thread/sample path streams textDelta and avoids spawning codex exec
+  {
+    const { ctx } = fixture(t, 'codex');
+    const wireLog = path.join(ctx.task.workspacePath, 'sample-wire.jsonl');
+    const deltas: string[] = [];
+    const adapter = new CodexAdapter({
+      spawnAppServer: (_cmd, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'sample-ok', wireLog], opts),
+      spawn: () => {
+        throw new Error('should not invoke codex exec when thread/sample succeeds');
+      },
+    });
+    const answer = await adapter.askSideQuestion({
+      roomId: ctx.task.roomId,
+      workspacePath: ctx.task.workspacePath,
+      question: 'What does this file export?',
+      externalSessionId: 'thr-live-1',
+      history: [],
+      liveDraftText: 'scanning routes...',
+      signal: new AbortController().signal,
+      onDelta: (d) => deltas.push(d),
+    });
+    assert.equal(answer, 'Sample answer!');
+    assert.deepEqual(deltas, ['Sample ', 'answer!']);
+    const wire = fs.readFileSync(wireLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const sampleReq = wire.find((m) => m.method === 'thread/sample');
+    assert.equal(sampleReq?.params.expectedTurnId, 'turn-latest-1');
+    assert.equal(sampleReq?.params.allowInProgressTurn, true);
+    assert.equal(sampleReq?.params.disableMcp, true);
+  }
+
+  // 2. Fallback to `codex exec --ephemeral -s read-only` (without L2Y_* hook vars) when thread/sample returns null
+  {
+    const { ctx } = fixture(t, 'codex');
+    const deltas: string[] = [];
+    let capturedArgs: string[] = [];
+    let capturedHasHookEnv = true;
+    const adapter = new CodexAdapter({
+      spawnAppServer: (_cmd, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'sample-null'], opts),
+      spawn: (_cmd, args, opts) => {
+        capturedArgs = args;
+        capturedHasHookEnv = Boolean(opts.env.L2Y_TASK_ID || opts.env.L2Y_CALLBACK_URL);
+        const output = args[args.indexOf('-o') + 1];
+        return spawn(process.execPath, ['-e', String.raw`
+          require('node:fs').writeFileSync(process.argv[1], 'ephemeral fallback');
+          require('node:fs').writeSync(1, JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'ephemeral answer' } }) + '\n');
+        `, output], opts);
+      },
+    });
+    const answer = await adapter.askSideQuestion({
+      roomId: ctx.task.roomId,
+      workspacePath: ctx.task.workspacePath,
+      question: 'Quick question',
+      externalSessionId: 'thr-null-1',
+      history: [],
+      signal: new AbortController().signal,
+      onDelta: (d) => deltas.push(d),
+    });
+    assert.equal(answer, 'ephemeral answer');
+    assert.deepEqual(deltas, ['ephemeral answer']);
+    assert.equal(capturedHasHookEnv, false);
+    assert.ok(capturedArgs.includes('--ephemeral'));
+    assert.equal(capturedArgs[capturedArgs.indexOf('-s') + 1], 'read-only');
+  }
 });

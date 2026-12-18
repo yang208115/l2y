@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import {
+  AskBtwInputSchema,
   CreateRoomInputSchema,
   EditMessageInputSchema,
   MAX_UPLOAD_FILES_PER_REQUEST,
@@ -151,6 +152,7 @@ export function createRoomRoutes(
     }
     const deleted = repos.rooms.delete(roomId);
     if (!deleted) return c.json({ error: 'Room not found' }, 404);
+    hub.dismissBtw(roomId);
     analyzer.clearRoomSnapshot(roomId);
     return c.json({ ok: true });
   });
@@ -180,6 +182,34 @@ export function createRoomRoutes(
       const status = msg.includes('not found') ? 404 : 400;
       return c.json({ error: msg }, status);
     }
+  });
+
+  app.post('/:id/btw', async (c) => {
+    const roomId = c.req.param('id');
+    const body = await c.req.json();
+    const parsed = AskBtwInputSchema.parse(body);
+    try {
+      const btw = hub.askBtw(roomId, parsed);
+      return c.json({ btw }, 201);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const status = msg.includes('Room not found') ? 404 : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.post('/:id/btw/cancel', (c) => {
+    const roomId = c.req.param('id');
+    if (!repos.rooms.getById(roomId)) return c.json({ error: 'Room not found' }, 404);
+    const btw = hub.cancelBtw(roomId);
+    return c.json({ btw });
+  });
+
+  app.delete('/:id/btw', (c) => {
+    const roomId = c.req.param('id');
+    if (!repos.rooms.getById(roomId)) return c.json({ error: 'Room not found' }, 404);
+    hub.dismissBtw(roomId);
+    return c.json({ ok: true });
   });
 
   app.post('/:id/messages/:messageId/rollback', (c) => {
@@ -474,6 +504,7 @@ export function createRoomRoutes(
         timestamp: Date.now(),
         draft: hub.getDraft(roomId),
         queuedMessages: repos.queuedMessages.listByRoom(roomId),
+        btw: hub.getBtwState(roomId),
       });
 
       sendEvent('room_event', { type: 'room_updated', room });

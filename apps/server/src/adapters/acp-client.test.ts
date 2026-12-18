@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { createRepositories } from '../db/repos.js';
 import { initDatabase } from '../db/sqlite.js';
 import { createAgentRoutes } from '../routes/agents.js';
-import { DEFAULT_ACP_PROGRESS_PROMPT, probeAcpModels, type AcpOptions } from './acp-client.js';
+import { DEFAULT_ACP_PROGRESS_PROMPT, parseAcpAvailableCommands, probeAcpModels, type AcpOptions } from './acp-client.js';
 import { AgyAcpAdapter } from './agy-acp.js';
 import { AdapterRegistry } from './types.js';
 import { fixture } from './test-support.js';
@@ -42,18 +42,26 @@ lines.on('line', (line) => {
       return;
     }
     logLine('noise\n{broken');
-    if (scenario.startsWith('antigravity-meta')) {
+    if (scenario.startsWith('antigravity-meta') || scenario.startsWith('btw')) {
       return send({
         id,
         result: {
           protocolVersion: 1,
           agentCapabilities: {
+            ...(scenario === 'btw-no-fork' ? {} : { sessionCapabilities: { fork: {} } }),
             _meta: { antigravity: { systemPrompt: { append: true } } },
           },
         },
       });
     }
     return send({ id, result: { protocolVersion: 1 } });
+  }
+  if (method === 'session/fork') {
+    if (scenario === 'btw-fork-err') {
+      return send({ id, error: { code: -32601, message: 'session not found' } });
+    }
+    sessionId = 'forked-btw-id';
+    return send({ id, result: { sessionId } });
   }
   if (method === 'session/resume' || method === 'session/load') {
     if (scenario === 'new' || scenario === 'antigravity-meta' || (scenario === 'load' && method === 'session/resume')) {
@@ -64,7 +72,7 @@ lines.on('line', (line) => {
   }
   if (method === 'session/new') {
     sessionId = 'new-id';
-    return send({
+    send({
       id,
       result: {
         sessionId,
@@ -102,6 +110,17 @@ lines.on('line', (line) => {
         ],
       },
     });
+    if (scenario === 'with-commands') {
+      update('available_commands_update', {
+        availableCommands: [
+          { name: 'frontend-design', description: 'Design UI' },
+          { name: 'usage', description: 'Show usage and quota' },
+          { name: '/plan', description: 'Plan before acting', input: { hint: '<task>' } },
+          { name: 'USAGE', description: 'duplicate case-insensitive' },
+        ],
+      });
+    }
+    return;
   }
   if (method === 'session/set_mode') return send({ id, result: null });
   if (method === 'session/set_config_option') {
@@ -232,6 +251,38 @@ lines.on('line', (line) => {
       return;
     }
     promptId = id;
+    if (scenario === 'compact-empty') {
+      update('usage_update', {
+        used: 505887,
+        size: 1048576,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 500961,
+              outputTokens: 4926,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 529,
+              totalTokens: 505887,
+            },
+          },
+        },
+      });
+      return send({
+        id,
+        result: {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 500961,
+            outputTokens: 4926,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 0,
+            thoughtTokens: 529,
+            totalTokens: 505887,
+          },
+        },
+      });
+    }
     if (scenario === 'progress-rich') {
       update('tool_call', {
         toolCallId: 'call_steps',
@@ -304,6 +355,23 @@ lines.on('line', (line) => {
       });
       update('agent_message_chunk', { content: { type: 'text', text: 'finished' } });
       return send({ id: promptId, result: { stopReason: 'end_turn' } });
+    }
+    if (scenario === 'btw-fork' || scenario === 'btw-fork-err' || scenario === 'btw-no-fork') {
+      promptId = id;
+      update('agent_message_chunk', { content: { type: 'text', text: 'side ' } });
+      send({
+        id: 'btw-perm',
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          toolCall: { toolCallId: 'T1', name: 'edit', kind: 'edit' },
+          options: [
+            { optionId: 'yes', kind: 'allow_once', name: 'Yes' },
+            { optionId: 'no', kind: 'reject_once', name: 'No' },
+          ],
+        },
+      });
+      return;
     }
     if (scenario === 'thought') {
       update('agent_thought_chunk', { content: { type: 'text', text: 'thinking...' } });
@@ -451,6 +519,10 @@ lines.on('line', (line) => {
   if (id === 0 && msg.error) {
     unknownReceived = true;
     update('agent_message_chunk', { content: { text: '!' } });
+  }
+  if (id === 'btw-perm') {
+    update('agent_message_chunk', { content: { type: 'text', text: msg.result?.outcome?.optionId || 'none' } });
+    return send({ id: promptId, result: { stopReason: 'end_turn' } });
   }
   if (id === 'perm') permissionReceived = true;
   if (unknownReceived && permissionReceived && scenario !== 'cancel') {
@@ -926,4 +998,248 @@ test('ACP emits newSegment on messageId transitions without tagging chunks insid
     { type: 'text_delta', delta: '最终结果', newSegment: true },
     { type: 'text_delta', delta: '完成！' },
   ]);
+});
+
+test('probeAcpModels collects available_commands_update and AgyAcpAdapter caches per cwd', { timeout: 5000 }, async (t) => {
+  const wsA = createTempDir(t, 'l2y-acp-ws-a-');
+  const wsB = createTempDir(t, 'l2y-acp-ws-b-');
+  const logDir = createTempDir(t, 'l2y-acp-cmds-wire-');
+  let spawnCount = 0;
+
+  const adapter = new AgyAcpAdapter({
+    spawn: (_cmd, _args, opts) => {
+      spawnCount++;
+      const wirePath = path.join(logDir, `wire-${spawnCount}.jsonl`);
+      return spawn(process.execPath, ['-e', peer, 'with-commands', wirePath], opts);
+    },
+  });
+
+  const directParsed = parseAcpAvailableCommands([
+    { name: '/compact', description: 'Compact context' },
+    { name: 'custom-skill', description: 'Run skill' },
+  ]);
+  assert.deepEqual(directParsed, [
+    {
+      name: 'compact',
+      description: 'Compact context',
+      category: 'builtin',
+      trigger: '/',
+      insertText: '/compact ',
+      source: 'agy-acp',
+    },
+    {
+      name: 'custom-skill',
+      description: 'Run skill',
+      category: 'skill',
+      trigger: '/',
+      insertText: '/custom-skill ',
+      source: 'agy-acp',
+    },
+  ]);
+
+  const capsA1 = await adapter.getCapabilities({ cwd: wsA });
+  assert.equal(capsA1.available, true);
+  assert.deepEqual(capsA1.commands, [
+    {
+      name: 'btw',
+      description: 'Ask a side question without interrupting the current task',
+      category: 'builtin',
+      trigger: '/',
+      insertText: '/btw ',
+      inputHint: '<question>',
+      source: 'l2y-btw',
+    },
+    {
+      name: 'plan',
+      description: 'Plan before acting',
+      category: 'builtin',
+      trigger: '/',
+      insertText: '/plan ',
+      inputHint: '<task>',
+      source: 'agy-acp',
+    },
+    {
+      name: 'usage',
+      description: 'Show usage and quota',
+      category: 'builtin',
+      trigger: '/',
+      insertText: '/usage',
+      source: 'agy-acp',
+    },
+    {
+      name: 'frontend-design',
+      description: 'Design UI',
+      category: 'skill',
+      trigger: '/',
+      insertText: '/frontend-design ',
+      source: 'agy-acp',
+    },
+  ]);
+  assert.equal(spawnCount, 1);
+
+  // Cached hit for wsA does not respawn; wsB triggers a separate probe; refresh=true forces respawn.
+  await adapter.getCapabilities({ cwd: wsA });
+  assert.equal(spawnCount, 1);
+  await adapter.getCapabilities({ cwd: wsB });
+  assert.equal(spawnCount, 2);
+  await adapter.getCapabilities({ cwd: wsA, refresh: true });
+  assert.equal(spawnCount, 3);
+  assert.equal(adapter.getCachedCapabilities(wsA)?.commands.length, 4);
+});
+
+test('AgyAcpAdapter preserves leading slash commands and sends bare /usage without wrapper', { timeout: 5000 }, async (t) => {
+  // 1. Bare /usage and `@agy /usage` strip mention and omit room/collaboration wrappers
+  for (const rawPrompt of ['/usage', '@agy /usage']) {
+    const { ctx, adapter, wire } = setup(t, 'thought');
+    ctx.task.prompt = rawPrompt;
+    ctx.collaboration = { participants: ['personal', 'agy'], remainingHops: 2 };
+    ctx.history = [
+      {
+        id: 'm1',
+        roomId: ctx.task.roomId,
+        senderType: 'user',
+        senderName: '主人',
+        content: 'earlier chat',
+        artifactIds: [],
+        createdAt: Date.now(),
+      },
+    ];
+    await adapter.run(ctx);
+    const promptRpc = wire().find((m) => m.method === 'session/prompt');
+    assert.equal(promptRpc?.params.prompt[0].text, '/usage');
+  }
+
+  // 2. Argument-bearing `/plan fix login` and `@agy /plan fix login` keep slash command at index 0 before context
+  for (const rawPrompt of ['/plan fix login', '@agy /plan fix login']) {
+    const { ctx, adapter, wire } = setup(t, 'thought');
+    ctx.task.prompt = rawPrompt;
+    ctx.collaboration = { participants: ['personal', 'agy'], remainingHops: 2 };
+    ctx.history = [
+      {
+        id: 'm1',
+        roomId: ctx.task.roomId,
+        senderType: 'user',
+        senderName: '主人',
+        content: 'earlier chat',
+        artifactIds: [],
+        createdAt: Date.now(),
+      },
+    ];
+    await adapter.run(ctx);
+    const promptText = wire().find((m) => m.method === 'session/prompt')?.params.prompt[0].text as string;
+    assert.ok(promptText.startsWith('/plan fix login\n\n'));
+    assert.match(promptText, /\[Room context:/);
+    assert.match(promptText, /\[l2y Room Collaboration:/);
+  }
+});
+
+test('AgyAcpAdapter.askSideQuestion uses session/fork, auto-denies tools, closes fork, and falls back to session/new', { timeout: 5000 }, async (t) => {
+  // 1. Native session/fork path when externalSessionId exists and peer supports fork
+  {
+    const { ctx, adapter, wire } = setup(t, 'btw-fork');
+    const deltas: string[] = [];
+    const answer = await adapter.askSideQuestion({
+      roomId: ctx.task.roomId,
+      workspacePath: ctx.task.workspacePath,
+      question: 'Where is foo defined?',
+      externalSessionId: 'main-agy-sid',
+      history: [],
+      liveDraftText: 'currently editing bar.ts',
+      signal: new AbortController().signal,
+      onDelta: (d) => deltas.push(d),
+    });
+    assert.equal(answer, 'side no');
+    assert.deepEqual(deltas, ['side ', 'no']);
+    const messages = wire();
+    const forkCall = messages.find((m) => m.method === 'session/fork');
+    assert.equal(forkCall?.params.sessionId, 'main-agy-sid');
+    assert.equal(messages.some((m) => m.method === 'session/new'), false);
+    assert.equal(messages.some((m) => m.method === 'session/set_mode'), false);
+    const closeCall = messages.find((m) => m.method === 'session/close');
+    assert.equal(closeCall?.params.sessionId, 'forked-btw-id');
+  }
+
+  // 2. Fallback to session/new with history when session/fork rejects
+  {
+    const { ctx, adapter, wire } = setup(t, 'btw-fork-err');
+    const deltas: string[] = [];
+    const answer = await adapter.askSideQuestion({
+      roomId: ctx.task.roomId,
+      workspacePath: ctx.task.workspacePath,
+      question: 'Explain the bug',
+      externalSessionId: 'expired-sid',
+      history: [
+        {
+          id: 'h1',
+          roomId: ctx.task.roomId,
+          senderType: 'user',
+          senderName: '主人',
+          content: 'Check auth flow',
+          artifactIds: [],
+          createdAt: Date.now(),
+        },
+      ],
+      signal: new AbortController().signal,
+      onDelta: (d) => deltas.push(d),
+    });
+    assert.equal(answer, 'side no');
+    const messages = wire();
+    assert.equal(messages.some((m) => m.method === 'session/fork'), true);
+    assert.equal(messages.some((m) => m.method === 'session/new'), true);
+    const promptText = messages.find((m) => m.method === 'session/prompt')?.params.prompt[0].text as string;
+    assert.match(promptText, /Check auth flow/);
+    assert.match(promptText, /Explain the bug/);
+  }
+});
+
+test('AgyAcpAdapter handles /compact cleanly without empty response or pre-compaction contextUsed', { timeout: 5000 }, async (t) => {
+  // 1. Without an externalSessionId, /compact responds locally and does not spawn ACP
+  {
+    const { ctx, events, adapter, wire } = setup(t, 'compact-empty');
+    ctx.task.prompt = '/compact';
+    ctx.task.externalSessionId = undefined;
+    await adapter.run(ctx);
+    assert.throws(() => wire(), /ENOENT/);
+    assert.deepEqual(events, [
+      { type: 'text_delta', delta: '当前会话还没有已绑定的 Antigravity 会话，暂无需压缩上下文。' },
+      { type: 'completed', finalText: '当前会话还没有已绑定的 Antigravity 会话，暂无需压缩上下文。' },
+    ]);
+  }
+
+  // 2. Bound session sends bare /compact, strips contextUsed from usage_updated, and synthesizes friendly completion text
+  for (const rawPrompt of ['/compact', '@agy /compact']) {
+    const { ctx, events, adapter, wire } = setup(t, 'compact-empty');
+    ctx.task.prompt = rawPrompt;
+    ctx.task.externalSessionId = 'sid-compact-1';
+    ctx.collaboration = { participants: ['personal', 'agy'], remainingHops: 2 };
+    await adapter.run(ctx);
+
+    const promptText = wire().find((m) => m.method === 'session/prompt')?.params.prompt[0].text as string;
+    assert.equal(promptText, '/compact');
+
+    const usageEvents = events.filter(
+      (e): e is Extract<typeof e, { type: 'usage_updated' }> => e.type === 'usage_updated',
+    );
+    assert.ok(usageEvents.length >= 1);
+    const lastUsage = usageEvents.at(-1)!.usage;
+    assert.equal('contextUsed' in lastUsage, false);
+    assert.equal(lastUsage.inputTokens, 500961);
+    assert.equal(lastUsage.outputTokens, 4926);
+    assert.equal(lastUsage.reasoningTokens, 529);
+    assert.equal(lastUsage.totalTokens, 505887);
+    assert.equal(lastUsage.contextSize, 1048576);
+
+    const completed = events.at(-1);
+    assert.equal(completed?.type, 'completed');
+    if (completed?.type === 'completed') {
+      assert.match(completed.finalText, /500,961/);
+      assert.match(completed.finalText, /4,397/);
+      assert.match(completed.finalText, /sid-compact-1/);
+    }
+    const textDeltas = events
+      .filter((e): e is Extract<typeof e, { type: 'text_delta' }> => e.type === 'text_delta')
+      .map((e) => e.delta)
+      .join('');
+    assert.equal(textDeltas, completed?.type === 'completed' ? completed.finalText : '');
+  }
 });

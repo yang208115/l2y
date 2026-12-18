@@ -149,3 +149,53 @@ test('GET /api/agents/personal/test validates params, reports missing keys, and 
   assert.equal(authErrBody.ok, false);
   assert.match(authErrBody.error ?? '', /401/);
 });
+
+test('GET /api/agents/agy/models and /api/agents/codex/capabilities handle unregistered fallback and query forwarding', async (t) => {
+  const { repos, app: fallbackApp } = createTestHarness(t);
+
+  const agyMissing = await fallbackApp.request('/api/agents/agy/models');
+  assert.equal(agyMissing.status, 200);
+  assert.deepEqual(await agyMissing.json(), {
+    available: false,
+    models: [],
+    commands: [],
+    error: 'AGY adapter not registered',
+  });
+
+  const codexMissing = await fallbackApp.request('/api/agents/codex/capabilities');
+  assert.equal(codexMissing.status, 200);
+  assert.deepEqual(await codexMissing.json(), {
+    available: false,
+    models: [],
+    commands: [],
+    error: 'Codex adapter not registered',
+  });
+
+  const calls: Array<{ cwd?: string; refresh?: boolean }> = [];
+  const mockCodex = {
+    async updateConfig() { return undefined; },
+    async getCapabilities(options: { cwd?: string; refresh?: boolean } = {}) {
+      calls.push(options);
+      return {
+        available: true,
+        model: 'gpt-6.3-astra',
+        models: [],
+        reasoningEffort: 'high',
+        commands: [
+          { name: 'review', description: 'Code review', category: 'builtin' as const, trigger: '/' as const },
+        ],
+      };
+    },
+  };
+  const wiredApp = new Hono().route(
+    '/api/agents',
+    createAgentRoutes(new AdapterRegistry(), undefined, repos.settings, undefined, undefined, mockCodex),
+  );
+  const res = await wiredApp.request('/api/agents/codex/capabilities?cwd=%2Ftmp%2Frepo&refresh=1');
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { available: boolean; model?: string; commands: Array<{ name: string }> };
+  assert.equal(body.available, true);
+  assert.equal(body.model, 'gpt-6.3-astra');
+  assert.equal(body.commands[0]?.name, 'review');
+  assert.deepEqual(calls, [{ cwd: '/tmp/repo', refresh: true }]);
+});

@@ -66,6 +66,8 @@ import {
   buildPersonalInstructionSections,
   buildPersonalModelMessages,
   buildPersonalUserMessage,
+  BTW_SYSTEM_INSTRUCTION,
+  formatHistorySenderLabel,
 } from './prompt-builder.js';
 import {
   buildCacheBreakdown,
@@ -77,7 +79,13 @@ import {
   type PersonalRuntimeContextSnapshot,
 } from '../core/context-analysis.js';
 import type { ContextBreakdownItem } from '@l2y/shared';
-import type { AdapterRunContext, AdapterSteerInput, AdapterSteerResult, AgentAdapter } from './types.js';
+import type {
+  AdapterRunContext,
+  AdapterSideQuestionContext,
+  AdapterSteerInput,
+  AdapterSteerResult,
+  AgentAdapter,
+} from './types.js';
 
 const MAX_SUBAGENT_STEPS_DEFAULT = 15;
 const MCP_ARTIFACT_THRESHOLD_BYTES = 16 * 1024;
@@ -1463,6 +1471,75 @@ export class PersonalAgentAdapter implements AgentAdapter {
       session.ctx.artifacts,
     );
     return session.steer(userMessage);
+  }
+
+  async askSideQuestion(ctx: AdapterSideQuestionContext): Promise<string> {
+    const { signal, persona } = ctx;
+    if (signal.aborted) {
+      throw new Error('Side question cancelled');
+    }
+    const model = await this.resolveModelForPersona(persona, signal);
+    const instructions = [
+      persona?.systemPrompt?.trim(),
+      `[Runtime Context]\nWorkspace: ${ctx.workspacePath || 'None'}`,
+      BTW_SYSTEM_INSTRUCTION,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const messages: ModelMessage[] = [];
+    const recent = ctx.history.filter((m) => m.senderType !== 'system').slice(-30);
+    for (const msg of recent) {
+      const body = msg.content.trim();
+      if (!body) continue;
+      if (msg.senderType === 'personal') {
+        messages.push({ role: 'assistant', content: body });
+      } else {
+        messages.push({
+          role: 'user',
+          content: `[Room history | ${formatHistorySenderLabel(msg)}]\n${body}`,
+        });
+      }
+    }
+
+    const draftExcerpt = ctx.liveDraftText?.trim();
+    if (draftExcerpt) {
+      messages.push({
+        role: 'user',
+        content: `[Main task currently in progress (excerpt)]\n${draftExcerpt.slice(-4000)}`,
+      });
+    }
+    messages.push({ role: 'user', content: ctx.question.trim() });
+
+    const isSiwc = persona?.provider === 'chatgpt-oauth';
+    const sdkReasoning = persona?.reasoningEffort === 'ultra' ? 'max' : persona?.reasoningEffort;
+    const openAiOptions = isSiwc ? { store: false, systemMessageMode: 'developer' as const } : undefined;
+
+    const result = (this.options.streamText ?? streamText)({
+      model,
+      instructions,
+      messages,
+      abortSignal: signal,
+      maxRetries: 0,
+      onError: () => {},
+      ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
+      ...(persona?.temperature !== undefined && !isSiwc ? { temperature: persona.temperature } : {}),
+      ...(openAiOptions ? { providerOptions: { openai: openAiOptions } } : {}),
+    });
+
+    let answer = '';
+    for await (const part of result.fullStream) {
+      if (signal.aborted || part.type === 'abort') {
+        throw new Error('Side question cancelled');
+      }
+      if (part.type === 'text-delta' && part.text) {
+        answer += part.text;
+        ctx.onDelta(part.text);
+      } else if (part.type === 'error') {
+        throw part.error;
+      }
+    }
+    return answer.trim();
   }
 
   async cancel(_taskId: string): Promise<void> {

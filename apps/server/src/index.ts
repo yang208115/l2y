@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { ZodError } from 'zod';
 import { AgyAcpAdapter } from './adapters/agy-acp.js';
-import { CodexAdapter } from './adapters/codex.js';
+import { CodexAdapter, resolveCodexSandboxMode } from './adapters/codex.js';
 import { PersonalAgentAdapter } from './adapters/personal.js';
 import { AdapterRegistry } from './adapters/types.js';
 import { loadConfig } from './config.js';
@@ -95,6 +95,10 @@ const contextAnalysis = new ContextAnalysisService({
   siwc,
   agyAdapter,
 });
+const codexAdapter = new CodexAdapter({
+  settings: repos.settings,
+  sandboxMode: resolveCodexSandboxMode(process.env.L2Y_CODEX_SANDBOX),
+});
 const adapters = new AdapterRegistry();
 adapters.register(
   new PersonalAgentAdapter({
@@ -111,7 +115,7 @@ adapters.register(
     onContextSnapshot: (roomId, snapshot) => contextAnalysis.recordPersonalSnapshot(roomId, snapshot),
   }),
 );
-adapters.register(new CodexAdapter());
+adapters.register(codexAdapter);
 adapters.register(agyAdapter);
 
 const host = config.host === '0.0.0.0' ? '127.0.0.1' : config.host === '::' ? '::1' : config.host;
@@ -187,7 +191,7 @@ app.route('/api/context', createContextRoutes(contextAnalysis));
 app.route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts, contextAnalysis));
 app.route('/api/approvals', createApprovalRoutes(repos.approvals, approvals));
 app.route('/api/artifacts', createArtifactRoutes(repos.artifacts, artifacts));
-app.route('/api/agents', createAgentRoutes(adapters, agyAdapter, repos.settings, siwc, siwcModels));
+app.route('/api/agents', createAgentRoutes(adapters, agyAdapter, repos.settings, siwc, siwcModels, codexAdapter));
 app.route('/api/siwc', createSiwcRoutes(siwc, siwcUsage, siwcModels));
 app.route('/api/fs', createFsRoutes({ available: isLoopbackHost(config.host) }));
 app.route(

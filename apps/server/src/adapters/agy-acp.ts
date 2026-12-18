@@ -1,14 +1,61 @@
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
-import type { AgentHealth, AgyCapabilities, UpdateAgyConfigInput } from '@l2y/shared';
+import type { AgentHealth, AgyCapabilities, TokenUsage, UpdateAgyConfigInput } from '@l2y/shared';
 import type { AcpMessageRepo, SettingsRepo } from '../db/repos.js';
-import { AcpClient, type AcpOptions, type AcpProbeResult, probeAcpModels } from './acp-client.js';
-import { buildAgentPrompt } from './prompt-builder.js';
+import {
+  AcpClient,
+  ensureAgyBtwCommand,
+  type AcpOptions,
+  type AcpProbeResult,
+  probeAcpModels,
+} from './acp-client.js';
+import {
+  buildAgentPrompt,
+  buildNativeSideQuestionPrompt,
+  buildSideQuestionPrompt,
+  stripLeadingAgentMention,
+} from './prompt-builder.js';
 import { captureChanges } from './process.js';
-import type { AdapterRunContext, AdapterSteerInput, AdapterSteerResult, AgentAdapter } from './types.js';
+import type {
+  AdapterRunContext,
+  AdapterSideQuestionContext,
+  AdapterSteerInput,
+  AdapterSteerResult,
+  AgentAdapter,
+} from './types.js';
 
 const execFileAsync = promisify(execFile);
+
+// Native AGY commands that must be sent bare (without context wrappers) to trigger ACP's fast native handler.
+const AGY_BARE_SLASH_COMMANDS = new Set(['usage', 'compact']);
+
+export function isAgyCompactPrompt(rawPrompt: string): boolean {
+  const normalized = stripLeadingAgentMention(rawPrompt, 'agy');
+  return /^\/compact(?:\s|$)/i.test(normalized);
+}
+
+function formatAgyCompactReply(sessionId?: string, usage?: TokenUsage): string {
+  const beforeTokens = usage && usage.inputTokens > 0 ? usage.inputTokens : undefined;
+  const summaryTokens =
+    usage && usage.outputTokens > 0
+      ? Math.max(1, usage.outputTokens - Math.min(usage.reasoningTokens ?? 0, usage.outputTokens - 1))
+      : undefined;
+
+  if (beforeTokens && summaryTokens) {
+    const beforeLabel = beforeTokens.toLocaleString('en-US');
+    const summaryLabel = summaryTokens.toLocaleString('en-US');
+    return sessionId
+      ? `已完成 Antigravity 会话上下文压缩（压缩前输入 ${beforeLabel} tokens → 摘要约 ${summaryLabel} tokens，会话 \`${sessionId}\`）。`
+      : `已完成 Antigravity 会话上下文压缩（压缩前输入 ${beforeLabel} tokens → 摘要约 ${summaryLabel} tokens）。`;
+  }
+  if (sessionId) {
+    return `已完成 Antigravity 会话上下文压缩（会话 \`${sessionId}\`）。`;
+  }
+  return '已完成 Antigravity 会话上下文压缩。';
+}
 
 export interface AgyAcpAdapterOptions extends AcpOptions {
   settings?: SettingsRepo;
@@ -18,8 +65,9 @@ export interface AgyAcpAdapterOptions extends AcpOptions {
 export class AgyAcpAdapter implements AgentAdapter {
   readonly kind = 'agy' as const;
   private readonly clients = new Map<string, { client: AcpClient; artifacts: AdapterRunContext['artifacts'] }>();
-  private cachedProbe?: AcpProbeResult;
-  private inFlightProbe?: Promise<AcpProbeResult>;
+  private readonly cachedProbes = new Map<string, AcpProbeResult>();
+  private readonly inFlightProbes = new Map<string, Promise<AcpProbeResult>>();
+  private lastProbeCwd?: string;
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {}
 
@@ -45,8 +93,11 @@ export class AgyAcpAdapter implements AgentAdapter {
 
   private resolveProbeCwd(cwd?: string): string {
     const trimmed = cwd?.trim();
-    if (trimmed && fs.statSync(trimmed, { throwIfNoEntry: false })?.isDirectory()) {
-      return trimmed;
+    if (trimmed) {
+      const resolved = path.resolve(trimmed);
+      if (fs.statSync(resolved, { throwIfNoEntry: false })?.isDirectory()) {
+        return resolved;
+      }
     }
     return process.cwd();
   }
@@ -58,36 +109,54 @@ export class AgyAcpAdapter implements AgentAdapter {
     return { selectedModel, selectedThoughtLevel };
   }
 
-  getCachedCapabilities(): AgyCapabilities | undefined {
+  private getCachedProbe(cwd?: string): AcpProbeResult | undefined {
+    if (cwd?.trim()) {
+      return this.cachedProbes.get(this.resolveProbeCwd(cwd));
+    }
+    return this.lastProbeCwd ? this.cachedProbes.get(this.lastProbeCwd) : undefined;
+  }
+
+  getCachedCapabilities(cwd?: string): AgyCapabilities | undefined {
     const { selectedModel, selectedThoughtLevel } = this.readSelectedConfig();
-    if (!this.cachedProbe) return undefined;
+    const cached = this.getCachedProbe(cwd);
+    if (!cached) return undefined;
     return {
       available: true,
-      defaultModel: this.cachedProbe.defaultModel,
-      defaultThoughtLevel: this.cachedProbe.defaultThoughtLevel,
+      defaultModel: cached.defaultModel,
+      defaultThoughtLevel: cached.defaultThoughtLevel,
       selectedModel,
       selectedThoughtLevel,
-      models: this.cachedProbe.models,
+      models: cached.models,
+      commands: ensureAgyBtwCommand(cached.commands),
     };
   }
 
   async getCapabilities(options: { cwd?: string; refresh?: boolean } = {}): Promise<AgyCapabilities> {
     const { selectedModel, selectedThoughtLevel } = this.readSelectedConfig();
+    const targetCwd = this.resolveProbeCwd(options.cwd);
 
     try {
-      let probe = !options.refresh ? this.cachedProbe : undefined;
+      let probe = !options.refresh ? this.cachedProbes.get(targetCwd) : undefined;
       if (!probe) {
-        if (!this.inFlightProbe || options.refresh) {
-          const targetCwd = this.resolveProbeCwd(options.cwd);
+        let inFlight = !options.refresh ? this.inFlightProbes.get(targetCwd) : undefined;
+        if (!inFlight) {
           const task = probeAcpModels(targetCwd, this.options).then((result) => {
-            this.cachedProbe = result;
-            return result;
+            const normalized: AcpProbeResult = {
+              ...result,
+              commands: ensureAgyBtwCommand(result.commands),
+            };
+            this.cachedProbes.set(targetCwd, normalized);
+            this.lastProbeCwd = targetCwd;
+            return normalized;
           });
-          this.inFlightProbe = task.finally(() => {
-            if (this.inFlightProbe === task) this.inFlightProbe = undefined;
+          inFlight = task.finally(() => {
+            if (this.inFlightProbes.get(targetCwd) === inFlight) {
+              this.inFlightProbes.delete(targetCwd);
+            }
           });
+          this.inFlightProbes.set(targetCwd, inFlight);
         }
-        probe = await this.inFlightProbe;
+        probe = await inFlight;
       }
 
       return {
@@ -97,6 +166,7 @@ export class AgyAcpAdapter implements AgentAdapter {
         selectedModel,
         selectedThoughtLevel,
         models: probe.models,
+        commands: ensureAgyBtwCommand(probe.commands),
       };
     } catch (error) {
       return {
@@ -104,6 +174,7 @@ export class AgyAcpAdapter implements AgentAdapter {
         selectedModel,
         selectedThoughtLevel,
         models: [],
+        commands: ensureAgyBtwCommand([]),
         error: error instanceof Error ? error.message : 'Failed to query ACP models',
       };
     }
@@ -114,8 +185,9 @@ export class AgyAcpAdapter implements AgentAdapter {
     if (input.model !== undefined) updates.agyModel = input.model;
     if (input.thoughtLevel !== undefined) updates.agyThoughtLevel = input.thoughtLevel;
 
-    if (input.model !== undefined && input.thoughtLevel === undefined && this.cachedProbe) {
-      const nextModel = this.cachedProbe.models.find((m) => m.value === input.model);
+    const cachedProbe = this.getCachedProbe(cwd);
+    if (input.model !== undefined && input.thoughtLevel === undefined && cachedProbe) {
+      const nextModel = cachedProbe.models.find((m) => m.value === input.model);
       const currentThought = this.options.settings?.get('agyThoughtLevel');
       if (
         nextModel &&
@@ -133,21 +205,86 @@ export class AgyAcpAdapter implements AgentAdapter {
     return this.getCapabilities({ cwd });
   }
 
+  private buildAgyPrompt(
+    rawPrompt: string,
+    inputArtifacts: AdapterRunContext['inputArtifacts'],
+    artifacts: AdapterRunContext['artifacts'],
+    options?: Parameters<typeof buildAgentPrompt>[3],
+  ): string {
+    const normalizedPrompt = stripLeadingAgentMention(rawPrompt, 'agy');
+    const bareMatch = /^\/([a-z0-9][a-z0-9_.:-]*)(?:\s+([\s\S]*))?$/i.exec(normalizedPrompt);
+    if (
+      bareMatch
+      && AGY_BARE_SLASH_COMMANDS.has(bareMatch[1].toLowerCase())
+      && inputArtifacts.length === 0
+    ) {
+      return normalizedPrompt;
+    }
+    return buildAgentPrompt(normalizedPrompt, inputArtifacts, artifacts, {
+      ...options,
+      preserveLeadingSlash: true,
+    });
+  }
+
   async run(ctx: AdapterRunContext): Promise<void> {
     const { task, signal } = ctx;
     if (signal.aborted) return;
-    const prompt = buildAgentPrompt(task.prompt, ctx.inputArtifacts, ctx.artifacts, {
+
+    const isCompact = isAgyCompactPrompt(task.prompt) && ctx.inputArtifacts.length === 0;
+    if (isCompact && !task.externalSessionId) {
+      const noSessionReply = '当前会话还没有已绑定的 Antigravity 会话，暂无需压缩上下文。';
+      ctx.emit({ type: 'text_delta', delta: noSessionReply });
+      ctx.emit({ type: 'completed', finalText: noSessionReply });
+      return;
+    }
+
+    const targetCwd = this.resolveProbeCwd(task.workspacePath);
+    const prompt = this.buildAgyPrompt(task.prompt, ctx.inputArtifacts, ctx.artifacts, {
       currentAgent: task.agent,
       roomHistory: ctx.history,
       collaboration: ctx.collaboration,
       handoff: ctx.handoff,
     });
-    const client = new AcpClient(ctx, {
+
+    let latestCompactUsage: TokenUsage | undefined;
+    let boundSessionId = task.externalSessionId;
+    const runCtx: AdapterRunContext = isCompact
+      ? {
+          ...ctx,
+          emit: (event) => {
+            if (event.type === 'session_bound') {
+              boundSessionId = event.externalSessionId;
+              ctx.emit(event);
+              return;
+            }
+            if (event.type === 'usage_updated') {
+              latestCompactUsage = event.usage;
+              // Compaction telemetry reports pre-compaction input + summary output as `used`,
+              // not the post-compaction window occupancy. Strip `contextUsed` so the meter
+              // does not falsely lock at 100%.
+              const { contextUsed: _discarded, ...strippedUsage } = event.usage;
+              ctx.emit({ ...event, usage: strippedUsage });
+              return;
+            }
+            ctx.emit(event);
+          },
+        }
+      : ctx;
+
+    const client = new AcpClient(runCtx, {
       ...this.options,
       getConfig: () => ({
         model: this.options.settings?.get('agyModel') || this.options.model,
         thoughtLevel: this.options.settings?.get('agyThoughtLevel') || this.options.thoughtLevel,
       }),
+      onAvailableCommands: (commands) => {
+        const normalized = ensureAgyBtwCommand(commands);
+        const existing = this.cachedProbes.get(targetCwd);
+        if (existing) {
+          this.cachedProbes.set(targetCwd, { ...existing, commands: normalized });
+        }
+        this.options.onAvailableCommands?.(normalized);
+      },
       onRawMessage: (message, meta) => {
         this.options.acpMessages?.append({
           roomId: ctx.task.roomId,
@@ -172,7 +309,15 @@ export class AgyAcpAdapter implements AgentAdapter {
       this.clients.delete(task.id);
       await captureChanges(ctx);
     }
-    if (!signal.aborted && finalText !== undefined) ctx.emit({ type: 'completed', finalText });
+    if (!signal.aborted && finalText !== undefined) {
+      if (isCompact && finalText.trim().length === 0) {
+        const compactReply = formatAgyCompactReply(boundSessionId, latestCompactUsage);
+        ctx.emit({ type: 'text_delta', delta: compactReply });
+        ctx.emit({ type: 'completed', finalText: compactReply });
+      } else {
+        ctx.emit({ type: 'completed', finalText });
+      }
+    }
   }
 
   async steer(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult> {
@@ -180,8 +325,58 @@ export class AgyAcpAdapter implements AgentAdapter {
     if (!entry) {
       return { steered: false, reason: 'No active ACP task to steer.' };
     }
-    const promptText = buildAgentPrompt(input.prompt, input.inputArtifacts, entry.artifacts);
+    const promptText = this.buildAgyPrompt(input.prompt, input.inputArtifacts, entry.artifacts);
     return entry.client.steer(promptText);
+  }
+
+  async askSideQuestion(ctx: AdapterSideQuestionContext): Promise<string> {
+    if (ctx.signal.aborted) {
+      throw new Error('ACP side question cancelled');
+    }
+    const targetCwd = this.resolveProbeCwd(ctx.workspacePath);
+    const client = new AcpClient(
+      {
+        task: {
+          id: `btw-${crypto.randomUUID()}`,
+          roomId: ctx.roomId,
+          agent: 'agy',
+          workspacePath: targetCwd,
+          prompt: ctx.question,
+          inputArtifactIds: [],
+          status: 'running',
+          round: 0,
+          outputArtifactIds: [],
+          startedAt: Date.now(),
+        },
+        emit: (event) => {
+          if (event.type === 'text_delta') {
+            ctx.onDelta(event.delta);
+          }
+        },
+        // Side questions must never mutate workspace or prompt for tool approvals.
+        requestApproval: async () => false,
+        signal: ctx.signal,
+      },
+      {
+        ...this.options,
+        getConfig: () => ({
+          model: this.options.settings?.get('agyModel') || this.options.model,
+          thoughtLevel: this.options.settings?.get('agyThoughtLevel') || this.options.thoughtLevel,
+        }),
+      },
+    );
+    const abort = () => { void client.cancel(); };
+    ctx.signal.addEventListener('abort', abort, { once: true });
+    try {
+      return await client.runSideQuestion({
+        cwd: targetCwd,
+        externalSessionId: ctx.externalSessionId,
+        nativePrompt: buildNativeSideQuestionPrompt(ctx.question, ctx.liveDraftText),
+        fallbackPrompt: buildSideQuestionPrompt(ctx.question, ctx.history, ctx.liveDraftText),
+      });
+    } finally {
+      ctx.signal.removeEventListener('abort', abort);
+    }
   }
 
   async cancel(taskId: string): Promise<void> {

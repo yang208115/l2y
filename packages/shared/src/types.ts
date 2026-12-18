@@ -3,6 +3,7 @@ import type {
   AcpMessageRecordSchema,
   AddWorkspaceInputSchema,
   AgentEventSchema,
+  AgentSlashCommandSchema,
   AgentHandoffSchema,
   AgentHealthSchema,
   AgentKindSchema,
@@ -12,6 +13,8 @@ import type {
   AgyCapabilitiesSchema,
   AgyModelOptionSchema,
   AgyThoughtLevelOptionSchema,
+  CodexCapabilitiesSchema,
+  SlashCommandCategorySchema,
   ApplyProfileMemoryPatchInputSchema,
   ApplyProfileMemoryPatchResultSchema,
   ApprovalModeSchema,
@@ -19,8 +22,11 @@ import type {
   ApprovalStatusSchema,
   ArtifactSchema,
   ArtifactTypeSchema,
+  AskBtwInputSchema,
   AskQuestionItemSchema,
   AskQuestionPromptSchema,
+  BtwStateSchema,
+  BtwStatusSchema,
   ChatMessageSchema,
   CompileSyncPromptInputSchema,
   CompileSyncPromptResultSchema,
@@ -102,6 +108,7 @@ import type {
   TranslateDraftInputSchema,
   TranslateMessageInputSchema,
   UpdateAgyConfigInputSchema,
+  UpdateCodexConfigInputSchema,
   UpdateCustomAgentInputSchema,
   UpdateMcpServerInputSchema,
   UpdateMemoryInputSchema,
@@ -221,11 +228,18 @@ export type SafetyGuardVerdict = z.infer<typeof SafetyGuardVerdictSchema>;
 export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;
 
 export type AgentHealth = z.infer<typeof AgentHealthSchema>;
+export type SlashCommandCategory = z.infer<typeof SlashCommandCategorySchema>;
+export type AgentSlashCommand = z.infer<typeof AgentSlashCommandSchema>;
 export type AgyThoughtLevelOption = z.infer<typeof AgyThoughtLevelOptionSchema>;
 export type AgyModelOption = z.infer<typeof AgyModelOptionSchema>;
 export type AgyCapabilities = z.infer<typeof AgyCapabilitiesSchema>;
+export type CodexCapabilities = z.infer<typeof CodexCapabilitiesSchema>;
 export type UpdateAgyConfigInput = z.infer<typeof UpdateAgyConfigInputSchema>;
+export type UpdateCodexConfigInput = z.infer<typeof UpdateCodexConfigInputSchema>;
 export type AgentEvent = z.infer<typeof AgentEventSchema>;
+export type BtwStatus = z.infer<typeof BtwStatusSchema>;
+export type BtwState = z.infer<typeof BtwStateSchema>;
+export type AskBtwInput = z.infer<typeof AskBtwInputSchema>;
 export type RoomStreamEvent = z.infer<typeof RoomStreamEventSchema>;
 
 export type ProfileAtomCategory = z.infer<typeof ProfileAtomCategorySchema>;

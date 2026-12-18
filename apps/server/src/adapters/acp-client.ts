@@ -4,6 +4,7 @@ import {
   normalizeAgyTurnUsage,
   tokenUsageEquals,
   truncateToolOutput,
+  type AgentSlashCommand,
   type AgyModelOption,
   type AgyThoughtLevelOption,
   type AskQuestionItem,
@@ -13,6 +14,7 @@ import {
   type TokenUsage,
 } from '@l2y/shared';
 import { firstString, object, readJsonLines, stderrTail, terminate, type JsonObject } from './process.js';
+import { BTW_SYSTEM_INSTRUCTION } from './prompt-builder.js';
 import type { AdapterRunContext } from './types.js';
 
 export const DEFAULT_ACP_PROGRESS_PROMPT =
@@ -24,7 +26,9 @@ export interface AcpOptions {
   model?: string;
   thoughtLevel?: string;
   systemPromptAppend?: string | false;
+  commandsWaitMs?: number;
   getConfig?: () => { model?: string; thoughtLevel?: string };
+  onAvailableCommands?: (commands: AgentSlashCommand[]) => void;
   onRawMessage?: (
     message: JsonObject,
     meta: { sessionId?: string; method?: string; sessionUpdate?: string },
@@ -36,6 +40,101 @@ export interface AcpProbeResult {
   defaultModel?: string;
   defaultThoughtLevel?: string;
   models: AgyModelOption[];
+  commands: AgentSlashCommand[];
+}
+
+const AGY_BUILTIN_COMMAND_NAMES = new Set([
+  'goal',
+  'compact',
+  'schedule',
+  'browser',
+  'plan',
+  'grill-me',
+  'teamwork',
+  'learn',
+  'boost',
+  'usage',
+  'help',
+  'clear',
+  'new',
+  'review',
+  'init',
+  'btw',
+  'artifact',
+  'agents',
+  'add-dir',
+  'changelog',
+  'model',
+  'status',
+  'diff',
+  'mcp',
+]);
+
+const AGY_ZERO_ARG_COMMAND_NAMES = new Set([
+  'usage',
+  'status',
+  'diff',
+  'changelog',
+  'clear',
+  'new',
+  'agents',
+  'artifact',
+]);
+
+export const AGY_BTW_COMMAND: AgentSlashCommand = {
+  name: 'btw',
+  description: 'Ask a side question without interrupting the current task',
+  category: 'builtin',
+  trigger: '/',
+  insertText: '/btw ',
+  inputHint: '<question>',
+  source: 'l2y-btw',
+};
+
+export function ensureAgyBtwCommand(commands: readonly AgentSlashCommand[]): AgentSlashCommand[] {
+  if (commands.some((cmd) => cmd.name.toLowerCase() === 'btw')) {
+    return [...commands];
+  }
+  const builtins = [AGY_BTW_COMMAND, ...commands.filter((cmd) => cmd.category === 'builtin')];
+  builtins.sort((a, b) => a.name.localeCompare(b.name));
+  const others = commands.filter((cmd) => cmd.category !== 'builtin');
+  return [...builtins, ...others];
+}
+
+export function parseAcpAvailableCommands(rawCommands: unknown): AgentSlashCommand[] {
+  if (!Array.isArray(rawCommands)) return [];
+  const seen = new Set<string>();
+  const builtins: AgentSlashCommand[] = [];
+  const skills: AgentSlashCommand[] = [];
+
+  for (const entry of rawCommands) {
+    const item = object(entry);
+    const rawName = firstString(item.name).trim().replace(/^\/+/, '');
+    if (!rawName) continue;
+    const key = rawName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const description = firstString(item.description).trim();
+    const inputHint = firstString(object(item.input).hint).trim() || undefined;
+    const isBuiltin = AGY_BUILTIN_COMMAND_NAMES.has(key);
+    const isZeroArg = AGY_ZERO_ARG_COMMAND_NAMES.has(key) && !inputHint;
+    const cmd: AgentSlashCommand = {
+      name: rawName,
+      description,
+      category: isBuiltin ? 'builtin' : 'skill',
+      trigger: '/',
+      insertText: isZeroArg ? `/${rawName}` : `/${rawName} `,
+      ...(inputHint ? { inputHint } : {}),
+      source: 'agy-acp',
+    };
+    if (isBuiltin) builtins.push(cmd);
+    else skills.push(cmd);
+  }
+
+  builtins.sort((a, b) => a.name.localeCompare(b.name));
+  skills.sort((a, b) => a.name.localeCompare(b.name));
+  return [...builtins, ...skills];
 }
 
 class RpcError extends Error {}
@@ -69,7 +168,7 @@ const DEFAULT_THOUGHT_LABELS: Record<string, string> = {
 };
 const CANONICAL_THOUGHT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-function extractAcpModels(sessionResult: JsonObject): AcpProbeResult {
+function extractAcpModels(sessionResult: JsonObject): Omit<AcpProbeResult, 'commands'> {
   const configList = Array.isArray(sessionResult.configOptions)
     ? sessionResult.configOptions.map(object)
     : [];
@@ -336,6 +435,10 @@ export class AcpClient {
   private latestContextUsed?: number;
   private latestContextSize?: number;
   private lastEmittedUsage?: TokenUsage;
+  private availableCommands: AgentSlashCommand[] = [];
+  private commandsReceived = false;
+  private commandsResolve?: () => void;
+  private commandsPromise: Promise<void>;
 
   constructor(
     private readonly ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal'>,
@@ -343,6 +446,9 @@ export class AcpClient {
   ) {
     this.readyPromise = new Promise<void>((resolve) => {
       this.readyResolve = resolve;
+    });
+    this.commandsPromise = new Promise<void>((resolve) => {
+      this.commandsResolve = resolve;
     });
     const args = ['acp', '--stdio'];
     if (options.sandbox) args.push('--sandbox');
@@ -421,15 +527,147 @@ export class AcpClient {
       });
       const session = await this.call('session/new', { cwd, mcpServers: [] });
       const sid = firstString(session.sessionId);
+      if (sid) this.sessionId = sid;
+      const waitMs = this.options.commandsWaitMs ?? 500;
+      if (!this.commandsReceived && waitMs > 0) {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            this.commandsPromise,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, waitMs);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
       if (sid) {
         await this.call('session/close', { sessionId: sid }).catch(() => {});
       }
-      return extractAcpModels(session);
+      return {
+        ...extractAcpModels(session),
+        commands: this.availableCommands,
+      };
     } catch (error) {
       const detail = this.diagnostics();
       if (!detail) throw error;
       throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
     } finally {
+      await this.close();
+    }
+  }
+
+  private async applyConfiguredOptions(sessionId: string): Promise<void> {
+    const config = this.options.getConfig?.() ?? {
+      model: this.options.model,
+      thoughtLevel: this.options.thoughtLevel,
+    };
+    if (config.model) {
+      const res = await this.call('session/set_config_option', {
+        sessionId,
+        configId: 'model',
+        value: config.model,
+      });
+      if (Array.isArray(res.configOptions)) {
+        this.sessionConfigOptions = res.configOptions.map(object);
+      }
+    }
+    if (config.thoughtLevel) {
+      const supported = supportedThoughtValues(this.sessionConfigOptions);
+      if (!supported || supported.has(config.thoughtLevel)) {
+        await this.call('session/set_config_option', {
+          sessionId,
+          configId: 'thought_level',
+          value: config.thoughtLevel,
+        });
+      }
+    }
+  }
+
+  async runSideQuestion(options: {
+    cwd: string;
+    externalSessionId?: string;
+    nativePrompt: string;
+    fallbackPrompt: string;
+  }): Promise<string> {
+    let openedSessionId = '';
+    try {
+      const initResult = await this.call('initialize', {
+        protocolVersion: 1,
+        clientInfo: { name: 'l2y', version: '0.1.0' },
+      });
+      const caps = object(initResult.agentCapabilities);
+      const agyMeta = object(object(caps._meta).antigravity);
+      this.supportsSystemPromptAppend = object(agyMeta.systemPrompt).append === true;
+      const sessionCaps = object(caps.sessionCapabilities ?? caps.session_capabilities);
+      const supportsFork = 'fork' in sessionCaps;
+
+      const metaField = this.supportsSystemPromptAppend
+        ? { _meta: { antigravity: { systemPrompt: { append: BTW_SYSTEM_INSTRUCTION } } } }
+        : {};
+
+      let forked = false;
+      if (options.externalSessionId && supportsFork) {
+        try {
+          const forkRes = await this.call('session/fork', {
+            sessionId: options.externalSessionId,
+            cwd: options.cwd,
+            mcpServers: [],
+            ...metaField,
+          });
+          const forkId = firstString(forkRes.sessionId);
+          if (forkId) {
+            openedSessionId = forkId;
+            this.sessionId = forkId;
+            if (Array.isArray(forkRes.configOptions)) {
+              this.sessionConfigOptions = forkRes.configOptions.map(object);
+            }
+            forked = true;
+          }
+        } catch (error) {
+          if (!(error instanceof RpcError)) throw error;
+        }
+      }
+
+      if (!forked) {
+        const session = await this.call('session/new', {
+          cwd: options.cwd,
+          mcpServers: [],
+          ...metaField,
+        });
+        const sid = firstString(session.sessionId);
+        if (!sid) throw new Error('ACP session/new returned no sessionId');
+        openedSessionId = sid;
+        this.sessionId = sid;
+        if (Array.isArray(session.configOptions)) {
+          this.sessionConfigOptions = session.configOptions.map(object);
+        }
+      }
+
+      await this.applyConfiguredOptions(this.sessionId);
+
+      const promptText = forked ? options.nativePrompt : options.fallbackPrompt;
+      await this.call('session/prompt', {
+        sessionId: this.sessionId,
+        prompt: [{ type: 'text', text: promptText }],
+      });
+
+      if (this.cancelled) throw new Error('ACP side question cancelled');
+      return this.reply;
+    } catch (error) {
+      if (this.cancelled) throw new Error('ACP side question cancelled', { cause: error });
+      const detail = this.diagnostics();
+      if (!detail) throw error;
+      throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
+    } finally {
+      if (openedSessionId && !this.closing && this.child.stdin.writable) {
+        try {
+          await this.call('session/close', { sessionId: openedSessionId });
+        } catch {
+          // Ignore close errors if peer already exited or rejected session/close.
+        }
+      }
       await this.close();
     }
   }
@@ -449,30 +687,7 @@ export class AcpClient {
       this.mode = this.options.mode || 'accept-edits';
       await this.call('session/set_mode', { sessionId, modeId: this.mode });
 
-      const config = this.options.getConfig?.() ?? {
-        model: this.options.model,
-        thoughtLevel: this.options.thoughtLevel,
-      };
-      if (config.model) {
-        const res = await this.call('session/set_config_option', {
-          sessionId,
-          configId: 'model',
-          value: config.model,
-        });
-        if (Array.isArray(res.configOptions)) {
-          this.sessionConfigOptions = res.configOptions.map(object);
-        }
-      }
-      if (config.thoughtLevel) {
-        const supported = supportedThoughtValues(this.sessionConfigOptions);
-        if (!supported || supported.has(config.thoughtLevel)) {
-          await this.call('session/set_config_option', {
-            sessionId,
-            configId: 'thought_level',
-            value: config.thoughtLevel,
-          });
-        }
-      }
+      await this.applyConfiguredOptions(sessionId);
 
       const initialRpc = this.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
       let trackedInitial!: Promise<void>;
@@ -628,8 +843,12 @@ export class AcpClient {
         } else {
           this.send({ id, error: { code: -32601, message: 'Method not found' } });
         }
-      } else if (method === 'session/update' && this.sessionId &&
-        (!params.sessionId || this.sessionId === params.sessionId)) {
+      } else if (
+        method === 'session/update' &&
+        ((sessionUpdate === 'available_commands_update' &&
+          (!this.sessionId || !params.sessionId || this.sessionId === params.sessionId)) ||
+          (this.sessionId && (!params.sessionId || this.sessionId === params.sessionId)))
+      ) {
         this.update(object(params.update));
       }
       return;
@@ -703,6 +922,13 @@ export class AcpClient {
     const toolCallId = firstString(update.toolCallId);
     const toolName = firstString(update.name, this.tools.get(toolCallId), update.title, update.kind, 'tool');
     switch (update.sessionUpdate) {
+      case 'available_commands_update': {
+        this.availableCommands = parseAcpAvailableCommands(update.availableCommands);
+        this.commandsReceived = true;
+        this.commandsResolve?.();
+        this.options.onAvailableCommands?.(this.availableCommands);
+        break;
+      }
       case 'current_mode_update':
         this.mode = firstString(update.currentModeId, this.mode);
         break;
@@ -867,6 +1093,7 @@ export class AcpClient {
 
   close(error = new Error('ACP connection closed')): Promise<void> {
     if (this.closing) return this.closing;
+    this.commandsResolve?.();
     for (const id of this.permissions) this.replyPermission(id);
     for (const call of this.pending.values()) {
       clearTimeout(call.timer);

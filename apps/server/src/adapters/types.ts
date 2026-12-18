@@ -93,12 +93,25 @@ export interface AdapterSteerResult {
   delivery?: Promise<'delivered' | 'not_delivered'>;
 }
 
+export interface AdapterSideQuestionContext {
+  roomId: string;
+  workspacePath: string;
+  question: string;
+  externalSessionId?: string;
+  persona?: Persona;
+  history: ChatMessage[];
+  liveDraftText?: string;
+  signal: AbortSignal;
+  onDelta: (delta: string) => void;
+}
+
 export interface AgentAdapter {
   readonly kind: AgentKind;
   healthCheck(): Promise<AgentHealth>;
   run(ctx: AdapterRunContext): Promise<void>;
   cancel(taskId: string): Promise<void>;
   steer?(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult>;
+  askSideQuestion?(ctx: AdapterSideQuestionContext): Promise<string>;
 }
 
 export class AdapterRegistry {

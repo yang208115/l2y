@@ -2,13 +2,14 @@ import path from 'node:path';
 import {
   ProviderKindSchema,
   UpdateAgyConfigInputSchema,
+  UpdateCodexConfigInputSchema,
   type ProviderConnectionTestResult,
   type ProviderKind,
   type ProviderModelOption,
 } from '@l2y/shared';
 import { Hono } from 'hono';
 import type { AgyAcpAdapter } from '../adapters/agy-acp.js';
-import { buildCodexHookConfigSnippet } from '../adapters/codex.js';
+import { buildCodexHookConfigSnippet, type CodexAdapter } from '../adapters/codex.js';
 import type { AdapterRegistry } from '../adapters/types.js';
 import { REPO_ROOT } from '../config.js';
 import { resolveProviderSettings } from '../core/provider-settings.js';
@@ -168,6 +169,7 @@ export function createAgentRoutes(
   settings?: SettingsRepo,
   siwc?: SiwcAuthManager,
   modelsService?: SiwcModelsService,
+  codex?: Pick<CodexAdapter, 'getCapabilities' | 'updateConfig'>,
 ): Hono {
   const app = new Hono();
 
@@ -346,11 +348,30 @@ export function createAgentRoutes(
 
   app.get('/agy/models', async (c) => {
     if (!agy) {
-      return c.json({ available: false, models: [], error: 'AGY adapter not registered' });
+      return c.json({ available: false, models: [], commands: [], error: 'AGY adapter not registered' });
     }
     const refresh = c.req.query('refresh') === '1';
     const cwd = c.req.query('cwd')?.trim() || undefined;
     return c.json(await agy.getCapabilities({ cwd, refresh }));
+  });
+
+  app.get('/codex/capabilities', async (c) => {
+    if (!codex) {
+      return c.json({ available: false, models: [], commands: [], error: 'Codex adapter not registered' });
+    }
+    const refresh = c.req.query('refresh') === '1';
+    const cwd = c.req.query('cwd')?.trim() || undefined;
+    return c.json(await codex.getCapabilities({ cwd, refresh }));
+  });
+
+  app.patch('/codex/config', async (c) => {
+    if (!codex) return c.json({ error: 'Codex adapter not registered' }, 404);
+    const cwd = c.req.query('cwd')?.trim();
+    const input = UpdateCodexConfigInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!cwd || !input.success) return c.json({ error: '请指定工作区和 Codex 模型' }, 400);
+    const caps = await codex.updateConfig(input.data, cwd);
+    if (!caps) return c.json({ error: '工作区或模型不可用，请刷新模型列表' }, 400);
+    return c.json(caps);
   });
 
   app.patch('/agy/config', async (c) => {

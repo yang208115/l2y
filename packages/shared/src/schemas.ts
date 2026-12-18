@@ -721,6 +721,23 @@ export const AgyThoughtLevelOptionSchema = z.object({
   name: z.string().min(1),
 });
 
+export const SlashCommandCategorySchema = z.enum([
+  'builtin',
+  'skill',
+  'prompt',
+  'workflow',
+]);
+
+export const AgentSlashCommandSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().default(''),
+  category: SlashCommandCategorySchema.default('builtin'),
+  trigger: z.enum(['/', '$']).default('/'),
+  insertText: z.string().min(1).optional(),
+  inputHint: z.string().optional(),
+  source: z.string().optional(),
+});
+
 export const AgyModelOptionSchema = z.object({
   value: z.string().min(1),
   name: z.string().min(1),
@@ -734,7 +751,26 @@ export const AgyCapabilitiesSchema = z.object({
   selectedModel: z.string().optional(),
   selectedThoughtLevel: z.string().optional(),
   models: z.array(AgyModelOptionSchema),
+  commands: z.array(AgentSlashCommandSchema).default([]),
   error: z.string().optional(),
+});
+
+export const CodexCapabilitiesSchema = z.object({
+  available: z.boolean(),
+  commands: z.array(AgentSlashCommandSchema),
+  model: z.string().optional(),
+  selectedModel: z.string().optional(),
+  models: z.array(z.object({
+    value: z.string().min(1),
+    name: z.string().min(1),
+  })).default([]),
+  modelsError: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  error: z.string().optional(),
+});
+
+export const UpdateCodexConfigInputSchema = z.strictObject({
+  model: z.string().trim().min(1).max(256).nullable(),
 });
 
 export const UpdateAgyConfigInputSchema = z.strictObject({
@@ -809,6 +845,25 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   }),
 ]);
 
+export const BtwStatusSchema = z.enum(['running', 'completed', 'failed', 'cancelled']);
+
+export const BtwStateSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  agent: AgentKindSchema,
+  question: z.string().min(1),
+  answer: z.string(),
+  status: BtwStatusSchema,
+  error: z.string().optional(),
+  startedAt: z.number().int().nonnegative(),
+  finishedAt: z.number().int().nonnegative().optional(),
+});
+
+export const AskBtwInputSchema = z.object({
+  question: z.string().trim().min(1).max(8000),
+  targetAgent: AgentKindSchema.optional(),
+});
+
 export const RoomStreamEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('connected'),
@@ -816,8 +871,14 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
     timestamp: z.number().int(),
     draft: StreamingDraftSchema.optional(),
     queuedMessages: z.array(QueuedMessageSchema).optional(),
+    btw: BtwStateSchema.nullable().optional(),
   }),
   z.object({ type: z.literal('room_updated'), room: RoomSchema }),
+  z.object({
+    type: z.literal('btw_updated'),
+    roomId: z.string(),
+    btw: BtwStateSchema.nullable(),
+  }),
   z.object({
     type: z.literal('message_created'),
     message: ChatMessageSchema,
