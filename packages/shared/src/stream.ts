@@ -2,9 +2,15 @@ import type { AgentEvent, ChatMessage, MessageSegment, StreamingDraft, Streaming
 
 const LARGE_INPUT_BODY_KEYS = new Set(['content', 'oldText', 'newText', 'Target', 'Replacement']);
 const IGNORED_SHELL_INPUT_KEYS = new Set(['WaitMsBeforeAsync', 'NotificationTimeoutSeconds', 'IsDaemon']);
-const SHELL_TOOL_NAMES = new Set(['run_command', 'command_execution', 'shell']);
+const SHELL_TOOL_NAMES = new Set(['run_command', 'command_execution', 'shell', 'bash', 'exec_command']);
+const COMMAND_TOOL_REGEX = /(?:^|_)(?:run_command|command_execution|bash|shell|exec_command)(?:_|$)/i;
+
+export function isShellToolName(toolName: string): boolean {
+  return SHELL_TOOL_NAMES.has(toolName) || COMMAND_TOOL_REGEX.test(toolName);
+}
 
 export const MAX_TOOL_OUTPUT_CHARS = 4000;
+export const MAX_TOOL_INPUT_DETAIL_CHARS = 32_000;
 
 function fnv1aHex(input: string): string {
   let hash = 0x811c9dc5;
@@ -48,14 +54,20 @@ export function summarizeToolInput(input: unknown, toolName?: string): string | 
 
   const record = input as Record<string, unknown>;
   const rawCommand = record.CommandLine ?? record.command ?? record.cmd;
-  if (typeof rawCommand === 'string' && rawCommand.trim()) {
-    const compactCmd = rawCommand.replace(/\s+/g, ' ').trim();
+  const normalizedCommand =
+    typeof rawCommand === 'string'
+      ? rawCommand
+      : Array.isArray(rawCommand) && rawCommand.length > 0 && rawCommand.every((part) => typeof part === 'string')
+        ? rawCommand.join(' ')
+        : undefined;
+  if (typeof normalizedCommand === 'string' && normalizedCommand.trim()) {
+    const compactCmd = normalizedCommand.replace(/\s+/g, ' ').trim();
     const rawSummary = typeof record.toolSummary === 'string' ? record.toolSummary.replace(/\s+/g, ' ').trim() : '';
     const combined = rawSummary ? `${rawSummary} · ${compactCmd}` : compactCmd;
     return combined.length > 240 ? `${combined.slice(0, 239)}…` : combined;
   }
 
-  const isShellTool = Boolean(toolName && SHELL_TOOL_NAMES.has(toolName));
+  const isShellTool = Boolean(toolName && isShellToolName(toolName));
   const parts: string[] = [];
   for (const [key, value] of Object.entries(record)) {
     if (value === undefined || value === null || value === '') continue;
@@ -78,6 +90,61 @@ export function summarizeToolInput(input: unknown, toolName?: string): string | 
   if (parts.length === 0) return undefined;
   const joined = parts.join(', ');
   return joined.length > 240 ? `${joined.slice(0, 239)}…` : joined;
+}
+
+function capInputDetail(text: string, maxChars = MAX_TOOL_INPUT_DETAIL_CHARS): string {
+  const normalized = text.replace(/\r+\n/g, '\n').replace(/\r+$/g, '').trim();
+  if (normalized.length <= maxChars) return normalized;
+  const omitted = normalized.length - maxChars;
+  return `${normalized.slice(0, maxChars)}\n... (后 ${omitted} 字符已省略)`;
+}
+
+/** Extract the full, untruncated command or tool arguments for dedicated detail modal inspection. */
+export function extractToolInputDetail(input: unknown, toolName?: string): string | undefined {
+  if (input === null || input === undefined) return undefined;
+  if (typeof input === 'string') {
+    const detail = capInputDetail(input);
+    return detail || undefined;
+  }
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    const detail = capInputDetail(String(input));
+    return detail || undefined;
+  }
+
+  const record = input as Record<string, unknown>;
+  const rawCommand = record.CommandLine ?? record.command ?? record.cmd;
+  if (typeof rawCommand === 'string' && rawCommand.trim()) {
+    const detail = capInputDetail(rawCommand);
+    return detail || undefined;
+  }
+  if (
+    Array.isArray(rawCommand) &&
+    rawCommand.length > 0 &&
+    rawCommand.every((part) => typeof part === 'string')
+  ) {
+    const detail = capInputDetail(rawCommand.join(' '));
+    return detail || undefined;
+  }
+
+  const isShellTool = Boolean(toolName && isShellToolName(toolName));
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined || value === null || value === '') continue;
+    if (isShellTool && IGNORED_SHELL_INPUT_KEYS.has(key)) continue;
+    if (LARGE_INPUT_BODY_KEYS.has(key) && typeof value === 'string' && value.length > 2000) {
+      cleaned[key] = `<${value.length} chars>`;
+    } else {
+      cleaned[key] = value;
+    }
+  }
+  if (Object.keys(cleaned).length === 0) return undefined;
+  try {
+    const serialized = JSON.stringify(cleaned, null, 2);
+    const detail = capInputDetail(serialized);
+    return detail || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function startDraft({ id, startedAt, agent, status }: Task): StreamingDraft {
@@ -203,12 +270,15 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
       const segments = draft.segments ? [...draft.segments] : [];
       if (event.type === 'tool_start') {
         const inputSummary = summarizeToolInput(event.input, toolName);
+        const rawInputDetail = extractToolInputDetail(event.input, toolName);
+        const inputDetail = rawInputDetail && rawInputDetail !== inputSummary ? rawInputDetail : undefined;
         const entry: StreamingToolCall = {
           toolCallId,
           toolName,
           status: 'running',
           startedAt: now,
           ...(inputSummary ? { inputSummary } : {}),
+          ...(inputDetail ? { inputDetail } : {}),
         };
         toolCalls[index < 0 ? toolCalls.length : index] = entry;
 
@@ -282,6 +352,7 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
           ...(existing?.startedAt !== undefined ? { startedAt: existing.startedAt } : {}),
           finishedAt: now,
           ...(existing?.inputSummary ? { inputSummary: existing.inputSummary } : {}),
+          ...(existing?.inputDetail ? { inputDetail: existing.inputDetail } : {}),
           outputSummary,
         };
         toolCalls[index < 0 ? toolCalls.length : index] = finishedEntry;
@@ -298,6 +369,7 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
               ...finishedEntry,
               ...(prevCall.startedAt !== undefined ? { startedAt: prevCall.startedAt } : {}),
               ...(prevCall.inputSummary ? { inputSummary: prevCall.inputSummary } : {}),
+              ...(prevCall.inputDetail ? { inputDetail: prevCall.inputDetail } : {}),
             };
             segments[i] = { type: 'tools', calls: nextCalls };
             updatedSegment = true;
@@ -582,6 +654,7 @@ export function splitDraftAtSteer(
         toolName: call.toolName,
         status: call.status,
         ...(call.inputSummary ? { inputSummary: call.inputSummary } : {}),
+        ...(call.inputDetail ? { inputDetail: call.inputDetail } : {}),
         ...(call.outputSummary ? { outputSummary: call.outputSummary } : {}),
       });
     }
@@ -685,6 +758,7 @@ export function finalizePartialDraft(
       toolName: call.toolName,
       status: call.status === 'error' ? 'error' : 'completed',
       ...(call.inputSummary ? { inputSummary: call.inputSummary } : {}),
+      ...(call.inputDetail ? { inputDetail: call.inputDetail } : {}),
       ...(call.outputSummary !== undefined ? { outputSummary: call.outputSummary } : {}),
     }));
 

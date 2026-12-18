@@ -29,7 +29,11 @@ import {
 } from '../adapters/prompt-builder.js';
 import { fixture } from '../adapters/test-support.js';
 import { AdapterRegistry } from '../adapters/types.js';
-import { createRepositories, hydrateLegacyPlanExitMessages } from '../db/repos.js';
+import {
+  createRepositories,
+  hydrateLegacyPlanExitMessages,
+  hydrateLegacyToolCallDetails,
+} from '../db/repos.js';
 import { initDatabase } from '../db/sqlite.js';
 import { createArtifactRoutes } from '../routes/artifacts.js';
 import { createMemoryRoutes } from '../routes/memories.js';
@@ -3365,6 +3369,202 @@ test('partitionTurnSegments collapses completed execution process and preserves 
   assert.equal(cleanedRes.processSummary?.reportCount, 1);
   assert.equal(cleanedRes.processSummary?.toolCallCount, 1);
   assert.equal(cleanedRes.finalText, '最终结果在这里');
+});
+
+test('advanceDraft preserves untruncated command inputDetail, persists via RoomHub, and hydrates legacy Agy commands', async (t) => {
+  const { repos, adapters, hub, app, workspacePath } = setup(t);
+
+  // 1. advanceDraft keeps full multi-line command in inputDetail while truncating inputSummary at 240 chars,
+  //    and omits inputDetail when identical to inputSummary.
+  const longCommand = [
+    'python3 - <<\'EOF\'',
+    'import json, pathlib',
+    `items = [${Array.from({ length: 20 }, (_, i) => `"item_${i}"`).join(', ')}]`,
+    'print(json.dumps({"count": len(items), "cwd": str(pathlib.Path.cwd())}, indent=2))',
+    'EOF',
+  ].join('\n');
+
+  let draft = startDraft({
+    id: 'task-detail-1',
+    roomId: 'room-1',
+    agent: 'agy',
+    workspacePath: '/tmp',
+    prompt: 'hi',
+    inputArtifactIds: [],
+    status: 'running',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1000,
+  });
+
+  draft = advanceDraft(
+    draft,
+    {
+      type: 'tool_start',
+      toolCallId: 'cmd_long',
+      toolName: 'run_command',
+      input: {
+        CommandLine: longCommand,
+        WaitMsBeforeAsync: 10000,
+        toolSummary: 'Audit noise categories, short text, long dumps, and secret patterns',
+      },
+    },
+    1010,
+  );
+  draft = advanceDraft(
+    draft,
+    {
+      type: 'tool_start',
+      toolCallId: 'cmd_short',
+      toolName: 'run_command',
+      input: { CommandLine: 'ls -la' },
+    },
+    1020,
+  );
+  draft = advanceDraft(
+    draft,
+    {
+      type: 'tool_end',
+      toolCallId: 'cmd_long',
+      toolName: 'run_command',
+      outputSummary: 'ok',
+      isError: false,
+    },
+    1030,
+  );
+  draft = advanceDraft(
+    draft,
+    {
+      type: 'tool_end',
+      toolCallId: 'cmd_short',
+      toolName: 'run_command',
+      outputSummary: 'ok',
+      isError: false,
+    },
+    1040,
+  );
+
+  assert.ok((draft.toolCalls[0].inputSummary?.length ?? 0) <= 240);
+  assert.ok(draft.toolCalls[0].inputSummary?.endsWith('…'));
+  assert.equal(draft.toolCalls[0].inputDetail, longCommand);
+  assert.equal(draft.toolCalls[1].inputSummary, 'ls -la');
+  assert.equal(draft.toolCalls[1].inputDetail, undefined);
+
+  // 2. RoomHub persists inputDetail on ChatMessage.toolCalls and segments.
+  const room = repos.rooms.create(
+    { title: 'CommandDetail', workspacePath, participants: ['agy'] },
+    'default-personal',
+  );
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emit({
+        type: 'tool_start',
+        toolCallId: 'live_cmd',
+        toolName: 'run_command',
+        input: {
+          CommandLine: longCommand,
+          toolSummary: 'Run audit script',
+        },
+      });
+      emit({
+        type: 'tool_end',
+        toolCallId: 'live_cmd',
+        toolName: 'run_command',
+        outputSummary: 'done',
+        isError: false,
+      });
+      emit({ type: 'completed', finalText: 'All checked.' });
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@agy run', inputArtifactIds: [] });
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  const persisted = repos.messages.listByRoom(room.id).at(-1)!;
+  assert.equal(persisted.toolCalls?.[0].inputDetail, longCommand);
+  const toolsSeg = persisted.segments?.find((s) => s.type === 'tools');
+  assert.equal(toolsSeg?.type === 'tools' ? toolsSeg.calls[0].inputDetail : undefined, longCommand);
+
+  // 3. GET /api/rooms/:id/messages hydrates legacy Agy tool calls from acp_messages.
+  const legacyRoom = repos.rooms.create(
+    { title: 'LegacyCommandHydration', workspacePath, participants: ['agy'] },
+    'default-personal',
+  );
+  const legacyCmd = `${'echo hello && '.repeat(25)}echo done`;
+  repos.acpMessages.append({
+    roomId: legacyRoom.id,
+    taskId: 'legacy-task-1',
+    direction: 'in',
+    method: 'session/update',
+    sessionUpdate: 'tool_call',
+    payload: {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'legacy_cmd_1',
+          name: 'run_command',
+          status: 'in_progress',
+          rawInput: {
+            CommandLine: legacyCmd,
+            toolSummary: 'Long legacy command',
+          },
+        },
+      },
+    },
+  });
+
+  repos.messages.create({
+    roomId: legacyRoom.id,
+    senderType: 'agy',
+    senderName: 'Agy',
+    content: 'Finished',
+    artifactIds: [],
+    toolCalls: [
+      {
+        toolCallId: 'legacy_cmd_1',
+        toolName: 'run_command',
+        status: 'completed',
+        inputSummary: `Long legacy command · ${legacyCmd}`.slice(0, 239) + '…',
+        outputSummary: 'done',
+      },
+    ],
+    segments: [
+      {
+        type: 'tools',
+        calls: [
+          {
+            toolCallId: 'legacy_cmd_1',
+            toolName: 'run_command',
+            status: 'completed',
+            inputSummary: `Long legacy command · ${legacyCmd}`.slice(0, 239) + '…',
+            outputSummary: 'done',
+          },
+        ],
+      },
+      { type: 'text', content: 'Finished' },
+    ],
+  });
+
+  const res = await app.request(`/api/rooms/${legacyRoom.id}/messages`);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { messages: ChatMessage[] };
+  assert.equal(body.messages[0].toolCalls?.[0].inputDetail, legacyCmd);
+  const legacyToolsSeg = body.messages[0].segments?.[0];
+  assert.equal(legacyToolsSeg?.type === 'tools' ? legacyToolsSeg.calls[0].inputDetail : undefined, legacyCmd);
+
+  // Fast path skips getDetails when all Agy tool calls already have inputDetail or sender is not agy.
+  let queried = false;
+  const skipped = hydrateLegacyToolCallDetails(body.messages, () => {
+    queried = true;
+    return new Map();
+  });
+  assert.equal(queried, false);
+  assert.equal(skipped, body.messages);
 });
 
 test('multiple rooms can run concurrently on identical, symlinked, and parent/child workspaces while invalid workspaces fail fast', async (t) => {

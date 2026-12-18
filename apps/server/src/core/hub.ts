@@ -1544,6 +1544,7 @@ export class RoomHub {
                 toolName: call.toolName,
                 status: call.status === 'error' ? 'error' : 'completed',
                 ...(call.inputSummary ? { inputSummary: call.inputSummary } : {}),
+                ...(call.inputDetail ? { inputDetail: call.inputDetail } : {}),
                 ...(call.outputSummary !== undefined ? { outputSummary: call.outputSummary } : {}),
               }));
             const segments = finalizeDraftSegments(handle!.draft, finalText, now);

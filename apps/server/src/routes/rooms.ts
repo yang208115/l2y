@@ -19,7 +19,11 @@ import { inferMimeType, type ArtifactStore } from '../core/artifacts.js';
 import { ContextAnalysisService } from '../core/context-analysis.js';
 import type { RoomEventBus } from '../core/events.js';
 import type { RoomHub } from '../core/hub.js';
-import { hydrateLegacyPlanExitMessages, type Repositories } from '../db/repos.js';
+import {
+  hydrateLegacyPlanExitMessages,
+  hydrateLegacyToolCallDetails,
+  type Repositories,
+} from '../db/repos.js';
 import { resolveWorkspacePath } from './workspaces.js';
 
 function isUploadedFile(value: unknown): value is File {
@@ -151,9 +155,12 @@ export function createRoomRoutes(
   app.get('/:id/messages', (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
-    const messages = hydrateLegacyPlanExitMessages(
-      repos.messages.listByRoom(room.id),
-      () => repos.acpMessages.findExitPlansByRoom(room.id),
+    const messages = hydrateLegacyToolCallDetails(
+      hydrateLegacyPlanExitMessages(
+        repos.messages.listByRoom(room.id),
+        () => repos.acpMessages.findExitPlansByRoom(room.id),
+      ),
+      () => repos.acpMessages.findToolInputDetailsByRoom(room.id),
     );
     return c.json({ messages });
   });

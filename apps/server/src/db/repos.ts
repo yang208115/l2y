@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import {
+  extractToolInputDetail,
   type AcpMessageRecord,
   type AgentHandoff,
   AgentHandoffSchema,
@@ -1251,6 +1252,48 @@ export class AcpMessageRepo {
     }
     return plans;
   }
+
+  findToolInputDetailsByRoom(roomId: string): Map<string, string> {
+    const rows = this.db
+      .prepare(`
+        SELECT payload_json
+        FROM acp_messages
+        WHERE room_id = ?
+          AND session_update IN ('tool_call', 'tool_call_update')
+        ORDER BY id ASC
+      `)
+      .all(roomId) as Array<{ payload_json: string }>;
+
+    const details = new Map<string, string>();
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+        const params =
+          parsed.params && typeof parsed.params === 'object'
+            ? (parsed.params as Record<string, unknown>)
+            : undefined;
+        const update =
+          params?.update && typeof params.update === 'object'
+            ? (params.update as Record<string, unknown>)
+            : undefined;
+        if (!update) continue;
+        const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
+        if (!toolCallId) continue;
+        const rawName = typeof update.name === 'string' ? update.name : '';
+        const title = typeof update.title === 'string' ? update.title : '';
+        if (rawName === 'exit_plan_mode' || (!rawName && title === 'Run exit_plan_mode')) {
+          continue;
+        }
+        const rawInput = update.rawInput ?? update.args;
+        if (rawInput === undefined || rawInput === null) continue;
+        const detail = extractToolInputDetail(rawInput, rawName || undefined);
+        if (detail) details.set(toolCallId, detail);
+      } catch {
+        // Ignore malformed legacy ACP payload
+      }
+    }
+    return details;
+  }
 }
 
 function splitToolsWithPlanExits<T extends StreamingToolCall>(
@@ -1336,6 +1379,75 @@ export function hydrateLegacyPlanExitMessages(
       ...msg,
       toolCalls: remainingToolCalls?.length ? remainingToolCalls : undefined,
       segments: nextSegments?.length ? nextSegments : undefined,
+    };
+  });
+}
+
+/**
+ * Hydrate historical Agy messages whose tool calls only persisted truncated `inputSummary`
+ * by extracting full commands/arguments from `acp_messages`.
+ */
+export function hydrateLegacyToolCallDetails(
+  messages: ChatMessage[],
+  getDetails: () => ReadonlyMap<string, string>,
+): ChatMessage[] {
+  const needsHydration = messages.some(
+    (msg) =>
+      msg.senderType === 'agy'
+      && (
+        msg.toolCalls?.some((call) => call.toolName !== 'exit_plan_mode' && call.inputDetail === undefined)
+        || msg.segments?.some(
+          (seg) =>
+            seg.type === 'tools'
+            && seg.calls.some((call) => call.toolName !== 'exit_plan_mode' && call.inputDetail === undefined),
+        )
+      ),
+  );
+  if (!needsHydration) return messages;
+
+  const details = getDetails();
+  if (details.size === 0) return messages;
+
+  const hydrateCall = <
+    T extends NonNullable<ChatMessage['toolCalls']>[number] | StreamingToolCall,
+  >(
+    call: T,
+  ): T => {
+    if (call.toolName === 'exit_plan_mode' || call.inputDetail !== undefined) return call;
+    const detail = details.get(call.toolCallId);
+    if (!detail || detail === call.inputSummary) return call;
+    return { ...call, inputDetail: detail };
+  };
+
+  return messages.map((msg) => {
+    if (msg.senderType !== 'agy') return msg;
+
+    let toolCallsChanged = false;
+    const nextToolCalls = msg.toolCalls?.map((call) => {
+      const next = hydrateCall(call);
+      if (next !== call) toolCallsChanged = true;
+      return next;
+    });
+
+    let segmentsChanged = false;
+    const nextSegments = msg.segments?.map((seg) => {
+      if (seg.type !== 'tools') return seg;
+      let segChanged = false;
+      const nextCalls = seg.calls.map((call) => {
+        const next = hydrateCall(call);
+        if (next !== call) segChanged = true;
+        return next;
+      });
+      if (!segChanged) return seg;
+      segmentsChanged = true;
+      return { ...seg, calls: nextCalls };
+    });
+
+    if (!toolCallsChanged && !segmentsChanged) return msg;
+    return {
+      ...msg,
+      ...(toolCallsChanged && nextToolCalls ? { toolCalls: nextToolCalls } : {}),
+      ...(segmentsChanged && nextSegments ? { segments: nextSegments } : {}),
     };
   });
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  isShellToolName,
   partitionTurnSegments,
   planTranslationKey,
   reasoningTranslationKey,
@@ -15,6 +16,7 @@ import {
   type Persona,
   type PlanStep,
   type StreamingDraft,
+  type StreamingToolCall,
   type TranslateDraftInput,
   type TranslateMessageInput,
 } from '@l2y/shared';
@@ -50,6 +52,7 @@ import { AgentAvatar } from './Avatar.js';
 import { MarkdownContent, type LocalFilePreviewOutcome } from './MarkdownContent.js';
 import { PlanExitBar, PlanModal, type ActivePlanLocator } from './PlanModal.js';
 import { QuestionCard, stripFallbackQuestionText } from './QuestionCard.js';
+import { ToolCallModal, type ActiveToolCallLocator } from './ToolCallModal.js';
 import { groupMessagesIntoTurns, TurnJumpRail } from './TurnJumpRail.js';
 
 function seconds(ms: number) {
@@ -274,6 +277,7 @@ function ToolOutputPreview({ text, running }: { text: string; running: boolean }
     <pre
       ref={preRef}
       className="preview tool-output-preview"
+      tabIndex={0}
       onScroll={({ currentTarget: el }) => {
         followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
       }}
@@ -318,67 +322,167 @@ function StepsChecklist({ steps }: { steps?: PlanStep[] }) {
   );
 }
 
+function ToolCallRow({
+  call,
+  liveNow,
+  agent,
+  anyHasOutput,
+  onInspect,
+}: {
+  call: StreamingToolCall;
+  liveNow?: number;
+  agent?: AgentKind;
+  anyHasOutput: boolean;
+  onInspect?: (call: StreamingToolCall) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const isRunning = call.status === 'running';
+  const elapsedMs =
+    call.startedAt !== undefined
+      ? call.finishedAt !== undefined
+        ? Math.max(0, call.finishedAt - call.startedAt)
+        : liveNow !== undefined
+          ? Math.max(0, liveNow - call.startedAt)
+          : undefined
+      : undefined;
+  const showWaitingHint = isRunning && !call.outputSummary && (elapsedMs ?? 0) >= 2000;
+  const waitingHint =
+    agent === 'agy' && call.toolName === 'run_command'
+      ? '命令正在 Agy 中执行，Agy ACP 协议将在命令完成后返回完整输出…'
+      : '正在执行，等待输出…';
+  const hasOutput = Boolean(call.outputSummary);
+  const hasInspectableInput = Boolean(call.inputDetail?.trim() || call.inputSummary?.trim());
+  const isCommand = isShellToolName(call.toolName);
+
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!el || !hasOutput) return;
+    if (open) {
+      el.removeAttribute('hidden');
+      if (isRunning) {
+        const raf = window.requestAnimationFrame(() => {
+          const pre = el.querySelector<HTMLPreElement>('.tool-output-preview');
+          if (pre) pre.scrollTop = pre.scrollHeight;
+        });
+        return () => window.cancelAnimationFrame(raf);
+      }
+    } else {
+      el.setAttribute('hidden', 'until-found');
+    }
+  }, [open, hasOutput, isRunning]);
+
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el || !hasOutput) return;
+    const onBeforeMatch = () => setOpen(true);
+    el.addEventListener('beforematch', onBeforeMatch);
+    return () => el.removeEventListener('beforematch', onBeforeMatch);
+  }, [hasOutput]);
+
+  const inlineHeader = (
+    <>
+      <code>{call.toolName}</code>
+      {call.inputSummary && (
+        <span className="tool-call-input" title={call.inputSummary}>
+          {call.inputSummary}
+        </span>
+      )}
+    </>
+  );
+
+  return (
+    <div className="tool-call-row" data-running={isRunning ? 'true' : undefined}>
+      <div className="tool-call-head">
+        {hasOutput ? (
+          <button
+            type="button"
+            className="tool-call-toggle"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+          >
+            <ChevronRight size={13} className="tool-call-chevron" aria-hidden="true" />
+            {inlineHeader}
+          </button>
+        ) : (
+          <div className="tool-call-main">
+            {anyHasOutput && <span className="tool-call-chevron-spacer" aria-hidden="true" />}
+            {inlineHeader}
+          </div>
+        )}
+
+        {hasInspectableInput && onInspect && (
+          <button
+            type="button"
+            className="tool-call-inspect-btn"
+            title={isCommand ? '在单独窗口查看完整命令' : '在单独窗口查看完整参数'}
+            aria-label={
+              isCommand ? `查看 ${call.toolName} 完整命令` : `查看 ${call.toolName} 完整参数`
+            }
+            onClick={() => onInspect(call)}
+          >
+            {isCommand ? (
+              <TerminalSquare size={12} aria-hidden="true" />
+            ) : (
+              <FileCode2 size={12} aria-hidden="true" />
+            )}
+            <span>{isCommand ? '命令' : '参数'}</span>
+          </button>
+        )}
+
+        <span className={`tool-status ${call.status}`}>
+          {toolStatusLabel(call.status)}
+          {elapsedMs !== undefined ? ` ${seconds(elapsedMs)}` : ''}
+        </span>
+      </div>
+
+      {hasOutput ? (
+        <div ref={panelRef} className="tool-call-output-panel">
+          <div className="tool-call-output-wrap">
+            <ToolOutputPreview text={call.outputSummary!} running={isRunning} />
+          </div>
+        </div>
+      ) : (
+        showWaitingHint && <div className="tool-waiting-hint">{waitingHint}</div>
+      )}
+    </div>
+  );
+}
+
 function ToolsTrace({
   toolCalls,
   liveNow,
   agent,
+  onInspectToolCall,
 }: {
   toolCalls?: StreamingDraft['toolCalls'];
   liveNow?: number;
   agent?: AgentKind;
+  onInspectToolCall?: (call: StreamingToolCall) => void;
 }) {
   const visibleCalls = toolCalls?.filter((call) => call.toolName !== 'exit_plan_mode') ?? [];
   if (!visibleCalls.length) return null;
+  const anyHasOutput = visibleCalls.some((call) => Boolean(call.outputSummary));
+
   return (
     <details className="trace">
       <summary>
-        <Wrench size={14} />
+        <Wrench size={14} aria-hidden="true" />
         <span>{visibleCalls.length} 次工具调用</span>
-        <ChevronRight size={14} className="chevron" />
+        <ChevronRight size={14} className="chevron" aria-hidden="true" />
       </summary>
-      <div className="trace-body">
-        {visibleCalls.map((call) => {
-          const isRunning = call.status === 'running';
-          const elapsedMs =
-            call.startedAt !== undefined
-              ? call.finishedAt !== undefined
-                ? Math.max(0, call.finishedAt - call.startedAt)
-                : liveNow !== undefined
-                  ? Math.max(0, liveNow - call.startedAt)
-                  : undefined
-              : undefined;
-          const showWaitingHint = isRunning && !call.outputSummary && (elapsedMs ?? 0) >= 2000;
-          const waitingHint =
-            agent === 'agy' && call.toolName === 'run_command'
-              ? '命令正在 Agy 中执行，Agy ACP 协议将在命令完成后返回完整输出…'
-              : '正在执行，等待输出…';
-
-          return (
-            <div
-              key={call.toolCallId}
-              className="tool-call-row"
-              data-running={isRunning ? 'true' : undefined}
-            >
-              <div className="tool-call-head">
-                <code>{call.toolName}</code>
-                {call.inputSummary && (
-                  <span className="tool-call-input" title={call.inputSummary}>
-                    {call.inputSummary}
-                  </span>
-                )}
-                <span className={`tool-status ${call.status}`}>
-                  {toolStatusLabel(call.status)}
-                  {elapsedMs !== undefined ? ` ${seconds(elapsedMs)}` : ''}
-                </span>
-              </div>
-              {call.outputSummary ? (
-                <ToolOutputPreview text={call.outputSummary} running={isRunning} />
-              ) : (
-                showWaitingHint && <div className="tool-waiting-hint">{waitingHint}</div>
-              )}
-            </div>
-          );
-        })}
+      <div className="trace-body tool-calls-body">
+        {visibleCalls.map((call) => (
+          <ToolCallRow
+            key={call.toolCallId}
+            call={call}
+            liveNow={liveNow}
+            agent={agent}
+            anyHasOutput={anyHasOutput}
+            onInspect={onInspectToolCall}
+          />
+        ))}
       </div>
     </details>
   );
@@ -394,6 +498,7 @@ function Trace({
   translationStatuses,
   canTranslate,
   onTranslateReasoning,
+  onInspectToolCall,
 }: {
   reasoning?: string;
   translatedReasoning?: string;
@@ -404,6 +509,7 @@ function Trace({
   translationStatuses?: Record<string, TranslationStatusEntry>;
   canTranslate?: boolean;
   onTranslateReasoning?: () => Promise<void>;
+  onInspectToolCall?: (call: StreamingToolCall) => void;
 }) {
   const hasVisibleTools = Boolean(toolCalls?.some((call) => call.toolName !== 'exit_plan_mode'));
   if (!reasoning && !hasVisibleTools) return null;
@@ -427,6 +533,7 @@ function Trace({
         toolCalls={toolCalls}
         liveNow={liveNow}
         agent={agent}
+        onInspectToolCall={onInspectToolCall}
       />
     </>
   );
@@ -533,6 +640,7 @@ function TurnSegments({
   translationStatuses,
   onTranslateMessage,
   onOpenPlan,
+  onInspectToolCall,
   onPreviewLocalFile,
 }: {
   messageId?: string;
@@ -552,6 +660,7 @@ function TurnSegments({
   translationStatuses?: Record<string, TranslationStatusEntry>;
   onTranslateMessage?: (messageId: string, input: TranslateMessageInput) => Promise<void>;
   onOpenPlan?: (locator: ActivePlanLocator) => void;
+  onInspectToolCall?: (call: StreamingToolCall) => void;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }) {
   const displayContent = cleanAgentText(content, agent, questions);
@@ -574,6 +683,7 @@ function TurnSegments({
               ? () => onTranslateMessage(messageId, { target: 'reasoning', force: true })
               : undefined
           }
+          onInspectToolCall={onInspectToolCall}
         />
         {displayContent && (
           <MarkdownContent
@@ -635,6 +745,7 @@ function TurnSegments({
           toolCalls={seg.calls}
           liveNow={liveNow}
           agent={agent}
+          onInspectToolCall={onInspectToolCall}
         />
       );
     }
@@ -756,6 +867,7 @@ function LiveAnswer({
   utilityAiConfigured,
   translationStatuses,
   onOpenPlan,
+  onInspectToolCall,
   onPreviewLocalFile,
 }: {
   draft: StreamingDraft;
@@ -764,6 +876,7 @@ function LiveAnswer({
   utilityAiConfigured?: boolean;
   translationStatuses?: Record<string, TranslationStatusEntry>;
   onOpenPlan: (locator: ActivePlanLocator) => void;
+  onInspectToolCall: (call: StreamingToolCall) => void;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }) {
   const [now, setNow] = useState(Date.now);
@@ -854,6 +967,7 @@ function LiveAnswer({
           utilityAiConfigured={utilityAiConfigured}
           translationStatuses={translationStatuses}
           onOpenPlan={onOpenPlan}
+          onInspectToolCall={onInspectToolCall}
           onPreviewLocalFile={onPreviewLocalFile}
         />
         {draft.questions && (
@@ -923,6 +1037,7 @@ export function ChatTimeline({
   const [editDraft, setEditDraft] = useState('');
   const [actingId, setActingId] = useState<string>();
   const [activePlan, setActivePlan] = useState<ActivePlanLocator | null>(null);
+  const [activeToolCall, setActiveToolCall] = useState<ActiveToolCallLocator | null>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -1379,6 +1494,14 @@ export function ChatTimeline({
                           translationStatuses={translationStatuses}
                           onTranslateMessage={onTranslateMessage}
                           onOpenPlan={setActivePlan}
+                          onInspectToolCall={(call) =>
+                            setActiveToolCall({
+                              toolCallId: call.toolCallId,
+                              messageId: msg.id,
+                              taskId: msg.taskId,
+                              fallback: call,
+                            })
+                          }
                           onPreviewLocalFile={onPreviewLocalFile}
                         />
                         {msg.questions && (
@@ -1480,6 +1603,13 @@ export function ChatTimeline({
                   utilityAiConfigured={utilityAiConfigured}
                   translationStatuses={translationStatuses}
                   onOpenPlan={setActivePlan}
+                  onInspectToolCall={(call) =>
+                    setActiveToolCall({
+                      toolCallId: call.toolCallId,
+                      taskId: streaming.taskId,
+                      fallback: call,
+                    })
+                  }
                   onPreviewLocalFile={onPreviewLocalFile}
                 />
               )}
@@ -1494,6 +1624,13 @@ export function ChatTimeline({
               utilityAiConfigured={utilityAiConfigured}
               translationStatuses={translationStatuses}
               onOpenPlan={setActivePlan}
+              onInspectToolCall={(call) =>
+                setActiveToolCall({
+                  toolCallId: call.toolCallId,
+                  taskId: streaming.taskId,
+                  fallback: call,
+                })
+              }
               onPreviewLocalFile={onPreviewLocalFile}
             />
           )}
@@ -1588,6 +1725,63 @@ export function ChatTimeline({
             onPreviewLocalFile={onPreviewLocalFile ? handlePlanPreviewLocalFile : undefined}
             dark={dark}
             onClose={() => setActivePlan(null)}
+          />
+        );
+      })()}
+
+      {activeToolCall && (() => {
+        const findToolCallInMsg = (msg: ChatMessage): StreamingToolCall | undefined => {
+          for (const seg of msg.segments ?? []) {
+            if (seg.type !== 'tools') continue;
+            const found = seg.calls.find((c) => c.toolCallId === activeToolCall.toolCallId);
+            if (found) return found;
+          }
+          return msg.toolCalls?.find((c) => c.toolCallId === activeToolCall.toolCallId);
+        };
+
+        let resolvedCall: StreamingToolCall = activeToolCall.fallback;
+
+        if (activeToolCall.messageId) {
+          const msg = messages.find((m) => m.id === activeToolCall.messageId);
+          const found = msg ? findToolCallInMsg(msg) : undefined;
+          if (found) resolvedCall = found;
+        } else {
+          let foundInDraft: StreamingToolCall | undefined;
+          if (!activeToolCall.taskId || streaming?.taskId === activeToolCall.taskId) {
+            for (const seg of streaming?.segments ?? []) {
+              if (seg.type !== 'tools') continue;
+              const match = seg.calls.find((c) => c.toolCallId === activeToolCall.toolCallId);
+              if (match) {
+                foundInDraft = match;
+                break;
+              }
+            }
+            if (!foundInDraft) {
+              foundInDraft = streaming?.toolCalls.find(
+                (c) => c.toolCallId === activeToolCall.toolCallId,
+              );
+            }
+          }
+          if (foundInDraft) {
+            resolvedCall = foundInDraft;
+          } else {
+            // Task may have finished while modal remained open; match persisted message.
+            for (let i = messages.length - 1; i >= 0; i--) {
+              const msg = messages[i];
+              if (activeToolCall.taskId && msg.taskId && msg.taskId !== activeToolCall.taskId) continue;
+              const found = findToolCallInMsg(msg);
+              if (found) {
+                resolvedCall = found;
+                break;
+              }
+            }
+          }
+        }
+
+        return (
+          <ToolCallModal
+            call={resolvedCall}
+            onClose={() => setActiveToolCall(null)}
           />
         );
       })()}

@@ -274,6 +274,7 @@ const ToolCallSchema = z.object({
   toolName: z.string(),
   status: z.enum(['completed', 'error']),
   inputSummary: z.string().optional(),
+  inputDetail: z.string().optional(),
   outputSummary: z.string().optional(),
 });
 
