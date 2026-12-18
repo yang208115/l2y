@@ -4,6 +4,7 @@ import type {
   AgentKind,
   ApprovalRequest,
   Artifact,
+  BtwState,
   ChatMessage,
   PausedHandoff,
   QueuedMessage,
@@ -60,6 +61,7 @@ export function useSession(
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const [pausedHandoffs, setPausedHandoffs] = useState<PausedHandoff[]>([]);
+  const [btw, setBtw] = useState<BtwState | null>(null);
   const [streaming, setStreaming] = useState<StreamingDraft | null>(null);
   const [translationStatuses, setTranslationStatuses] = useState<Record<string, TranslationStatusEntry>>({});
   const [lastOutcome, setLastOutcome] = useState<SessionOutcome | null>(null);
@@ -90,6 +92,7 @@ export function useSession(
     setUsageUpdateSeq(0);
     setTranslationStatuses({});
     setPausedHandoffs([]);
+    setBtw(null);
     generationRef.current += 1;
     if (!id) {
       setQueuedMessages([]);
@@ -134,6 +137,7 @@ export function useSession(
       if (evt.type === 'connected') {
         setConnected(true);
         setStreaming(evt.draft ?? null);
+        setBtw(evt.btw ?? null);
         if (evt.queuedMessages) {
           setQueuedMessages(evt.queuedMessages);
         }
@@ -179,6 +183,8 @@ export function useSession(
         });
       } else if (evt.type === 'draft_updated') {
         setStreaming(evt.draft);
+      } else if (evt.type === 'btw_updated') {
+        setBtw(evt.btw);
       } else if (evt.type === 'agent_event' || evt.type === 'task_updated') {
         if (evt.type === 'agent_event') {
           if (evt.event.type === 'usage_updated') {
@@ -241,6 +247,7 @@ export function useSession(
     approvals,
     queuedMessages,
     pausedHandoffs,
+    btw,
     refreshPausedHandoffs,
     streaming,
     translationStatuses,

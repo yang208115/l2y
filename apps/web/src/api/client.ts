@@ -7,7 +7,10 @@ import type {
   ApplyProfileMemoryPatchResult,
   ApprovalRequest,
   Artifact,
+  AskBtwInput,
+  BtwState,
   ChatMessage,
+  CodexCapabilities,
   CompileSyncPromptInput,
   CompileSyncPromptResult,
   CreateCustomAgentInput,
@@ -37,6 +40,7 @@ import type {
   Skill,
   SkillScope,
   UpdateAgyConfigInput,
+  UpdateCodexConfigInput,
   UpdateCustomAgentInput,
   UpdateMcpServerInput,
   UpdateMemoryInput,
@@ -277,6 +281,27 @@ export async function sendMessage(
   return requestJson<{ userMessage: ChatMessage; task: Task }>(`/api/rooms/${roomId}/messages`, {
     method: 'POST',
     body: JSON.stringify(input),
+  });
+}
+
+export async function askBtw(roomId: string, input: AskBtwInput): Promise<BtwState> {
+  const res = await requestJson<{ btw: BtwState }>(`/api/rooms/${roomId}/btw`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.btw;
+}
+
+export async function cancelBtw(roomId: string): Promise<BtwState | null> {
+  const res = await requestJson<{ btw: BtwState | null }>(`/api/rooms/${roomId}/btw/cancel`, {
+    method: 'POST',
+  });
+  return res.btw;
+}
+
+export async function dismissBtw(roomId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/rooms/${roomId}/btw`, {
+    method: 'DELETE',
   });
 }
 
@@ -971,8 +996,24 @@ export function getAgyModels(options: { refresh?: boolean; cwd?: string } = {}):
   return requestJson<AgyCapabilities>(`/api/agents/agy/models${query ? `?${query}` : ''}`);
 }
 
-export function updateAgyConfig(input: UpdateAgyConfigInput): Promise<AgyCapabilities> {
-  return requestJson<AgyCapabilities>('/api/agents/agy/config', {
+export function updateAgyConfig(input: UpdateAgyConfigInput, cwd?: string): Promise<AgyCapabilities> {
+  const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
+  return requestJson<AgyCapabilities>(`/api/agents/agy/config${query}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function getCodexCapabilities(options: { refresh?: boolean; cwd?: string } = {}): Promise<CodexCapabilities> {
+  const params = new URLSearchParams();
+  if (options.refresh) params.set('refresh', '1');
+  if (options.cwd) params.set('cwd', options.cwd);
+  const query = params.toString();
+  return requestJson<CodexCapabilities>(`/api/agents/codex/capabilities${query ? `?${query}` : ''}`);
+}
+
+export function updateCodexConfig(input: UpdateCodexConfigInput, cwd: string): Promise<CodexCapabilities> {
+  return requestJson<CodexCapabilities>(`/api/agents/codex/config?cwd=${encodeURIComponent(cwd)}`, {
     method: 'PATCH',
     body: JSON.stringify(input),
   });

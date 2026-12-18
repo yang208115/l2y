@@ -5,6 +5,7 @@ import {
   type AgyCapabilities,
   type ApprovalMode,
   type Artifact,
+  type CodexCapabilities,
   type CustomAgent,
   type Persona,
   type ReasoningEffort,
@@ -20,15 +21,19 @@ import {
 import { X } from 'lucide-react';
 import {
   addWorkspace,
+  askBtw,
+  cancelBtw,
   cancelTask,
   createRoom,
   deleteQueuedMessage,
   deleteRoom,
   discardPausedHandoff,
+  dismissBtw,
   editAndResendMessage,
   enqueueMessage,
   generateRoomTitle,
   getAgyModels,
+  getCodexCapabilities,
   getUtilityAiSettings,
   getWorkbenchLocalFile,
   isWorkbenchFilePreviewable,
@@ -47,6 +52,7 @@ import {
   translateDraft,
   translateMessage,
   updateAgyConfig,
+  updateCodexConfig,
   updatePersona,
   updateQueuedMessage,
   updateRoom,
@@ -91,6 +97,8 @@ interface SessionProps {
   onSelectPersona: (personaId: string) => Promise<void> | void;
   agyCaps?: AgyCapabilities;
   agyLoading?: boolean;
+  codexCaps?: CodexCapabilities;
+  codexLoading?: boolean;
   approvalMode: ApprovalMode;
   safetyGuardReady: boolean;
   dark: boolean;
@@ -105,6 +113,8 @@ interface SessionProps {
   onChangeReasoningEffort?: (effort: ReasoningEffort | '') => Promise<void>;
   onLoadAgyModels?: (refresh?: boolean) => Promise<void>;
   onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
+  onLoadCodexCapabilities?: (refresh?: boolean) => Promise<void>;
+  onSelectCodexModel: (model: string | null) => Promise<void>;
   onRoom: (room: Room) => void;
   onError: (error: Error) => void;
   onPetSignal: (signal: PetSessionSignal) => void;
@@ -134,6 +144,8 @@ function Session({
   onSelectPersona,
   agyCaps,
   agyLoading,
+  codexCaps,
+  codexLoading,
   approvalMode,
   safetyGuardReady,
   dark,
@@ -148,6 +160,8 @@ function Session({
   onChangeReasoningEffort,
   onLoadAgyModels,
   onUpdateAgyConfig,
+  onLoadCodexCapabilities,
+  onSelectCodexModel,
   onRoom,
   onError,
   onPetSignal,
@@ -168,6 +182,7 @@ function Session({
     approvals,
     queuedMessages,
     pausedHandoffs,
+    btw,
     refreshPausedHandoffs,
     streaming,
     translationStatuses,
@@ -515,8 +530,47 @@ function Session({
         onSelectPersona={onSelectPersona}
         agyCaps={agyCaps}
         agyLoading={agyLoading}
+        codexCaps={codexCaps}
+        codexLoading={codexLoading}
         approvalMode={approvalMode}
+        dark={dark}
         onChangeApprovalMode={onChangeApprovalMode}
+        btw={btw}
+        onAskBtw={
+          room
+            ? async (question, targetAgent) => {
+                try {
+                  await askBtw(room.id, { question, targetAgent });
+                } catch (err) {
+                  onError(err as Error);
+                  throw err;
+                }
+              }
+            : undefined
+        }
+        onCancelBtw={
+          room
+            ? async () => {
+                try {
+                  await cancelBtw(room.id);
+                } catch (err) {
+                  onError(err as Error);
+                }
+              }
+            : undefined
+        }
+        onDismissBtw={
+          room
+            ? async () => {
+                try {
+                  await dismissBtw(room.id);
+                } catch (err) {
+                  onError(err as Error);
+                }
+              }
+            : undefined
+        }
+        onPreviewLocalFile={handlePreviewLocalFile}
         empty={loaded && !messages.length && !streaming}
         artifacts={artifacts}
         onSettings={() => onSettings('Personas')}
@@ -531,6 +585,8 @@ function Session({
         onChangeReasoningEffort={onChangeReasoningEffort}
         onLoadAgyModels={onLoadAgyModels}
         onUpdateAgyConfig={onUpdateAgyConfig}
+        onLoadCodexCapabilities={onLoadCodexCapabilities}
+        onSelectCodexModel={onSelectCodexModel}
         onCancel={
           room && streaming
             ? async () => {
@@ -733,6 +789,12 @@ export default function App() {
   const [agentBySession, setAgentBySession] = useState<Record<string, AgentKind>>(readAgentBySession);
   const [agyCaps, setAgyCaps] = useState<AgyCapabilities>();
   const [agyLoading, setAgyLoading] = useState(false);
+  const [codexState, setCodexState] = useState<{
+    cwd: string;
+    caps?: CodexCapabilities;
+    loading: boolean;
+  }>();
+  const agyLoadedCwdRef = useRef<string | undefined>(undefined);
   const [utilityAiStatus, setUtilityAiStatus] = useState<UtilityAiSettingsStatus>();
   const [online, setOnline] = useState(false);
   const [error, setError] = useState('');
@@ -755,6 +817,7 @@ export default function App() {
 
   const room = rooms.find((r) => r.id === activeId);
   const activeWorkspacePath = room ? room.workspacePath : draftWorkspacePath;
+  const codex = codexState?.cwd === activeWorkspacePath ? codexState : undefined;
   const approvalMode: ApprovalMode = room
     ? (room.approvalMode ?? (room.autoApprove ? 'auto' : 'manual'))
     : draftApprovalMode;
@@ -1189,10 +1252,21 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    const targetCwd = activeWorkspacePath || '';
+    if (agyLoadedCwdRef.current !== undefined && agyLoadedCwdRef.current !== targetCwd) {
+      agyLoadedCwdRef.current = undefined;
+      setAgyCaps(undefined);
+    }
+  }, [activeWorkspacePath]);
+
   const loadAgyModels = useCallback(async (refresh = false) => {
+    const targetCwd = activeWorkspacePath || '';
     setAgyLoading(true);
     try {
-      setAgyCaps(await getAgyModels({ refresh, cwd: activeWorkspacePath || undefined }));
+      const caps = await getAgyModels({ refresh, cwd: targetCwd || undefined });
+      agyLoadedCwdRef.current = targetCwd;
+      setAgyCaps(caps);
     } catch (err) {
       report(err as Error);
     } finally {
@@ -1202,11 +1276,35 @@ export default function App() {
 
   const changeAgyConfig = useCallback(async (input: UpdateAgyConfigInput) => {
     try {
-      setAgyCaps(await updateAgyConfig(input));
+      const targetCwd = activeWorkspacePath || '';
+      const caps = await updateAgyConfig(input, targetCwd || undefined);
+      agyLoadedCwdRef.current = targetCwd;
+      setAgyCaps(caps);
     } catch (err) {
       report(err as Error);
     }
-  }, [report]);
+  }, [activeWorkspacePath, report]);
+
+  const loadCodexCapabilities = useCallback(async (refresh = false) => {
+    const cwd = activeWorkspacePath;
+    setCodexState((prev) => ({ cwd, loading: true, caps: prev?.cwd === cwd ? prev.caps : undefined }));
+    try {
+      const caps = await getCodexCapabilities({ refresh, cwd });
+      setCodexState((prev) => prev?.cwd === cwd ? { cwd, caps, loading: false } : prev);
+    } catch (err) {
+      const error = err instanceof Error ? err.message : '无法读取 Codex 模型，请刷新重试';
+      setCodexState((prev) => prev?.cwd === cwd ? {
+        cwd, loading: false,
+        caps: { available: false, commands: [], models: [], ...prev.caps, error, modelsError: error },
+      } : prev);
+    }
+  }, [activeWorkspacePath]);
+
+  const selectCodexModel = useCallback(async (model: string | null) => {
+    const cwd = activeWorkspacePath;
+    const caps = await updateCodexConfig({ model }, cwd);
+    setCodexState((prev) => prev?.cwd === cwd ? { cwd, caps, loading: false } : prev);
+  }, [activeWorkspacePath]);
 
   return (
     <div className="app">
@@ -1277,6 +1375,8 @@ export default function App() {
           onSelectPersona={selectPersona}
           agyCaps={agyCaps}
           agyLoading={agyLoading}
+          codexCaps={codex?.caps}
+          codexLoading={codex?.loading}
           approvalMode={approvalMode}
           safetyGuardReady={safetyGuardReady}
           dark={dark}
@@ -1291,6 +1391,8 @@ export default function App() {
           onChangeReasoningEffort={changeReasoningEffort}
           onLoadAgyModels={loadAgyModels}
           onUpdateAgyConfig={changeAgyConfig}
+          onLoadCodexCapabilities={loadCodexCapabilities}
+          onSelectCodexModel={selectCodexModel}
           onRoom={replaceRoom}
           onError={report}
           onPetSignal={handlePetSignal}
