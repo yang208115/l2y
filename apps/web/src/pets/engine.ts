@@ -1,4 +1,5 @@
 import type { AgentKind } from '@l2y/shared';
+import { scatterBounce } from './bounce.js';
 import {
   BUILTIN_SPECIES_MAP,
   isBuiltinSpeciesId,
@@ -687,7 +688,11 @@ export function releaseVortex(
   }
 
   const { minX, maxX, minY, maxY } = getBounds(world.width, world.height, world.petSize);
-  const n = Math.max(1, world.entities.length);
+  // Rotate the whole burst and vary each pet's position within its sector.
+  const sector = (Math.PI * 2) / Math.max(1, world.entities.length);
+  const phase = reducedMotion ? 0 : randRange(0, Math.PI * 2);
+  const centerSpread = reducedMotion ? 0.22 : sector * 0.42;
+  const radialSpread = reducedMotion ? 0.18 : Math.PI / 4;
 
   // Blast any active toy ball outward too!
   if (world.ball && world.ball.active && !reducedMotion) {
@@ -709,10 +714,10 @@ export function releaseVortex(
     const dy = petCy - vortex.y;
     const dist = Math.hypot(dx, dy);
 
-    let angle =
+    const angle =
       dist >= 20
-        ? Math.atan2(dy, dx) + randRange(-0.18, 0.18)
-        : (idx * Math.PI * 2) / n + randRange(-0.22, 0.22);
+        ? Math.atan2(dy, dx) + randRange(-radialSpread, radialSpread)
+        : phase + idx * sector + randRange(-centerSpread, centerSpread);
 
     let nx = Math.cos(angle);
     let ny = Math.sin(angle);
@@ -745,8 +750,9 @@ export function releaseVortex(
         Math.log1p(Math.max(0, charge - 1.5) * 1.4) * 1850 +
         Math.pow(charge, 0.55) * 260;
       const upLift = Math.min(520, 180 + Math.log1p(charge) * 150);
-      const vx = nx * baseSpeed;
-      const vy = ny * baseSpeed - upLift;
+      const launchSpeed = baseSpeed * randRange(0.82, 1.18);
+      const vx = nx * launchSpeed;
+      const vy = ny * launchSpeed - upLift;
       entity.behavior = 'thrown';
       entity.pose = 'drag';
       entity.vx = vx;
@@ -1157,7 +1163,13 @@ export function stepWorld(
         entity.tiltDeg = (entity.tiltDeg + entity.spinVel * subDt) % 360;
 
         const powered = entity.blastEnergy > 0;
-        const bounce = powered ? Math.max(0.94, entity.blastRestitution) : entity.blastRestitution;
+        const hitX = entity.x <= minX || entity.x >= maxX;
+        const hitY = entity.y <= minY || entity.y >= maxY;
+        if (!hitX && !hitY) continue;
+
+        const baseBounce = powered ? Math.max(0.94, entity.blastRestitution) : entity.blastRestitution;
+        const variation = powered ? 0.02 : 0.05;
+        const bounce = Math.min(0.99, baseBounce * randRange(1 - variation, 1 + variation));
         let bounced = false;
 
         if (entity.x <= minX) {
@@ -1190,6 +1202,7 @@ export function stepWorld(
         }
 
         if (bounced) {
+          scatterBounce(entity, hitX, hitY, powered);
           if (powered) {
             entity.blastEnergy = Math.max(0, entity.blastEnergy - 0.04);
             entity.spinVel = -entity.spinVel * 0.97;
