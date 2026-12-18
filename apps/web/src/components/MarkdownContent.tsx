@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -6,7 +6,12 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { Check, Copy, Download, ExternalLink } from 'lucide-react';
 import { buildLocalFileUrl, openLocalFile, type ApiRequestError } from '../api/client.js';
-import { markdownUrlTransform, parseLocalFileUrl, type ParsedLocalFileUrl } from '../localFileUrl.js';
+import {
+  markdownUrlTransform,
+  normalizeMarkdownLocalFileLinks,
+  parseLocalFileUrl,
+  type ParsedLocalFileUrl,
+} from '../localFileUrl.js';
 
 let diagramId = 0;
 
@@ -338,6 +343,8 @@ export const MarkdownContent = memo(function MarkdownContent({
   dark: boolean;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }) {
+  const normalizedContent = useMemo(() => normalizeMarkdownLocalFileLinks(content), [content]);
+
   return (
     <div className="markdown">
       <Markdown
@@ -384,7 +391,7 @@ export const MarkdownContent = memo(function MarkdownContent({
           },
         }}
       >
-        {content}
+        {normalizedContent}
       </Markdown>
     </div>
   );
