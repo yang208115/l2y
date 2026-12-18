@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { Room, Workspace } from '@l2y/shared';
 import { formatRelativeTime, workspaceDisplayLabels } from '../format.js';
-import { BrandMark } from './Avatar.js';
+import { ServerBrand } from './ServerBrand.js';
 
 interface Props {
   rooms: Room[];
@@ -245,17 +245,10 @@ export function Sidebar(props: Props) {
   return (
     <aside className="sidebar" aria-label="会话导航">
       <header className="sidebar-header">
-        <BrandMark size={36} />
-        <div className="min-w-0 flex-1">
-          <div className="sidebar-brand-name truncate">l2y</div>
-          <div className="sidebar-presence">
-            <span className={online ? 'presence-dot online' : 'presence-dot'} aria-hidden="true" />
-            <span>{online ? '已连接' : '未连接'}</span>
-          </div>
-        </div>
+        <ServerBrand online={online} />
         <button
           type="button"
-          className="icon-btn"
+          className="icon-btn ml-auto"
           title="收起侧边栏"
           aria-label="收起侧边栏"
           onClick={props.onCollapse}

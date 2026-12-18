@@ -39,6 +39,10 @@ pnpm dev
 - Web UI: `http://127.0.0.1:5173`
 - Backend API: `http://127.0.0.1:4321`
 
+To restart the local backend, hold the **l2y logo or connection status** in the sidebar for 0.8 seconds and confirm. Rooms reconnect automatically. Save work in the built-in terminals first, as restart closes them. Finish or cancel active tasks and pending approvals before restarting.
+
+Web restart requires a loopback address and the launcher used by `pnpm dev`, `pnpm dev:stable` or `pnpm --filter @l2y/server start` (after building). If upgrading from an older version, stop and start the backend once from your terminal.
+
 ### External agents
 
 Install and sign in to the CLIs you plan to use. The server runs them in the room's workspace. Both receive the task prompt plus up to 8 KiB of text from each attached artifact. Git artifacts reflect the current workspace, including pre-existing changes.

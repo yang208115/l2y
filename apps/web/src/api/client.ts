@@ -448,6 +448,34 @@ export function setDefaultPersona(id: string) {
   return requestJson<{ defaultPersonaId: string }>(`/api/personas/${id}/default`, { method: 'POST' });
 }
 
+async function getServerInstance(): Promise<string | undefined> {
+  const health = await requestJson<{ ok: boolean; name: string; instanceId?: string }>('/api/health', {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(2500),
+  });
+  return health.ok && health.name === 'l2y-server' ? health.instanceId : undefined;
+}
+
+export async function restartServer(): Promise<void> {
+  const previous = await getServerInstance();
+  if (!previous) throw new Error('当前后端不支持网页重启，请先在终端重新启动一次。');
+
+  const result = await requestJson<{ restarting: boolean }>('/api/server/restart', {
+    method: 'POST',
+    headers: { 'x-l2y-instance': previous },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!result.restarting) throw new Error('后端未确认重启请求，请检查服务日志。');
+
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const current = await getServerInstance().catch(() => undefined);
+    if (current && current !== previous) return;
+  }
+  throw new Error('尚未检测到新的后端实例，请检查服务日志，必要时在终端重新启动。');
+}
+
 export function getSettings() {
   return requestJson<ProviderSettingsStatus>('/api/settings');
 }
@@ -1044,19 +1072,32 @@ export function subscribeRoomEvents(
   onEvent: (event: RoomStreamEvent) => void,
   onError?: (err: Event) => void,
 ): () => void {
-  const source = new EventSource(`/api/rooms/${roomId}/events`);
-  source.addEventListener('room_event', (raw) => {
-    try {
-      const parsed = JSON.parse((raw as MessageEvent).data) as RoomStreamEvent;
-      onEvent(parsed);
-    } catch {
-      // Ignore malformed SSE payload
-    }
-  });
-  if (onError) {
-    source.onerror = onError;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let attempts = 0;
+  function connect() {
+    const stream = new EventSource(`/api/rooms/${roomId}/events`);
+    stream.onopen = () => { attempts = 0; };
+    stream.addEventListener('room_event', (raw) => {
+      try {
+        const parsed = JSON.parse((raw as MessageEvent).data) as RoomStreamEvent;
+        onEvent(parsed);
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    });
+    stream.onerror = (event) => {
+      // A proxy 5xx during restart stops the browser's native EventSource retries.
+      if (stream.readyState === EventSource.CLOSED && attempts++ < 10) {
+        retry = setTimeout(() => { source = connect(); }, 2000);
+      }
+      onError?.(event);
+    };
+    return stream;
   }
+  let source = connect();
   return () => {
+    clearTimeout(retry);
+    source.onerror = null;
     source.close();
   };
 }

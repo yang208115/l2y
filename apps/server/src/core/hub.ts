@@ -543,6 +543,11 @@ export class RoomHub {
     return { targetAgent: resolved, customAgent };
   }
 
+  hasActiveTasks(): boolean {
+    return this.activeRoomIds.size > 0 || this.runningTasks.size > 0
+      || [...this.roomBtwStates.values()].some(({ state }) => state.status === 'running');
+  }
+
   isRoomBusy(roomId: string): boolean {
     return (
       this.activeRoomIds.has(roomId)

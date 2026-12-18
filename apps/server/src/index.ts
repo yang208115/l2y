@@ -1,5 +1,6 @@
+import { Server } from 'node:http';
 import path from 'node:path';
-import { serve } from '@hono/node-server';
+import { serve, type HttpBindings } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { ZodError } from 'zod';
@@ -15,6 +16,7 @@ import { RoomEventBus } from './core/events.js';
 import { RoomHub } from './core/hub.js';
 import { ProfileMemoryService } from './core/profile-memory.js';
 import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
+import { RESTART_EXIT_CODE, ServerRestart } from './core/restart.js';
 import { SafetyGuardService } from './core/safety-engine.js';
 import { TerminalManager } from './core/terminal.js';
 import { UtilityAiService } from './core/utility-ai.js';
@@ -134,7 +136,13 @@ const terminalManager = new TerminalManager({
 });
 const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl, undefined, utilityAi, safetyGuard);
 
-const app = new Hono();
+const app = new Hono<{ Bindings: HttpBindings }>();
+const supervised = process.connected && process.argv.includes('--supervised');
+let activeWrites = 0;
+const restart = new ServerRestart(config.host, supervised, () =>
+  activeWrites > 0 || hub.hasActiveTasks() || repos.tasks.listNonTerminal().length > 0
+  || repos.approvals.listPending().length > 0,
+);
 
 app.use(
   '*',
@@ -160,12 +168,37 @@ app.onError((err, c) => {
 });
 
 app.get('/api/health', (c) => {
+  c.header('Cache-Control', 'no-store');
   return c.json({
     ok: true,
     name: 'l2y-server',
+    instanceId: restart.instanceId,
     dataDir: config.dataDir,
     timestamp: Date.now(),
   });
+});
+
+app.post('/api/server/restart', (c) => {
+  const rejection = restart.request(c.req.raw.headers);
+  if (rejection) return c.json({ error: rejection.error }, rejection.status);
+
+  const { outgoing } = c.env;
+  outgoing.once('finish', () => shutdown('web restart', RESTART_EXIT_CODE));
+  outgoing.once('close', () => {
+    if (!outgoing.writableFinished) restart.pending = false;
+  });
+  return c.json({ restarting: true }, 202);
+});
+
+app.use('/api/*', async (c, next) => {
+  if (restart.pending) return c.json({ error: '后端正在重启，请稍后重试。' }, 503);
+  if (c.req.method === 'GET' || c.req.method === 'HEAD') return next();
+  activeWrites++;
+  try {
+    await next();
+  } finally {
+    activeWrites--;
+  }
 });
 
 app.route('/api/settings', createSettingsRoutes(repos.settings, utilityAi));
@@ -221,18 +254,24 @@ server.on('upgrade', (req, socket, head) => {
   }
 });
 
-const shutdown = (signal: string): void => {
+let shuttingDown = false;
+function shutdown(signal: string, exitCode = 0): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[l2y-server] received ${signal}, shutting down...`);
-  terminalManager.closeAll();
-  void mcpManager.closeAll();
-  void siwc.close();
-  instanceLock.release();
-  server.close(() => {
+  const finish = () => {
     db.close();
-    process.exit(0);
-  });
-};
+    process.exit(exitCode);
+  };
+  setTimeout(finish, 3000).unref();
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  // Open room event streams would otherwise keep server.close() waiting indefinitely.
+  if (server instanceof Server) setTimeout(() => server.closeAllConnections(), 250).unref();
+  terminalManager.closeAll();
+  void Promise.allSettled([closed, mcpManager.closeAll(), siwc.close()]).then(finish);
+}
 
 process.once('exit', () => instanceLock.release());
+if (supervised) process.once('disconnect', () => shutdown('launcher disconnected'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
