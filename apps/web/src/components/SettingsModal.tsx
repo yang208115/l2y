@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ProviderSettingsStatus, SiwcAuthStatus, UtilityAiSettingsStatus } from '@l2y/shared';
+import {
+  DEFAULT_APPROVAL_MODE,
+  type ApprovalMode,
+  type ProviderSettingsStatus,
+  type SiwcAuthStatus,
+  type UtilityAiSettingsStatus,
+} from '@l2y/shared';
 import { ArrowLeft, Search, X } from 'lucide-react';
 import {
   getAgentsHealth,
@@ -7,6 +13,7 @@ import {
   getSiwcStatus,
   getUtilityAiSettings,
   setDefaultPersona,
+  updateSettings,
 } from '../api/client.js';
 import { CustomAgentManager } from './CustomAgentManager.js';
 import { McpManager } from './McpManager.js';
@@ -36,6 +43,9 @@ export function SettingsModal({
   onDeletePersona,
   onExtensionsChanged,
   onDefaultPersonaChange,
+  defaultApprovalMode,
+  safetyGuardReady,
+  onDefaultApprovalModeChange,
   onUtilityAiChanged,
   onClose,
   ...options
@@ -48,6 +58,9 @@ export function SettingsModal({
   onDeletePersona?: (id: string, fallbackPersonaId: string) => void;
   onExtensionsChanged?: () => void;
   onDefaultPersonaChange?: (personaId: string) => Promise<void> | void;
+  defaultApprovalMode?: ApprovalMode;
+  safetyGuardReady?: boolean;
+  onDefaultApprovalModeChange?: (mode: ApprovalMode) => void;
   onUtilityAiChanged?: (next: UtilityAiSettingsStatus) => void;
   onClose: () => void;
 }) {
@@ -70,6 +83,8 @@ export function SettingsModal({
   const navRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
+  const onDefaultApprovalModeChangeRef = useRef(onDefaultApprovalModeChange);
+  onDefaultApprovalModeChangeRef.current = onDefaultApprovalModeChange;
   const suppressNextCancelRef = useRef(false);
   const backdropDismissRef = useRef(false);
 
@@ -98,7 +113,12 @@ export function SettingsModal({
 
   useEffect(() => {
     void refreshHealth();
-    void getSettings().then(setProviderStatus).catch(() => {});
+    void getSettings()
+      .then((next) => {
+        setProviderStatus(next);
+        onDefaultApprovalModeChangeRef.current?.(next.defaultApprovalMode);
+      })
+      .catch(() => {});
     void getUtilityAiSettings().then(setUtilityAiStatus).catch(() => {});
     void getSiwcStatus().then(setSiwcStatus).catch(() => {});
   }, [refreshHealth]);
@@ -115,6 +135,20 @@ export function SettingsModal({
     },
     [onDefaultPersonaChange],
   );
+
+  const effectiveDefaultApprovalMode: ApprovalMode =
+    providerStatus?.defaultApprovalMode ?? defaultApprovalMode ?? DEFAULT_APPROVAL_MODE;
+  const effectiveSafetyGuardReady = utilityAiStatus
+    ? Boolean(
+      utilityAiStatus.safetyGuardReady
+      ?? (utilityAiStatus.apiKeySource !== 'none' && utilityAiStatus.apiKeySource !== 'oauth'),
+    )
+    : Boolean(safetyGuardReady);
+  const handleDefaultApprovalModeChange = useCallback(async (mode: ApprovalMode) => {
+    const next = await updateSettings({ defaultApprovalMode: mode });
+    setProviderStatus(next);
+    onDefaultApprovalModeChangeRef.current?.(next.defaultApprovalMode);
+  }, []);
 
   const isSearching = searchQuery.trim().length > 0;
 
@@ -330,6 +364,9 @@ export function SettingsModal({
                 personas={options.personas}
                 defaultId={effectiveDefaultId}
                 onChangeDefaultPersona={handleDefaultPersonaChange}
+                defaultApprovalMode={effectiveDefaultApprovalMode}
+                safetyGuardReady={effectiveSafetyGuardReady}
+                onChangeDefaultApprovalMode={handleDefaultApprovalModeChange}
                 providerStatus={providerStatus}
                 onProviderStatusUpdated={setProviderStatus}
                 utilityAiStatus={utilityAiStatus}
@@ -348,6 +385,10 @@ export function SettingsModal({
                     onOpenPersonaEditor={(personaId) =>
                       navigateToTab('Personas', { personaId })
                     }
+                    defaultApprovalMode={effectiveDefaultApprovalMode}
+                    safetyGuardReady={effectiveSafetyGuardReady}
+                    onChangeDefaultApprovalMode={handleDefaultApprovalModeChange}
+                    onOpenUtilityAiSettings={() => navigateToTab('Utility AI')}
                   />
                 )}
                 {tab === 'API & Models' && (

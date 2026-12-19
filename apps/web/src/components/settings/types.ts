@@ -58,7 +58,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       {
         id: 'General',
         label: '通用',
-        description: '外观主题、通知音效、网页像素伙伴与新对话默认人设',
+        description: '外观主题、通知音效、网页像素伙伴、新对话默认人设与审批模式',
         Icon: SlidersHorizontal,
       },
       {

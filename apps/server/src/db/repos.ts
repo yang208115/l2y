@@ -11,6 +11,7 @@ import {
   type AgentTokenStats,
   type ApprovalMode,
   ApprovalModeSchema,
+  DEFAULT_APPROVAL_MODE,
   type ApprovalRequest,
   type ApprovalStatus,
   type Artifact,
@@ -764,7 +765,11 @@ export class RoomRepo {
     return row ? mapRoom(row) : undefined;
   }
 
-  create(input: CreateRoomInput, fallbackPersonaId: string): Room {
+  create(
+    input: CreateRoomInput,
+    fallbackPersonaId: string,
+    fallbackApprovalMode: ApprovalMode = DEFAULT_APPROVAL_MODE,
+  ): Room {
     const now = Date.now();
     const id = crypto.randomUUID();
     const title = input.title ?? 'New session';
@@ -772,7 +777,10 @@ export class RoomRepo {
     const defaultPersonaId = input.defaultPersonaId ?? fallbackPersonaId;
     const workspacePath = input.workspacePath ?? '';
     const approvalMode: ApprovalMode =
-      input.approvalMode ?? (input.autoApprove ? 'auto' : 'manual');
+      input.approvalMode
+      ?? (input.autoApprove !== undefined
+        ? (input.autoApprove ? 'auto' : 'manual')
+        : fallbackApprovalMode);
     const autoApprove = approvalMode === 'auto';
     this.db.transaction(() => {
       this.db

@@ -138,6 +138,8 @@ export const UpdatePersonaInputSchema = z.object({
 
 export const ApprovalModeSchema = z.enum(['manual', 'ai_guard', 'auto']);
 
+export const DEFAULT_APPROVAL_MODE = 'manual' as const;
+
 export const SafetyGuardActionSchema = z.enum(['allow', 'ask_user', 'block']);
 
 export const SafetyGuardVerdictSchema = z.object({
@@ -208,6 +210,7 @@ export const ProviderSettingsSchema = z.object({
 
 export const UpdateProviderSettingsInputSchema = ProviderSettingsSchema.extend({
   maxHandoffs: z.number().int().min(MIN_MAX_HANDOFFS).max(MAX_MAX_HANDOFFS).optional(),
+  defaultApprovalMode: ApprovalModeSchema.optional(),
 }).strict();
 
 export const SettingValueSourceSchema = z.enum(['local', 'env', 'none']);
@@ -221,6 +224,7 @@ export const ProviderSettingsStatusSchema = z.object({
   hasGoogleApiKey: z.boolean(),
   googleApiKeyHint: z.string(),
   maxHandoffs: z.number().int().min(MIN_MAX_HANDOFFS).max(MAX_MAX_HANDOFFS),
+  defaultApprovalMode: ApprovalModeSchema,
   openaiApiKeySource: SettingValueSourceSchema.optional(),
   openaiBaseUrlSource: SettingValueSourceSchema.optional(),
   anthropicApiKeySource: SettingValueSourceSchema.optional(),

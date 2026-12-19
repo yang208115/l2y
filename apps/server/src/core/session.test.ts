@@ -762,6 +762,56 @@ test('settings API validates and persists maxHandoffs and RoomHub applies change
   assert.equal(agyCount, 1);
 });
 
+test('settings API validates and persists defaultApprovalMode and applies it to new rooms', async (t) => {
+  const { request, app } = setup(t);
+
+  const initial = await (await app.request('/api/settings')).json() as { defaultApprovalMode: string };
+  assert.equal(initial.defaultApprovalMode, 'manual');
+
+  for (const invalid of ['invalid', 123]) {
+    const badRes = await request('settings', { defaultApprovalMode: invalid }, 'PATCH');
+    assert.equal(badRes.status, 400);
+  }
+
+  const guardSetRes = await request('settings', { defaultApprovalMode: 'ai_guard' }, 'PATCH');
+  assert.equal(guardSetRes.status, 200);
+  assert.equal((await guardSetRes.json() as { defaultApprovalMode: string }).defaultApprovalMode, 'ai_guard');
+
+  const createDefaultGuardRes = await request('rooms', { title: 'DefaultGuard' }, 'POST');
+  assert.equal(createDefaultGuardRes.status, 201);
+  const { room: guardRoom } = await createDefaultGuardRes.json() as { room: Room };
+  assert.equal(guardRoom.approvalMode, 'ai_guard');
+  assert.equal(guardRoom.autoApprove, false);
+
+  const explicitManualRes = await request('rooms', { title: 'ExplicitManual', approvalMode: 'manual' }, 'POST');
+  assert.equal(explicitManualRes.status, 201);
+  assert.equal((await explicitManualRes.json() as { room: Room }).room.approvalMode, 'manual');
+
+  const legacyFalseRes = await request('rooms', { title: 'LegacyFalse', autoApprove: false }, 'POST');
+  assert.equal(legacyFalseRes.status, 201);
+  assert.equal((await legacyFalseRes.json() as { room: Room }).room.approvalMode, 'manual');
+
+  const legacyTrueRes = await request('rooms', { title: 'LegacyTrue', autoApprove: true }, 'POST');
+  assert.equal(legacyTrueRes.status, 201);
+  const { room: legacyTrueRoom } = await legacyTrueRes.json() as { room: Room };
+  assert.equal(legacyTrueRoom.approvalMode, 'auto');
+  assert.equal(legacyTrueRoom.autoApprove, true);
+
+  const autoSetRes = await request('settings', { defaultApprovalMode: 'auto' }, 'PATCH');
+  assert.equal(autoSetRes.status, 200);
+  assert.equal((await autoSetRes.json() as { defaultApprovalMode: string }).defaultApprovalMode, 'auto');
+
+  const createDefaultAutoRes = await request('rooms', { title: 'DefaultAuto' }, 'POST');
+  assert.equal(createDefaultAutoRes.status, 201);
+  const { room: autoRoom } = await createDefaultAutoRes.json() as { room: Room };
+  assert.equal(autoRoom.approvalMode, 'auto');
+  assert.equal(autoRoom.autoApprove, true);
+
+  const reloadGuardRes = await app.request(`/api/rooms/${guardRoom.id}`);
+  assert.equal(reloadGuardRes.status, 200);
+  assert.equal((await reloadGuardRes.json() as { room: Room }).room.approvalMode, 'ai_guard');
+});
+
 test('migrating an old rooms table adds auto_approve/approval_mode and RoomRepo persists modes', (t) => {
   const { config, workspacePath } = setup(t);
   config.dbPath = path.join(workspacePath, 'legacy-rooms.db');

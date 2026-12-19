@@ -5,6 +5,7 @@ export type SearchResultKind =
   | 'sound'
   | 'pets'
   | 'default_persona'
+  | 'default_approval_mode'
   | 'openai_key'
   | 'openai_base_url'
   | 'anthropic_key'
@@ -78,6 +79,30 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     description: '设置新建会话时默认启用的个人助手人设与模型',
     keywords: ['默认人设', '人设', '默认', '新对话', '助手', 'default', 'persona'],
     kind: 'default_persona',
+  },
+  {
+    id: 'general-default-approval-mode',
+    tab: 'General',
+    categoryLabel: '通用',
+    title: '新对话默认审批模式',
+    description: '设置新建会话默认使用的工具审批策略（手动审批 / AI 安全风控 / 自动批准）',
+    keywords: [
+      '审批',
+      '默认审批',
+      '审批模式',
+      '手动审批',
+      '风控',
+      '安全风控',
+      'ai风控',
+      '自动批准',
+      '新对话',
+      'approval',
+      'ai_guard',
+      'safety',
+      'auto',
+      'manual',
+    ],
+    kind: 'default_approval_mode',
   },
   {
     id: 'provider-siwc',
@@ -274,6 +299,7 @@ export const SEARCH_SUGGESTION_CHIPS: ReadonlyArray<string> = [
   '主题',
   '提示音',
   '宠物',
+  '风控',
   '翻译',
   '密钥',
   '接力',

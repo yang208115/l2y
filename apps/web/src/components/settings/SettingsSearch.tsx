@@ -1,4 +1,5 @@
 import type {
+  ApprovalMode,
   Persona,
   ProviderSettingsStatus,
   SiwcAuthStatus,
@@ -7,6 +8,7 @@ import type {
 import { ArrowRight, SearchX } from 'lucide-react';
 import type { AgentsHealthState } from './CollaboratorsPanel.js';
 import {
+  DefaultApprovalModeSettingControl,
   DefaultPersonaSettingControl,
   SoundSettingControl,
   ThemeSettingControl,
@@ -31,6 +33,9 @@ interface SettingsSearchProps {
   personas: Persona[];
   defaultId: string;
   onChangeDefaultPersona: (personaId: string) => Promise<void> | void;
+  defaultApprovalMode: ApprovalMode;
+  safetyGuardReady: boolean;
+  onChangeDefaultApprovalMode: (mode: ApprovalMode) => Promise<void> | void;
   providerStatus?: ProviderSettingsStatus;
   onProviderStatusUpdated: (next: ProviderSettingsStatus) => void;
   utilityAiStatus?: UtilityAiSettingsStatus;
@@ -50,6 +55,9 @@ export function SettingsSearch({
   personas,
   defaultId,
   onChangeDefaultPersona,
+  defaultApprovalMode,
+  safetyGuardReady,
+  onChangeDefaultApprovalMode,
   providerStatus,
   onProviderStatusUpdated,
   utilityAiStatus,
@@ -147,6 +155,16 @@ export function SettingsSearch({
             defaultId={defaultId}
             onChangeDefaultPersona={onChangeDefaultPersona}
             onOpenPersonaEditor={(personaId) => onNavigate('Personas', { personaId })}
+          />
+        );
+      case 'default_approval_mode':
+        return (
+          <DefaultApprovalModeSettingControl
+            compact
+            value={defaultApprovalMode}
+            safetyGuardReady={safetyGuardReady}
+            onChange={onChangeDefaultApprovalMode}
+            onOpenUtilityAiSettings={() => onNavigate('Utility AI')}
           />
         );
       case 'openai_key':

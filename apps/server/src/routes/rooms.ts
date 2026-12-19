@@ -20,6 +20,7 @@ import { inferMimeType, type ArtifactStore } from '../core/artifacts.js';
 import { ContextAnalysisService } from '../core/context-analysis.js';
 import type { RoomEventBus } from '../core/events.js';
 import type { RoomHub } from '../core/hub.js';
+import { resolveDefaultApprovalMode } from '../core/provider-settings.js';
 import {
   hydrateLegacyPlanExitMessages,
   hydrateLegacyToolCallDetails,
@@ -101,9 +102,11 @@ export function createRoomRoutes(
     }
 
     const fallbackPersonaId = repos.settings.get('defaultPersonaId') ?? 'default-personal';
+    const fallbackApprovalMode = resolveDefaultApprovalMode(repos.settings);
     const created = repos.rooms.create(
       { ...parsed, workspacePath: resolvedWorkspace },
       fallbackPersonaId,
+      fallbackApprovalMode,
     );
     return c.json({ room: created }, 201);
   });

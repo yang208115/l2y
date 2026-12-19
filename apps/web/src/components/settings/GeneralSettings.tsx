@@ -1,6 +1,15 @@
-import { useState } from 'react';
-import type { Persona } from '@l2y/shared';
-import { Moon, RotateCcw, Sun, Volume2 } from 'lucide-react';
+import { useId, useState } from 'react';
+import { DEFAULT_APPROVAL_MODE, type ApprovalMode, type Persona } from '@l2y/shared';
+import {
+  Check,
+  Moon,
+  RotateCcw,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+  Volume2,
+} from 'lucide-react';
 import { DEFAULT_SOUND_ENABLED, playNotificationSound, useSoundEnabled } from '../../sound.js';
 import { DEFAULT_COLOR_SCHEME, useColorScheme, type ColorScheme } from '../../theme.js';
 import { PetSettingsControl } from './PetSettingsControl.js';
@@ -211,15 +220,190 @@ export function DefaultPersonaSettingControl({
   );
 }
 
+const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<{
+  value: ApprovalMode;
+  label: string;
+  description: string;
+  Icon: typeof Shield;
+}> = [
+  {
+    value: 'manual',
+    label: '手动审批',
+    description: '高危工具与文件写入前弹窗等待你确认',
+    Icon: Shield,
+  },
+  {
+    value: 'ai_guard',
+    label: 'AI 安全风控',
+    description: '调用千问决策模型语义评估，低危放行、高危拦截、可疑转人工',
+    Icon: ShieldAlert,
+  },
+  {
+    value: 'auto',
+    label: '自动批准',
+    description: '新会话内所有工具调用直接放行（高信任场景）',
+    Icon: ShieldCheck,
+  },
+];
+
+export function DefaultApprovalModeSettingControl({
+  value,
+  safetyGuardReady,
+  disabled = false,
+  compact = false,
+  onChange,
+  onOpenUtilityAiSettings,
+}: {
+  value: ApprovalMode;
+  safetyGuardReady: boolean;
+  disabled?: boolean;
+  compact?: boolean;
+  onChange: (next: ApprovalMode) => Promise<void> | void;
+  onOpenUtilityAiSettings?: () => void;
+}) {
+  const baseId = useId();
+  const groupName = `${baseId}-default-approval-mode`;
+  const [saving, setSaving] = useState(false);
+  const [statusNote, setStatusNote] = useState('');
+  const [error, setError] = useState('');
+
+  const canReset = value !== DEFAULT_APPROVAL_MODE;
+
+  async function selectMode(nextMode: ApprovalMode) {
+    if (nextMode === value || saving || disabled) return;
+    setSaving(true);
+    setError('');
+    setStatusNote('');
+    try {
+      await onChange(nextMode);
+      setStatusNote('已生效');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '设置默认审批模式失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <fieldset className="approval-default-fieldset">
+        <legend className="visually-hidden">新对话默认审批模式</legend>
+        <div className="flex flex-col gap-2">
+          {DEFAULT_APPROVAL_OPTIONS.map((opt) => {
+            const inputId = `${baseId}-${opt.value}`;
+            const active = value === opt.value;
+            const Icon = opt.Icon;
+            return (
+              <div key={opt.value} className="approval-default-option">
+                <input
+                  type="radio"
+                  id={inputId}
+                  name={groupName}
+                  value={opt.value}
+                  className="visually-hidden approval-default-radio"
+                  checked={active}
+                  disabled={disabled || saving}
+                  onChange={() => void selectMode(opt.value)}
+                />
+                <label
+                  htmlFor={inputId}
+                  className={compact ? 'approval-default-card !px-3 !py-2' : 'approval-default-card'}
+                  data-mode={opt.value}
+                  data-checked={active ? 'true' : 'false'}
+                >
+                  <span className="flex items-center gap-2">
+                    <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--accent-ink)]">
+                      {active ? <Check size={14} aria-hidden="true" /> : null}
+                    </span>
+                    <Icon
+                      size={14}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                      {opt.label}
+                    </span>
+                    {opt.value === 'ai_guard' && (
+                      <span
+                        className={
+                          safetyGuardReady
+                            ? 'approval-mode-key-pill ready'
+                            : 'approval-mode-key-pill missing'
+                        }
+                      >
+                        {safetyGuardReady ? '复用辅助 AI 密钥' : '未配置辅助 AI 密钥'}
+                      </span>
+                    )}
+                  </span>
+                  <span className="pl-6 text-[12px] leading-snug text-[var(--ink-muted)]">
+                    {opt.description}
+                  </span>
+                </label>
+              </div>
+            );
+          })}
+        </div>
+      </fieldset>
+
+      {value === 'ai_guard' && !safetyGuardReady && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-[12px] text-[var(--ink-primary)]">
+          <span>尚未配置辅助 AI 密钥，开启 AI 安全风控时将自动降级为人工确认。</span>
+          {onOpenUtilityAiSettings && (
+            <button
+              type="button"
+              className="btn-secondary shrink-0 px-2.5 py-1 text-[11.5px]"
+              onClick={onOpenUtilityAiSettings}
+            >
+              前往辅助 AI 配置
+            </button>
+          )}
+        </div>
+      )}
+
+      {(statusNote || error || canReset) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-h-[18px]">
+            {statusNote && (
+              <span role="status" className="success text-[12px] font-medium">
+                {statusNote}
+              </span>
+            )}
+            {error && (
+              <span role="alert" className="text-[12px]">
+                {error}
+              </span>
+            )}
+          </div>
+          {canReset && (
+            <button
+              type="button"
+              className="settings-reset-btn"
+              disabled={disabled || saving}
+              onClick={() => void selectMode(DEFAULT_APPROVAL_MODE)}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              <span>恢复默认（手动审批）</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface GeneralSettingsProps {
   personas: Persona[];
   defaultId: string;
   onChangeDefaultPersona: (personaId: string) => Promise<void> | void;
   onOpenPersonaEditor: (personaId?: string) => void;
+  defaultApprovalMode: ApprovalMode;
+  safetyGuardReady: boolean;
+  onChangeDefaultApprovalMode: (mode: ApprovalMode) => Promise<void> | void;
+  onOpenUtilityAiSettings: () => void;
 }
 
 /**
- * General studio preferences: theme, notification sound, and default persona for new rooms.
+ * General studio preferences: theme, notification sound, default persona, and default approval mode for new rooms.
  * All changes take effect immediately without a save button.
  */
 export function GeneralSettings({
@@ -227,6 +411,10 @@ export function GeneralSettings({
   defaultId,
   onChangeDefaultPersona,
   onOpenPersonaEditor,
+  defaultApprovalMode,
+  safetyGuardReady,
+  onChangeDefaultApprovalMode,
+  onOpenUtilityAiSettings,
 }: GeneralSettingsProps) {
   return (
     <div className="settings-section-list">
@@ -280,6 +468,23 @@ export function GeneralSettings({
           defaultId={defaultId}
           onChangeDefaultPersona={onChangeDefaultPersona}
           onOpenPersonaEditor={onOpenPersonaEditor}
+        />
+      </section>
+
+      <section className="settings-row">
+        <div className="settings-row-head">
+          <div>
+            <h2 className="settings-row-title">新对话默认审批模式</h2>
+            <p className="settings-row-desc">
+              新建聊天室或独立对话时默认采用的工具审批策略，切换后即时生效，不影响已有会话的当前设置。
+            </p>
+          </div>
+        </div>
+        <DefaultApprovalModeSettingControl
+          value={defaultApprovalMode}
+          safetyGuardReady={safetyGuardReady}
+          onChange={onChangeDefaultApprovalMode}
+          onOpenUtilityAiSettings={onOpenUtilityAiSettings}
         />
       </section>
     </div>

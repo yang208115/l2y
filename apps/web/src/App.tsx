@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  DEFAULT_APPROVAL_MODE,
   titleTranslationKey,
   type AgentKind,
   type AgyCapabilities,
@@ -34,6 +35,7 @@ import {
   generateRoomTitle,
   getAgyModels,
   getCodexCapabilities,
+  getSettings,
   getUtilityAiSettings,
   getWorkbenchLocalFile,
   isWorkbenchFilePreviewable,
@@ -804,7 +806,8 @@ export default function App() {
   const [activeId, setActiveId] = useState<string>();
   const [draftWorkspacePath, setDraftWorkspacePath] = useState('');
   const [draftPersonaId, setDraftPersonaId] = useState<string>();
-  const [draftApprovalMode, setDraftApprovalMode] = useState<ApprovalMode>('manual');
+  const [defaultApprovalMode, setDefaultApprovalMode] = useState<ApprovalMode>(DEFAULT_APPROVAL_MODE);
+  const [draftApprovalMode, setDraftApprovalMode] = useState<ApprovalMode | undefined>();
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>(
     readCollapsedWorkspaces,
   );
@@ -846,7 +849,7 @@ export default function App() {
   const codex = codexState?.cwd === activeWorkspacePath ? codexState : undefined;
   const approvalMode: ApprovalMode = room
     ? (room.approvalMode ?? (room.autoApprove ? 'auto' : 'manual'))
-    : draftApprovalMode;
+    : (draftApprovalMode ?? defaultApprovalMode);
   const safetyGuardReady = Boolean(
     utilityAiStatus?.safetyGuardReady
     ?? (utilityAiStatus && utilityAiStatus.apiKeySource !== 'none' && utilityAiStatus.apiKeySource !== 'oauth'),
@@ -992,6 +995,11 @@ export default function App() {
         if (!disposed) setUtilityAiStatus(next);
       })
       .catch(() => {});
+    void getSettings()
+      .then((next) => {
+        if (!disposed) setDefaultApprovalMode(next.defaultApprovalMode);
+      })
+      .catch(() => {});
     const mobile = matchMedia('(max-width: 780px)');
     const resize = () => setCollapsed(mobile.matches);
     mobile.addEventListener('change', resize);
@@ -1034,7 +1042,7 @@ export default function App() {
     setActiveId(undefined);
     setDraftWorkspacePath(workspacePath);
     setDraftPersonaId(undefined);
-    setDraftApprovalMode('manual');
+    setDraftApprovalMode(undefined);
     clearError();
     if (workspacePath) {
       expandWorkspace(workspacePath);
@@ -1111,7 +1119,7 @@ export default function App() {
         workspacePath: draftWorkspacePath,
         title: '新对话',
         defaultPersonaId: draftPersonaId,
-        approvalMode: draftApprovalMode,
+        approvalMode: draftApprovalMode ?? defaultApprovalMode,
       });
       let uploadedIds: string[] = [];
       if (files.length > 0) {
@@ -1132,7 +1140,7 @@ export default function App() {
         expandWorkspace(created.workspacePath);
       }
       setDraftPersonaId(undefined);
-      setDraftApprovalMode('manual');
+      setDraftApprovalMode(undefined);
       const nextAgent = input.targetAgent ?? agentBySession[`draft:${draftWorkspacePath}`] ?? 'personal';
       setSessionAgent(created!.id, nextAgent);
       setActiveId(created.id);
@@ -1492,6 +1500,9 @@ export default function App() {
           }}
           onExtensionsChanged={() => void refreshExtensions()}
           onDefaultPersonaChange={changeDefaultPersona}
+          defaultApprovalMode={defaultApprovalMode}
+          safetyGuardReady={safetyGuardReady}
+          onDefaultApprovalModeChange={setDefaultApprovalMode}
           onUtilityAiChanged={setUtilityAiStatus}
           personas={personas}
           currentId={room?.defaultPersonaId ?? draftPersonaId}
