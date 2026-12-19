@@ -8,6 +8,7 @@ import {
   type ApprovalMode,
   type Artifact,
   type CodexCapabilities,
+  type CreateRoomShareInput,
   type CustomAgent,
   type Persona,
   type ReasoningEffort,
@@ -27,6 +28,7 @@ import {
   cancelBtw,
   cancelTask,
   createRoom,
+  createRoomShare,
   deleteQueuedMessage,
   deleteRoom,
   discardPausedHandoff,
@@ -44,6 +46,7 @@ import {
   isWorkbenchFilePreviewable,
   listCustomAgents,
   listPersonas,
+  listRoomShares,
   listRooms,
   listSkills,
   listWorkspaces,
@@ -66,6 +69,7 @@ import {
 } from './api/client.js';
 import { ApprovalBanner } from './components/ApprovalBanner.js';
 import { ArtifactDrawer } from './components/ArtifactDrawer.js';
+import { RoomShareModal } from './components/RoomShareModal.js';
 import { ChatTimeline } from './components/ChatTimeline.js';
 import type { LocalFilePreviewOutcome } from './components/MarkdownContent.js';
 import { MessageComposer } from './components/MessageComposer.js';
@@ -83,6 +87,7 @@ import type { ParsedLocalFileUrl } from './localFileUrl.js';
 import { PetOverlay } from './pets/PetOverlay.js';
 import { usePetsSettings, type PetSessionSignal } from './pets/store.js';
 import { useSoundEnabled } from './sound.js';
+import { folderName } from './format.js';
 import { useColorScheme } from './theme.js';
 import { useSession, type SessionOutcome } from './useSession.js';
 
@@ -137,6 +142,9 @@ interface SessionProps {
   onOpenWorkbench: () => void;
   onToggleWorkbench: () => void;
   onToggleWorkbenchMaximize: () => void;
+  onOpenShare: () => void;
+  hasActiveShare: boolean;
+  onShareUpdate: () => void;
 }
 
 function Session({
@@ -188,6 +196,9 @@ function Session({
   onOpenWorkbench,
   onToggleWorkbench,
   onToggleWorkbenchMaximize,
+  onOpenShare,
+  hasActiveShare,
+  onShareUpdate,
 }: SessionProps) {
   const {
     messages,
@@ -204,6 +215,7 @@ function Session({
     lastOutcome,
     taskUpdateSeq,
     usageUpdateSeq,
+    shareUpdateSeq,
     liveSpeed,
   } = useSession(
     room?.id,
@@ -232,6 +244,12 @@ function Session({
     setHandoffActing(false);
     setWorkbenchOpenRequest(null);
   }, [room?.id]);
+
+  useEffect(() => {
+    if (shareUpdateSeq > 0) {
+      onShareUpdate();
+    }
+  }, [shareUpdateSeq, onShareUpdate]);
 
   const handlePreviewLocalFile = useCallback(
     async (file: ParsedLocalFileUrl): Promise<LocalFilePreviewOutcome> => {
@@ -432,6 +450,8 @@ function Session({
         onOpenArtifacts={() => setDrawer(true)}
         onOpenCollaborators={() => onSettings('Collaborators')}
         onOpenSessionSettings={() => setSessionSettingsTarget('default')}
+        onOpenShare={onOpenShare}
+        hasActiveShare={hasActiveShare}
         workbenchOpen={workbenchOpen}
         onToggleWorkbench={onToggleWorkbench}
       />
@@ -856,6 +876,10 @@ export default function App() {
   const [online, setOnline] = useState(false);
   const [error, setError] = useState('');
   const [errorSeq, setErrorSeq] = useState(0);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareRefreshSeq, setShareRefreshSeq] = useState(0);
+  const [hasActiveShare, setHasActiveShare] = useState(false);
+  const bumpShareRefresh = useCallback(() => setShareRefreshSeq((n) => n + 1), []);
   const [petSignal, setPetSignal] = useState<PetSessionSignal>({
     mood: 'idle',
     approvalCount: 0,
@@ -1054,8 +1078,29 @@ export default function App() {
     void refreshExtensions();
   }, [refreshExtensions]);
 
+  useEffect(() => {
+    if (!room?.id) {
+      setHasActiveShare(false);
+      return;
+    }
+    let cancelled = false;
+    void listRoomShares(room.id)
+      .then((res) => {
+        if (cancelled) return;
+        const live = res.shares.some(
+          (s) => s.status !== 'revoked' && (s.expiresAt === undefined || Date.now() <= s.expiresAt),
+        );
+        setHasActiveShare(live);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [room?.id, shareRefreshSeq]);
+
   function select(id?: string) {
     setActiveId(id);
+    setShareModalOpen(false);
     clearError();
     if (id) {
       const target = rooms.find((r) => r.id === id);
@@ -1071,11 +1116,51 @@ export default function App() {
     setDraftWorkspacePath(workspacePath);
     setDraftPersonaId(undefined);
     setDraftApprovalMode(undefined);
+    setShareModalOpen(false);
     clearError();
     if (workspacePath) {
       expandWorkspace(workspacePath);
     }
     if (matchMedia('(max-width: 780px)').matches) setCollapsed(true);
+  }
+
+  async function handleCreateShareFromDraft(input: CreateRoomShareInput) {
+    clearError();
+    let created: Room | undefined;
+    try {
+      const roomTitle = input.title?.trim() || (draftWorkspacePath ? `${folderName(draftWorkspacePath)} 外部协作` : '外部协作');
+      created = await createRoom({
+        workspacePath: draftWorkspacePath,
+        title: roomTitle,
+        defaultPersonaId: draftPersonaId,
+        approvalMode: draftApprovalMode ?? defaultApprovalMode,
+      });
+      await createRoomShare(created.id, {
+        ...input,
+        title: roomTitle,
+      });
+      setRooms((prev) => [created!, ...prev]);
+      if (created.workspacePath) {
+        upsertWorkspaceState({
+          path: created.workspacePath,
+          createdAt: created.createdAt,
+          updatedAt: created.updatedAt,
+        });
+        expandWorkspace(created.workspacePath);
+      }
+      setDraftPersonaId(undefined);
+      setDraftApprovalMode(undefined);
+      const nextAgent = agentBySession[`draft:${draftWorkspacePath}`] ?? 'personal';
+      setSessionAgent(created.id, nextAgent);
+      setActiveId(created.id);
+      bumpShareRefresh();
+    } catch (err) {
+      if (created) {
+        void deleteRoom(created.id).catch(() => {});
+      }
+      report(err as Error);
+      throw err;
+    }
   }
 
   async function confirmRemove() {
@@ -1489,8 +1574,23 @@ export default function App() {
           onOpenWorkbench={openWorkbench}
           onToggleWorkbench={toggleWorkbench}
           onToggleWorkbenchMaximize={() => setWorkbenchMaximized((prev) => !prev)}
+          onOpenShare={() => setShareModalOpen(true)}
+          hasActiveShare={hasActiveShare}
+          onShareUpdate={bumpShareRefresh}
         />
       </main>
+
+      {shareModalOpen && (
+        <RoomShareModal
+          room={room}
+          defaultTitle={activeWorkspacePath ? `${folderName(activeWorkspacePath)} 外部协作` : '外部协作'}
+          shareUpdateSeq={shareRefreshSeq}
+          onClose={() => setShareModalOpen(false)}
+          onOpenGeneralSettings={() => setSettings('General')}
+          onCreateFromDraft={handleCreateShareFromDraft}
+          onShareChanged={setHasActiveShare}
+        />
+      )}
 
       {folder && (
         <WorkspaceModal

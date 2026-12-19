@@ -75,6 +75,7 @@ export function useSession(
   const [lastOutcome, setLastOutcome] = useState<SessionOutcome | null>(null);
   const [taskUpdateSeq, setTaskUpdateSeq] = useState(0);
   const [usageUpdateSeq, setUsageUpdateSeq] = useState(0);
+  const [shareUpdateSeq, setShareUpdateSeq] = useState(0);
   const [liveSpeed, setLiveSpeed] = useState<LiveSpeedReading | null>(null);
   const [loaded, setLoaded] = useState(!id);
   const [connected, setConnected] = useState(!id);
@@ -163,6 +164,8 @@ export function useSession(
         setQueuedMessages(evt.queuedMessages);
       } else if (evt.type === 'handoffs_updated') {
         setPausedHandoffs(evt.paused);
+      } else if (evt.type === 'share_updated') {
+        setShareUpdateSeq((s) => s + 1);
       }
     }
 
@@ -366,6 +369,7 @@ export function useSession(
     lastOutcome,
     taskUpdateSeq,
     usageUpdateSeq,
+    shareUpdateSeq,
     liveSpeed,
   };
 }

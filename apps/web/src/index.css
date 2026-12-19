@@ -235,6 +235,12 @@
   border-color: color-mix(in srgb, var(--agy) 22%, transparent);
 }
 
+.agent-badge-icon[data-agent="external"] {
+  background: light-dark(color-mix(in srgb, #1d6f6a 12%, transparent), color-mix(in srgb, #58bfb7 16%, transparent));
+  color: light-dark(#1d6f6a, #58bfb7);
+  border-color: light-dark(color-mix(in srgb, #1d6f6a 26%, transparent), color-mix(in srgb, #58bfb7 30%, transparent));
+}
+
 /* App Shell */
 .app {
   display: flex;
@@ -809,7 +815,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 1 1 110px;
+  flex: 0 1 auto;
   min-inline-size: 64px;
   max-inline-size: 360px;
 }
@@ -1748,6 +1754,10 @@
   border-left-color: color-mix(in srgb, var(--agy) 48%, transparent);
 }
 
+.agent-turn[data-agent="external"] {
+  border-left-color: light-dark(color-mix(in srgb, #1d6f6a 46%, transparent), color-mix(in srgb, #58bfb7 52%, transparent));
+}
+
 .author-bar {
   display: flex;
   align-items: center;
@@ -1781,6 +1791,11 @@
 .agent-tag[data-agent="agy"] {
   background: var(--agy-soft);
   color: var(--agy);
+}
+
+.agent-tag[data-agent="external"] {
+  background: light-dark(color-mix(in srgb, #1d6f6a 12%, transparent), color-mix(in srgb, #58bfb7 16%, transparent));
+  color: light-dark(#1d6f6a, #58bfb7);
 }
 
 .agent-tag[data-agent="user"] {

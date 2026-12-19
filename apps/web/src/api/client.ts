@@ -19,6 +19,7 @@ import type {
   CreateMemoryInput,
   CreatePersonaInput,
   CreateRoomInput,
+  CreateRoomShareInput,
   CreateSkillInput,
   CustomAgent,
   EditMessageInput,
@@ -52,8 +53,10 @@ import type {
   Room,
   RoomContextAnalysis,
   RoomSessionStats,
+  RoomShare,
   RoomStreamEvent,
   SendMessageInput,
+  ShareSettingsStatus,
   SiwcAuthStatus,
   SiwcLoginInput,
   SiwcLoginStart,
@@ -68,6 +71,8 @@ import type {
   UpdatePersonaInput,
   UpdateQueuedMessageInput,
   UpdateRoomInput,
+  UpdateRoomShareInput,
+  UpdateShareSettingsInput,
   UpdateSkillInput,
   UpdateUtilityAiSettingsInput,
   UtilityAiModelsRequest,
@@ -1334,6 +1339,88 @@ export async function killWorkbenchTerminal(sessionId: string): Promise<void> {
 export function buildTerminalWebSocketUrl(sessionId: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/api/workbench/terminals/${encodeURIComponent(sessionId)}/ws`;
+}
+
+export async function getShareSettings(): Promise<ShareSettingsStatus> {
+  return requestJson<ShareSettingsStatus>('/api/settings/share');
+}
+
+export async function updateShareSettings(
+  input: UpdateShareSettingsInput,
+): Promise<ShareSettingsStatus> {
+  return requestJson<ShareSettingsStatus>('/api/settings/share', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listRoomShares(
+  roomId: string,
+): Promise<{ shares: RoomShare[]; sharePublicBaseUrl: string }> {
+  return requestJson<{ shares: RoomShare[]; sharePublicBaseUrl: string }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/shares`,
+  );
+}
+
+export async function createRoomShare(
+  roomId: string,
+  input: CreateRoomShareInput,
+): Promise<RoomShare> {
+  const res = await requestJson<{ share: RoomShare }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/shares`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+  return res.share;
+}
+
+export async function updateRoomShare(
+  roomId: string,
+  shareId: string,
+  input: UpdateRoomShareInput,
+): Promise<RoomShare> {
+  const res = await requestJson<{ share: RoomShare }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/shares/${encodeURIComponent(shareId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    },
+  );
+  return res.share;
+}
+
+export async function revokeRoomShare(roomId: string, shareId: string): Promise<RoomShare> {
+  const res = await requestJson<{ share: RoomShare }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/shares/${encodeURIComponent(shareId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+  return res.share;
+}
+
+export async function removeRoomShareGuest(
+  roomId: string,
+  shareId: string,
+  guestId: string,
+): Promise<void> {
+  await requestJson<{ ok: boolean }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/shares/${encodeURIComponent(shareId)}/guests/${encodeURIComponent(guestId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export async function getRoomShareCopyForAi(
+  roomId: string,
+  shareId: string,
+): Promise<{ text: string; agentUrl: string; guestUrl: string; isLocalOnly: boolean }> {
+  return requestJson<{ text: string; agentUrl: string; guestUrl: string; isLocalOnly: boolean }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/shares/${encodeURIComponent(shareId)}/copy-for-ai`,
+  );
 }
 
 export async function importArtifactToWorkspace(

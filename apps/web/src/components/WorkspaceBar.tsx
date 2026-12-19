@@ -16,6 +16,7 @@ import {
   PanelLeftOpen,
   PanelRight,
   Pencil,
+  Share2,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
@@ -41,6 +42,8 @@ interface Props {
   onOpenArtifacts: () => void;
   onOpenCollaborators: () => void;
   onOpenSessionSettings: () => void;
+  onOpenShare?: () => void;
+  hasActiveShare?: boolean;
   artifactCount: number;
   workbenchOpen?: boolean;
   onToggleWorkbench?: () => void;
@@ -63,6 +66,8 @@ export function WorkspaceBar({
   onOpenArtifacts,
   onOpenCollaborators,
   onOpenSessionSettings,
+  onOpenShare,
+  hasActiveShare = false,
   artifactCount,
   workbenchOpen = false,
   onToggleWorkbench,
@@ -219,6 +224,19 @@ export function WorkspaceBar({
       )}
 
       <div className="topbar-actions">
+        {onOpenShare && (
+          <button
+            type="button"
+            className={hasActiveShare ? 'artifacts-btn has-items' : 'artifacts-btn'}
+            title={hasActiveShare ? '管理外部 AI 协作分享（进行中）' : '分享给外部 AI / 访客上传文件'}
+            aria-label="分享"
+            onClick={onOpenShare}
+          >
+            <Share2 size={15} />
+            <span className="topbar-btn-label">{hasActiveShare ? '分享中' : '分享'}</span>
+          </button>
+        )}
+
         <button
           type="button"
           className={artifactCount ? 'artifacts-btn has-items' : 'artifacts-btn'}

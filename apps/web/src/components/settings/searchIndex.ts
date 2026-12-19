@@ -105,6 +105,15 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     kind: 'default_approval_mode',
   },
   {
+    id: 'general-share-proxy',
+    tab: 'General',
+    categoryLabel: '通用',
+    title: '外部 AI 分享与反代',
+    description: '配置公网反代域名，让 Gemini 任务模式或外部访客通过 /s/* 上传文件并 @ 本地 Agent',
+    keywords: ['分享', '外部', 'gemini', '反代', '域名', 'nginx', 'caddy', 'tunnel', 'share', 'upload', 'glb'],
+    kind: 'jump',
+  },
+  {
     id: 'provider-siwc',
     tab: 'API & Models',
     categoryLabel: '接口与模型',

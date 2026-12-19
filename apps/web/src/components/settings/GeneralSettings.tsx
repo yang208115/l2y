@@ -1,7 +1,8 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { DEFAULT_APPROVAL_MODE, type ApprovalMode, type Persona } from '@l2y/shared';
 import {
   Check,
+  Copy,
   Moon,
   RotateCcw,
   Shield,
@@ -10,6 +11,7 @@ import {
   Sun,
   Volume2,
 } from 'lucide-react';
+import { getShareSettings, updateShareSettings } from '../../api/client.js';
 import { DEFAULT_SOUND_ENABLED, playNotificationSound, useSoundEnabled } from '../../sound.js';
 import { DEFAULT_COLOR_SCHEME, useColorScheme, type ColorScheme } from '../../theme.js';
 import { PetSettingsControl } from './PetSettingsControl.js';
@@ -487,6 +489,156 @@ export function GeneralSettings({
           onOpenUtilityAiSettings={onOpenUtilityAiSettings}
         />
       </section>
+
+      <section className="settings-row">
+        <div className="settings-row-head">
+          <div>
+            <h2 className="settings-row-title">外部 AI 分享与反代</h2>
+            <p className="settings-row-desc">
+              设置公网反代域名（如 https://share.example.com）。l2y 服务端内置边界隔离：反代流量仅放行 /s/*，阻止访问主服务 /api/*。
+            </p>
+          </div>
+        </div>
+        <SharePublicSettingsControl />
+      </section>
+    </div>
+  );
+}
+
+const NGINX_SNIPPET = `location /s/ {
+    proxy_pass http://127.0.0.1:4321;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    client_max_body_size 55m;
+    proxy_read_timeout 90s;
+}`;
+
+const CADDY_SNIPPET = `share.example.com {
+    handle /s/* {
+        reverse_proxy 127.0.0.1:4321
+    }
+    respond 404
+}`;
+
+const TUNNEL_SNIPPET = `ingress:
+  - hostname: share.example.com
+    path: ^/s/.*$
+    service: http://127.0.0.1:4321
+  - service: http_status:404`;
+
+function SharePublicSettingsControl() {
+  const [url, setUrl] = useState('');
+  const [source, setSource] = useState<'local' | 'env' | 'none'>('none');
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [copiedSnippet, setCopiedSnippet] = useState('');
+
+  useEffect(() => {
+    void getShareSettings()
+      .then((res) => {
+        setUrl(res.sharePublicBaseUrl);
+        setSource(res.sharePublicBaseUrlSource);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!copiedSnippet) return;
+    const t = window.setTimeout(() => setCopiedSnippet(''), 1600);
+    return () => window.clearTimeout(t);
+  }, [copiedSnippet]);
+
+  async function save(nextUrl: string) {
+    setSaving(true);
+    setNote('');
+    setError('');
+    try {
+      const res = await updateShareSettings({ sharePublicBaseUrl: nextUrl });
+      setUrl(res.sharePublicBaseUrl);
+      setSource(res.sharePublicBaseUrlSource);
+      setNote(res.sharePublicBaseUrl ? '已保存' : '已清空');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="url"
+          className="input min-w-[240px] flex-1 text-[13px]"
+          placeholder="https://share.example.com"
+          value={url}
+          disabled={saving}
+          onChange={(e) => {
+            setUrl(e.target.value);
+            setNote('');
+            setError('');
+          }}
+        />
+        <button
+          type="button"
+          className="btn-primary px-3 py-1.5 text-[12.5px]"
+          disabled={saving}
+          onClick={() => void save(url)}
+        >
+          {saving ? '保存中...' : '保存域名'}
+        </button>
+        {url && (
+          <button
+            type="button"
+            className="btn-secondary px-2.5 py-1.5 text-[12.5px]"
+            disabled={saving}
+            onClick={() => void save('')}
+          >
+            清空
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--ink-muted)]">
+        <span>
+          当前来源：{source === 'local' ? '本地设置' : source === 'env' ? '环境变量 L2Y_SHARE_PUBLIC_URL' : '未配置（仅本机地址）'}
+        </span>
+        {note && <span role="status" className="success font-medium">{note}</span>}
+        {error && <span role="alert" className="text-[var(--danger,#c0392b)]">{error}</span>}
+      </div>
+
+      <details className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[12px]">
+        <summary className="cursor-pointer font-medium text-[var(--ink-secondary)]">
+          查看前端反代配置示例（仅转发 /s/*）
+        </summary>
+        <div className="mt-2.5 flex flex-col gap-2.5">
+          {[
+            { key: 'nginx', label: 'Nginx', code: NGINX_SNIPPET },
+            { key: 'caddy', label: 'Caddy', code: CADDY_SNIPPET },
+            { key: 'tunnel', label: 'Cloudflare Tunnel', code: TUNNEL_SNIPPET },
+          ].map((item) => (
+            <div key={item.key} className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="font-semibold text-[var(--ink-primary)]">{item.label}</span>
+                <button
+                  type="button"
+                  className="btn-secondary px-2 py-0.5 text-[11px]"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(item.code).then(() => setCopiedSnippet(item.key)).catch(() => {});
+                  }}
+                >
+                  {copiedSnippet === item.key ? <Check size={11} /> : <Copy size={11} />}
+                  <span>{copiedSnippet === item.key ? '已复制' : '复制'}</span>
+                </button>
+              </div>
+              <pre className="m-0 overflow-x-auto text-[11.5px] leading-snug text-[var(--ink-secondary)]">{item.code}</pre>
+            </div>
+          ))}
+        </div>
+      </details>
     </div>
   );
 }

@@ -19,6 +19,9 @@ function isReplyAgent(senderType: ChatMessage['senderType']): senderType is Agen
 
 function summarizeTurnTitle(message: ChatMessage): string {
   const collapsed = message.content.replace(/\s+/g, ' ').trim();
+  if (message.senderType === 'external') {
+    return collapsed ? `[外部] ${message.senderName}: ${collapsed}` : `[外部] ${message.senderName}`;
+  }
   if (collapsed) return collapsed;
   if (message.senderType === 'system') return '系统消息';
   if (message.senderType === 'user') return '（空消息）';
@@ -32,7 +35,7 @@ export function groupMessagesIntoTurns(messages: ChatMessage[]): ConversationTur
     const message = messages[flatIndex];
     const current = turns[turns.length - 1];
 
-    if (message.senderType === 'user' || !current) {
+    if (message.senderType === 'user' || message.senderType === 'external' || !current) {
       const safeId = message.id.replace(/[^a-zA-Z0-9_-]/g, '_');
       turns.push({
         id: message.id,

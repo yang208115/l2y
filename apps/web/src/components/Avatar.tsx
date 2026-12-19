@@ -1,4 +1,4 @@
-import { Sparkles, Terminal } from 'lucide-react';
+import { Globe, Sparkles, Terminal } from 'lucide-react';
 import type { Persona } from '@l2y/shared';
 
 export function BrandMark({ size = 36 }: { size?: number }) {
@@ -76,14 +76,15 @@ export function AgentAvatar({ agent, persona, size = 28 }: { agent: string; pers
     return <Avatar persona={persona} size={size} />;
   }
   const iconSize = Math.max(13, Math.round(size * 0.52));
+  const dataAgent = agent === 'codex' ? 'codex' : agent === 'external' ? 'external' : 'agy';
   return (
     <span
       className="agent-badge-icon"
-      data-agent={agent === 'codex' ? 'codex' : 'agy'}
+      data-agent={dataAgent}
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
-      {agent === 'codex' ? <Terminal size={iconSize} /> : <Sparkles size={iconSize} />}
+      {agent === 'codex' ? <Terminal size={iconSize} /> : agent === 'external' ? <Globe size={iconSize} /> : <Sparkles size={iconSize} />}
     </span>
   );
 }

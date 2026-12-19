@@ -89,6 +89,7 @@ function artifactIcon(type: ArtifactType, mimeType?: string) {
 function agentLabel(agent: string): string {
   if (agent === 'codex') return 'Codex';
   if (agent === 'agy') return 'Agy';
+  if (agent === 'external') return '外部 AI';
   return '个人助手';
 }
 
