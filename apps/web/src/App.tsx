@@ -4,6 +4,7 @@ import {
   titleTranslationKey,
   type AgentKind,
   type AgyCapabilities,
+  type AgyUsageSnapshot,
   type ApprovalMode,
   type Artifact,
   type CodexCapabilities,
@@ -34,6 +35,8 @@ import {
   enqueueMessage,
   generateRoomTitle,
   getAgyModels,
+  getAgyUsage,
+  getCachedAgyUsage,
   getCodexCapabilities,
   getSettings,
   getUtilityAiSettings,
@@ -99,6 +102,9 @@ interface SessionProps {
   onSelectPersona: (personaId: string) => Promise<void> | void;
   agyCaps?: AgyCapabilities;
   agyLoading?: boolean;
+  agyUsage?: AgyUsageSnapshot | null;
+  agyUsageLoading?: boolean;
+  agyUsageError?: string;
   codexCaps?: CodexCapabilities;
   codexLoading?: boolean;
   approvalMode: ApprovalMode;
@@ -115,6 +121,7 @@ interface SessionProps {
   onChangeReasoningEffort?: (effort: ReasoningEffort | '') => Promise<void>;
   onLoadAgyModels?: (refresh?: boolean) => Promise<void>;
   onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
+  onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
   onLoadCodexCapabilities?: (refresh?: boolean) => Promise<void>;
   onSelectCodexModel: (model: string | null) => Promise<void>;
   onRoom: (room: Room) => void;
@@ -146,6 +153,9 @@ function Session({
   onSelectPersona,
   agyCaps,
   agyLoading,
+  agyUsage,
+  agyUsageLoading,
+  agyUsageError,
   codexCaps,
   codexLoading,
   approvalMode,
@@ -162,6 +172,7 @@ function Session({
   onChangeReasoningEffort,
   onLoadAgyModels,
   onUpdateAgyConfig,
+  onLoadAgyUsage,
   onLoadCodexCapabilities,
   onSelectCodexModel,
   onRoom,
@@ -555,6 +566,9 @@ function Session({
         onSelectPersona={onSelectPersona}
         agyCaps={agyCaps}
         agyLoading={agyLoading}
+        agyUsage={agyUsage}
+        agyUsageLoading={agyUsageLoading}
+        agyUsageError={agyUsageError}
         codexCaps={codexCaps}
         codexLoading={codexLoading}
         approvalMode={approvalMode}
@@ -612,6 +626,7 @@ function Session({
         onChangeReasoningEffort={onChangeReasoningEffort}
         onLoadAgyModels={onLoadAgyModels}
         onUpdateAgyConfig={onUpdateAgyConfig}
+        onLoadAgyUsage={onLoadAgyUsage}
         onLoadCodexCapabilities={onLoadCodexCapabilities}
         onSelectCodexModel={onSelectCodexModel}
         onCancel={
@@ -818,6 +833,9 @@ export default function App() {
   const [agentBySession, setAgentBySession] = useState<Record<string, AgentKind>>(readAgentBySession);
   const [agyCaps, setAgyCaps] = useState<AgyCapabilities>();
   const [agyLoading, setAgyLoading] = useState(false);
+  const [agyUsage, setAgyUsage] = useState<AgyUsageSnapshot | null>(() => getCachedAgyUsage());
+  const [agyUsageLoading, setAgyUsageLoading] = useState(false);
+  const [agyUsageError, setAgyUsageError] = useState('');
   const [codexState, setCodexState] = useState<{
     cwd: string;
     caps?: CodexCapabilities;
@@ -1319,6 +1337,24 @@ export default function App() {
     }
   }, [activeWorkspacePath, report]);
 
+  const loadAgyUsage = useCallback(async (refresh = false) => {
+    setAgyUsageLoading(true);
+    setAgyUsageError('');
+    try {
+      const snapshot = await getAgyUsage({ refresh });
+      if (snapshot.available) {
+        setAgyUsage(snapshot);
+      } else {
+        setAgyUsage((prev) => (prev?.available && prev.groups.length > 0 ? prev : snapshot));
+        setAgyUsageError(snapshot.error || '查询 Antigravity 额度失败');
+      }
+    } catch (err) {
+      setAgyUsageError(err instanceof Error ? err.message : '查询 Antigravity 额度失败');
+    } finally {
+      setAgyUsageLoading(false);
+    }
+  }, []);
+
   const loadCodexCapabilities = useCallback(async (refresh = false) => {
     const cwd = activeWorkspacePath;
     setCodexState((prev) => ({ cwd, loading: true, caps: prev?.cwd === cwd ? prev.caps : undefined }));
@@ -1409,6 +1445,9 @@ export default function App() {
           onSelectPersona={selectPersona}
           agyCaps={agyCaps}
           agyLoading={agyLoading}
+          agyUsage={agyUsage}
+          agyUsageLoading={agyUsageLoading}
+          agyUsageError={agyUsageError}
           codexCaps={codex?.caps}
           codexLoading={codex?.loading}
           approvalMode={approvalMode}
@@ -1425,6 +1464,7 @@ export default function App() {
           onChangeReasoningEffort={changeReasoningEffort}
           onLoadAgyModels={loadAgyModels}
           onUpdateAgyConfig={changeAgyConfig}
+          onLoadAgyUsage={loadAgyUsage}
           onLoadCodexCapabilities={loadCodexCapabilities}
           onSelectCodexModel={selectCodexModel}
           onRoom={replaceRoom}
@@ -1507,6 +1547,10 @@ export default function App() {
           personas={personas}
           currentId={room?.defaultPersonaId ?? draftPersonaId}
           defaultId={defaultId}
+          agyUsage={agyUsage}
+          agyUsageLoading={agyUsageLoading}
+          agyUsageError={agyUsageError}
+          onLoadAgyUsage={loadAgyUsage}
           onSave={savePersona}
           onDeletePersona={handleDeletePersona}
         />

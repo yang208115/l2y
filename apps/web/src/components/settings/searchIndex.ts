@@ -240,6 +240,15 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     kind: 'jump',
   },
   {
+    id: 'collab-agy-usage',
+    tab: 'Collaborators',
+    categoryLabel: '协作者',
+    title: 'Antigravity 额度预览 (@agy)',
+    description: '查看 Gemini 与 Claude / GPT 分组的周限额、5 小时限额剩余百分比与重置倒计时',
+    keywords: ['agy', 'antigravity', '额度', '用量', '配额', '限额', 'quota', 'usage', 'weekly', '5h'],
+    kind: 'jump',
+  },
+  {
     id: 'collab-codex-hook',
     tab: 'Collaborators',
     categoryLabel: '协作者',

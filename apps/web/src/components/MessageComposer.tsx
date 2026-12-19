@@ -15,6 +15,7 @@ import {
   type AgentKind,
   type AgentSlashCommand,
   type AgyCapabilities,
+  type AgyUsageSnapshot,
   type ApprovalMode,
   type Artifact,
   type BtwState,
@@ -87,6 +88,9 @@ interface Props {
   onSelectPersona: (personaId: string) => Promise<void> | void;
   agyCaps?: AgyCapabilities;
   agyLoading?: boolean;
+  agyUsage?: AgyUsageSnapshot | null;
+  agyUsageLoading?: boolean;
+  agyUsageError?: string;
   codexCaps?: CodexCapabilities;
   codexLoading?: boolean;
   approvalMode?: ApprovalMode;
@@ -113,6 +117,7 @@ interface Props {
   onChangeReasoningEffort?: (effort: ReasoningEffort | '') => Promise<void>;
   onLoadAgyModels?: (refresh?: boolean) => Promise<void>;
   onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
+  onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
   onLoadCodexCapabilities?: (refresh?: boolean) => Promise<void>;
   onSelectCodexModel: (model: string | null) => Promise<void>;
   onCancel?: () => Promise<void>;
@@ -220,6 +225,9 @@ export function MessageComposer({
   onSelectPersona,
   agyCaps,
   agyLoading,
+  agyUsage,
+  agyUsageLoading,
+  agyUsageError,
   codexCaps,
   codexLoading,
   approvalMode = 'manual',
@@ -254,6 +262,7 @@ export function MessageComposer({
   onChangeReasoningEffort,
   onLoadAgyModels,
   onUpdateAgyConfig,
+  onLoadAgyUsage,
   onLoadCodexCapabilities,
   onSelectCodexModel,
   restoreDraft,
@@ -265,6 +274,8 @@ export function MessageComposer({
   const acActiveRef = useRef<HTMLButtonElement | null>(null);
   const dragDepthRef = useRef(0);
   const previewUrlsRef = useRef<Set<string>>(new Set());
+  const agyUsageWarmRef = useRef(false);
+  const prevRunningAgentRef = useRef<AgentKind | undefined>(runningAgent);
   const inputId = useId();
   const [content, setContent] = useState('');
   const [ids, setIds] = useState<string[]>([]);
@@ -444,6 +455,21 @@ export function MessageComposer({
       void onLoadCodexCapabilities();
     }
   }, [activeAgent, acContext, codexCaps, codexLoading, onLoadCodexCapabilities]);
+
+  useEffect(() => {
+    if (activeAgent !== 'agy' || !onLoadAgyUsage) return;
+    if (agyUsageWarmRef.current || agyUsage?.available || agyUsageLoading) return;
+    agyUsageWarmRef.current = true;
+    void onLoadAgyUsage(false);
+  }, [activeAgent, agyUsage, agyUsageLoading, onLoadAgyUsage]);
+
+  useEffect(() => {
+    const prev = prevRunningAgentRef.current;
+    prevRunningAgentRef.current = runningAgent;
+    if (prev === 'agy' && runningAgent !== 'agy' && onLoadAgyUsage) {
+      void onLoadAgyUsage(true);
+    }
+  }, [runningAgent, onLoadAgyUsage]);
 
   useLayoutEffect(() => {
     if (!acOpen || acItems.length === 0) {
@@ -1068,6 +1094,10 @@ export function MessageComposer({
                     agent="agy"
                     capabilities={agyCaps}
                     loading={agyLoading}
+                    usage={agyUsage}
+                    usageLoading={agyUsageLoading}
+                    usageError={agyUsageError}
+                    onLoadUsage={onLoadAgyUsage}
                     onSelect={(model) =>
                       onUpdateAgyConfig ? onUpdateAgyConfig({ model }) : Promise.resolve()
                     }

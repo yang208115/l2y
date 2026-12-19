@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_APPROVAL_MODE,
+  type AgyUsageSnapshot,
   type ApprovalMode,
   type ProviderSettingsStatus,
   type SiwcAuthStatus,
@@ -40,6 +41,10 @@ export type { SettingsTab };
 export function SettingsModal({
   initialTab = 'General',
   workspacePath,
+  agyUsage,
+  agyUsageLoading,
+  agyUsageError,
+  onLoadAgyUsage,
   onDeletePersona,
   onExtensionsChanged,
   onDefaultPersonaChange,
@@ -55,6 +60,10 @@ export function SettingsModal({
 > & {
   initialTab?: SettingsTab;
   workspacePath?: string;
+  agyUsage?: AgyUsageSnapshot | null;
+  agyUsageLoading?: boolean;
+  agyUsageError?: string;
+  onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
   onDeletePersona?: (id: string, fallbackPersonaId: string) => void;
   onExtensionsChanged?: () => void;
   onDefaultPersonaChange?: (personaId: string) => Promise<void> | void;
@@ -443,6 +452,10 @@ export function SettingsModal({
                     onRefresh={refreshHealth}
                     providerStatus={providerStatus}
                     onProviderStatusUpdated={setProviderStatus}
+                    agyUsage={agyUsage}
+                    agyUsageLoading={agyUsageLoading}
+                    agyUsageError={agyUsageError}
+                    onLoadAgyUsage={onLoadAgyUsage}
                   />
                 )}
                 {tab === 'Skills' && (

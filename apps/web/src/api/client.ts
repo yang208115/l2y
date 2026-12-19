@@ -3,6 +3,7 @@ import type {
   AgentHandoff,
   AgentHealth,
   AgyCapabilities,
+  AgyUsageSnapshot,
   ApplyProfileMemoryPatchInput,
   ApplyProfileMemoryPatchResult,
   ApprovalRequest,
@@ -1022,6 +1023,63 @@ export function getAgyModels(options: { refresh?: boolean; cwd?: string } = {}):
   if (options.cwd) params.set('cwd', options.cwd);
   const query = params.toString();
   return requestJson<AgyCapabilities>(`/api/agents/agy/models${query ? `?${query}` : ''}`);
+}
+
+const AGY_USAGE_CACHE_STORAGE_KEY = 'l2y.agy.usage.cache.v1';
+
+let agyUsageClientCache: AgyUsageSnapshot | null | undefined;
+let agyUsageInFlight: Promise<AgyUsageSnapshot> | null = null;
+
+export function getCachedAgyUsage(): AgyUsageSnapshot | null {
+  if (agyUsageClientCache !== undefined) return agyUsageClientCache;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage.getItem(AGY_USAGE_CACHE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AgyUsageSnapshot | null;
+        if (parsed && typeof parsed === 'object' && typeof parsed.fetchedAt === 'number' && Array.isArray(parsed.groups)) {
+          agyUsageClientCache = parsed;
+          return parsed;
+        }
+      }
+    } catch {
+      /* Ignore storage access/parse failures. */
+    }
+  }
+  agyUsageClientCache = null;
+  return null;
+}
+
+function writeCachedAgyUsage(snapshot: AgyUsageSnapshot): void {
+  agyUsageClientCache = snapshot;
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(AGY_USAGE_CACHE_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      /* Ignore storage quota/security failures. */
+    }
+  }
+}
+
+export function getAgyUsage(options: { refresh?: boolean } = {}): Promise<AgyUsageSnapshot> {
+  if (agyUsageInFlight && !options.refresh) {
+    return agyUsageInFlight;
+  }
+  const query = options.refresh ? '?refresh=1' : '';
+  const promise = requestJson<AgyUsageSnapshot>(`/api/agents/agy/usage${query}`)
+    .then((res) => {
+      if (res.available) {
+        writeCachedAgyUsage(res);
+      }
+      return res;
+    })
+    .finally(() => {
+      if (agyUsageInFlight === promise) {
+        agyUsageInFlight = null;
+      }
+    });
+  agyUsageInFlight = promise;
+  return promise;
 }
 
 export function updateAgyConfig(input: UpdateAgyConfigInput, cwd?: string): Promise<AgyCapabilities> {

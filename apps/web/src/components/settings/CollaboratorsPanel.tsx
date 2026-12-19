@@ -1,6 +1,12 @@
-import { useEffect, useState } from 'react';
-import type { AgentHealth, ProviderSettingsStatus, ToolMetadata } from '@l2y/shared';
+import { useEffect, useRef, useState } from 'react';
+import type {
+  AgentHealth,
+  AgyUsageSnapshot,
+  ProviderSettingsStatus,
+  ToolMetadata,
+} from '@l2y/shared';
 import { Check, Copy, RefreshCw } from 'lucide-react';
+import { AgyUsageCard } from '../AgyUsageCard.js';
 import { AgentAvatar } from '../Avatar.js';
 import { MaxHandoffsControl } from './MaxHandoffsControl.js';
 
@@ -18,10 +24,14 @@ interface CollaboratorsPanelProps {
   onRefresh: () => void | Promise<void>;
   providerStatus?: ProviderSettingsStatus;
   onProviderStatusUpdated: (next: ProviderSettingsStatus) => void;
+  agyUsage?: AgyUsageSnapshot | null;
+  agyUsageLoading?: boolean;
+  agyUsageError?: string;
+  onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
 }
 
 /**
- * Collaborators panel: local @personal / @codex / @agy health status, debounced handoff limit, and read-only Codex Hook.
+ * Collaborators panel: local @personal / @codex / @agy health status, AGY quota preview, handoff limit, and read-only Codex Hook.
  */
 export function CollaboratorsPanel({
   health,
@@ -30,8 +40,19 @@ export function CollaboratorsPanel({
   onRefresh,
   providerStatus,
   onProviderStatusUpdated,
+  agyUsage,
+  agyUsageLoading,
+  agyUsageError,
+  onLoadAgyUsage,
 }: CollaboratorsPanelProps) {
   const [copiedHook, setCopiedHook] = useState(false);
+  const autoLoadUsageRef = useRef(false);
+
+  useEffect(() => {
+    if (!onLoadAgyUsage || autoLoadUsageRef.current || agyUsage?.available || agyUsageLoading) return;
+    autoLoadUsageRef.current = true;
+    void onLoadAgyUsage(false);
+  }, [onLoadAgyUsage, agyUsage, agyUsageLoading]);
 
   useEffect(() => {
     if (!copiedHook) return;
@@ -101,6 +122,24 @@ export function CollaboratorsPanel({
           )}
         </div>
       </section>
+
+      {onLoadAgyUsage && (
+        <section className="settings-row">
+          <div>
+            <h2 className="settings-row-title">Antigravity 额度预览</h2>
+            <p className="settings-row-desc">
+              通过本地 <code>agy usage --json</code> 读取各模型分组的周限额与 5 小时限额剩余额度及重置时间。
+            </p>
+          </div>
+          <AgyUsageCard
+            usage={agyUsage}
+            loading={agyUsageLoading}
+            error={agyUsageError}
+            variant="embedded"
+            onRefresh={() => onLoadAgyUsage(true)}
+          />
+        </section>
+      )}
 
       <MaxHandoffsControl
         status={providerStatus}
