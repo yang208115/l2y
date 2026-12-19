@@ -251,6 +251,7 @@ export class AgyAcpAdapter implements AgentAdapter {
     const prompt = this.buildAgyPrompt(task.prompt, ctx.inputArtifacts, ctx.artifacts, {
       currentAgent: task.agent,
       roomHistory: ctx.history,
+      historyOverflowRefs: ctx.historyOverflowRefs,
       collaboration: ctx.collaboration,
       handoff: ctx.handoff,
     });

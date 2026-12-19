@@ -10,6 +10,8 @@ import { PersonalAgentAdapter } from '../adapters/personal.js';
 import {
   buildAgentPrompt,
   MAX_HANDOFF_UPSTREAM_CHARS,
+  MAX_HISTORY_MESSAGE_CHARS,
+  MAX_HISTORY_TOTAL_CHARS,
   parseHandoffDirective,
 } from '../adapters/prompt-builder.js';
 import { AdapterRegistry } from '../adapters/types.js';
@@ -605,6 +607,174 @@ test('tasks table migration adds handoff_json without data loss on legacy DBs', 
   const oldTask = migratedRepos.tasks.getById('t-old');
   assert.equal(oldTask?.externalSessionId, 'ext-1');
   assert.equal(oldTask?.handoff, undefined);
+});
+
+test('manual @agy relay preserves ~6500-char Codex reply intact without 2000-char truncation', async (t) => {
+  const { repos, adapters, hub, store, workspacePath } = createCollabFixture(t);
+  const room = repos.rooms.create(
+    { title: 'ManualRelay', workspacePath, participants: ['agy', 'codex'] },
+    'default-personal',
+  );
+
+  const tailMarker = 'CODEX_REVIEW_ITEM_6_TAIL_MARKER';
+  const codexReview = `${'R'.repeat(6450)}\n${tailMarker}`;
+  let agyRunCount = 0;
+  let relayedPrompt = '';
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async (ctx) => {
+      agyRunCount += 1;
+      if (agyRunCount === 1) {
+        ctx.emit({ type: 'session_bound', externalSessionId: 'agy-sess-manual' });
+        emitDone(ctx.emit, 'initial proposal');
+        return;
+      }
+      relayedPrompt = buildAgentPrompt(ctx.task.prompt, ctx.inputArtifacts, store, {
+        currentAgent: ctx.task.agent,
+        roomHistory: ctx.history,
+        historyOverflowRefs: ctx.historyOverflowRefs,
+        collaboration: ctx.collaboration,
+        handoff: ctx.handoff,
+      });
+      emitDone(ctx.emit, 'addressed all 6 items');
+    },
+  });
+
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emitDone(emit, codexReview);
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@agy propose design', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  hub.dispatchMessage(room.id, { content: '@codex review design', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  hub.dispatchMessage(room.id, { content: '@agy', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  assert.equal(agyRunCount, 2);
+  assert.match(relayedPrompt, new RegExp(tailMarker));
+  assert.doesNotMatch(relayedPrompt, /Message truncated from/);
+});
+
+test('room history messages exceeding MAX_HISTORY_MESSAGE_CHARS attach a deduplicated overflow artifact across turns', async (t) => {
+  const { repos, adapters, hub, store, workspacePath } = createCollabFixture(t);
+  const room = repos.rooms.create(
+    { title: 'HistoryOverflow', workspacePath, participants: ['agy', 'codex'] },
+    'default-personal',
+  );
+
+  const tailMarker = 'HISTORY_OVERFLOW_TAIL_BEYOND_16000';
+  const hugeReply = `${'H'.repeat(MAX_HISTORY_MESSAGE_CHARS + 3000)}\n${tailMarker}`;
+  const agyPrompts: string[] = [];
+  const overflowPaths: string[] = [];
+
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => {
+      emitDone(emit, hugeReply);
+    },
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async (ctx) => {
+      const ref = ctx.historyOverflowRefs ? [...ctx.historyOverflowRefs.values()][0] : undefined;
+      if (ref) overflowPaths.push(ref.filePath);
+      agyPrompts.push(
+        buildAgentPrompt(ctx.task.prompt, ctx.inputArtifacts, store, {
+          currentAgent: ctx.task.agent,
+          roomHistory: ctx.history,
+          historyOverflowRefs: ctx.historyOverflowRefs,
+          collaboration: ctx.collaboration,
+          handoff: ctx.handoff,
+        }),
+      );
+      emitDone(ctx.emit, 'ok');
+    },
+  });
+
+  hub.dispatchMessage(room.id, { content: '@codex emit huge reply', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  hub.dispatchMessage(room.id, { content: '@agy first read', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  // Second manual turn without an external session still includes the same overflowing message via history.
+  const codexMsg = repos.messages.listByRoom(room.id).find((m) => m.senderType === 'codex')!;
+  hub.dispatchMessage(room.id, { content: '@agy second read', inputArtifactIds: [] });
+  await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+
+  // Both turns had the huge Codex reply in room history and reused the single overflow artifact.
+  assert.match(agyPrompts[0], /Message truncated from \d+ to \d+ chars: read complete content from artifact/);
+  assert.doesNotMatch(agyPrompts[0], new RegExp(tailMarker));
+  assert.match(agyPrompts[1], /Message truncated from \d+ to \d+ chars: read complete content from artifact/);
+  assert.ok(overflowPaths[0] && fs.existsSync(overflowPaths[0]));
+  assert.equal(overflowPaths[1], overflowPaths[0]);
+  assert.match(agyPrompts[0], new RegExp(overflowPaths[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(fs.readFileSync(overflowPaths[0], 'utf8'), new RegExp(tailMarker));
+
+  const overflowArtifacts = repos.artifacts
+    .listByRoom(room.id)
+    .filter((a) => a.type === 'markdown_report' && a.summary.includes(`messageId=${codexMsg.id}`));
+  assert.equal(overflowArtifacts.length, 1);
+});
+
+test('buildAgentPrompt reports omitted older messages when room history exceeds MAX_HISTORY_TOTAL_CHARS', (t) => {
+  const { repos, store, workspacePath } = createCollabFixture(t);
+  const room = repos.rooms.create(
+    { title: 'HistoryBudget', workspacePath, participants: ['agy', 'codex'] },
+    'default-personal',
+  );
+
+  const chunkLen = Math.floor(MAX_HISTORY_TOTAL_CHARS / 2) + 100;
+  const m1 = repos.messages.create({
+    roomId: room.id,
+    senderType: 'codex',
+    senderName: 'codex',
+    content: `OLD_MSG_${'1'.repeat(chunkLen)}`,
+    artifactIds: [],
+    createdAt: 10,
+  });
+  const m2 = repos.messages.create({
+    roomId: room.id,
+    senderType: 'agy',
+    senderName: 'agy',
+    content: `MID_MSG_${'2'.repeat(chunkLen)}`,
+    artifactIds: [],
+    createdAt: 20,
+  });
+  const m3 = repos.messages.create({
+    roomId: room.id,
+    senderType: 'user',
+    senderName: '主人',
+    content: 'LATEST_SHORT_MSG',
+    artifactIds: [],
+    createdAt: 30,
+  });
+
+  const prompt = buildAgentPrompt('continue', [], store, {
+    currentAgent: 'agy',
+    roomHistory: [m1, m2, m3],
+  });
+
+  assert.match(prompt, /\[1 older room message\(s\) omitted due to history budget\]/);
+  assert.match(prompt, /LATEST_SHORT_MSG/);
+  assert.match(prompt, /MID_MSG_/);
+  assert.doesNotMatch(prompt, /OLD_MSG_/);
 });
 
 function emitDone(emit: (e: { type: 'completed'; finalText: string }) => void, text: string) {

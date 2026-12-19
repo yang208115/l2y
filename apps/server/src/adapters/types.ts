@@ -72,6 +72,7 @@ export interface AdapterRunContext {
   persona?: Persona;
   customAgent?: CustomAgent;
   history: ChatMessage[];
+  historyOverflowRefs?: ReadonlyMap<string, HandoffContentReference>;
   triggerMessageId?: string;
   handoff?: ResolvedHandoffContext;
   collaboration?: RoomCollaborationContext;

@@ -332,6 +332,7 @@ export class CodexAdapter implements AgentAdapter {
       ? buildAgentPrompt(resolved.promptText ?? task.prompt, ctx.inputArtifacts, ctx.artifacts, {
           currentAgent: task.agent,
           roomHistory: ctx.history,
+          historyOverflowRefs: ctx.historyOverflowRefs,
           collaboration: ctx.collaboration,
           handoff: ctx.handoff,
         })

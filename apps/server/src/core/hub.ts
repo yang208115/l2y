@@ -37,12 +37,15 @@ import type {
 import { firstString, object } from '../adapters/process.js';
 import {
   collectIncrementalRoomHistory,
+  formatHistorySenderLabel,
   MAX_HANDOFF_UPSTREAM_CHARS,
+  MAX_HISTORY_MESSAGE_CHARS,
   parseHandoffDirective,
 } from '../adapters/prompt-builder.js';
 import type {
   AdapterRegistry,
   AdapterRunContext,
+  HandoffContentReference,
   ResolvedHandoffContext,
 } from '../adapters/types.js';
 import { hydrateLegacyPlanExitMessages, type Repositories } from '../db/repos.js';
@@ -1238,6 +1241,53 @@ export class RoomHub {
     };
   }
 
+  private resolveHistoryOverflowRefs(
+    roomId: string,
+    fallbackTaskId: string,
+    history: readonly ChatMessage[],
+    excludedIds: ReadonlySet<string>,
+  ): ReadonlyMap<string, HandoffContentReference> | undefined {
+    const overflowing = history.filter(
+      (msg) =>
+        msg.senderType !== 'system'
+        && !excludedIds.has(msg.id)
+        && msg.content.trim().length > MAX_HISTORY_MESSAGE_CHARS,
+    );
+    if (overflowing.length === 0) return undefined;
+
+    const existingArtifacts = this.repos.artifacts.listByRoom(roomId);
+    const refs = new Map<string, HandoffContentReference>();
+
+    for (const msg of overflowing) {
+      const fullText = msg.content.trim();
+      const marker = `messageId=${msg.id}`;
+      let artifact = existingArtifacts.find(
+        (item) => item.summary.includes(marker) && fs.existsSync(item.filePath),
+      );
+      if (!artifact) {
+        artifact = this.artifacts.save({
+          roomId,
+          taskId: msg.taskId || fallbackTaskId,
+          producer: msg.senderType,
+          type: 'markdown_report',
+          title: `Full message from ${formatHistorySenderLabel(msg)}`,
+          summary: `Full room message (${fullText.length} chars, ${marker}) preserved for history overflow`,
+          content: fullText,
+        });
+        existingArtifacts.push(artifact);
+      }
+      refs.set(msg.id, {
+        artifactId: artifact.id,
+        filePath: artifact.filePath,
+        apiPath: `/api/artifacts/${artifact.id}/content`,
+        totalChars: fullText.length,
+        includedChars: MAX_HISTORY_MESSAGE_CHARS,
+      });
+    }
+
+    return refs.size > 0 ? refs : undefined;
+  }
+
   private async executeTask(
     task: Task,
     runOptions: { triggerMessageId?: string; handoffDepth?: number } = {},
@@ -1275,6 +1325,12 @@ export class RoomHub {
             hasExternalSession: Boolean(task.externalSessionId),
             excludeMessageIds: excludedHistoryIds,
           });
+    const historyOverflowRefs = this.resolveHistoryOverflowRefs(
+      task.roomId,
+      task.id,
+      history,
+      new Set(excludedHistoryIds),
+    );
     const runnableParticipants = room
       ? room.participants.filter((agent) => agent === 'personal' || Boolean(normalizedWorkspace))
       : [];
@@ -1681,6 +1737,7 @@ export class RoomHub {
         persona,
         customAgent,
         history,
+        ...(historyOverflowRefs ? { historyOverflowRefs } : {}),
         triggerMessageId: runOptions.triggerMessageId,
         handoff: resolvedHandoff,
         collaboration,
