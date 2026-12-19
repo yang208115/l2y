@@ -234,6 +234,43 @@ export function initDatabase(config: AppConfig): SqliteDb {
     );
     CREATE INDEX IF NOT EXISTS idx_acp_messages_task_id ON acp_messages(task_id, id);
     CREATE INDEX IF NOT EXISTS idx_acp_messages_room_id ON acp_messages(room_id, id);
+
+    CREATE TABLE IF NOT EXISTS room_shares (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      token TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      background TEXT NOT NULL DEFAULT '',
+      permission TEXT NOT NULL DEFAULT 'collaborate',
+      allow_wake_agents INTEGER NOT NULL DEFAULT 1,
+      max_consecutive_ai_turns INTEGER NOT NULL DEFAULT 10,
+      consecutive_ai_turns INTEGER NOT NULL DEFAULT 0,
+      wake_paused INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_room_shares_room ON room_shares(room_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS room_share_guests (
+      id TEXT PRIMARY KEY,
+      share_id TEXT NOT NULL,
+      room_id TEXT NOT NULL,
+      token TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'ai',
+      tool TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      read_seq INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      joined_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      FOREIGN KEY (share_id) REFERENCES room_shares(id) ON DELETE CASCADE,
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_room_share_guests_share ON room_share_guests(share_id, joined_at ASC);
   `);
 
   db.transaction(() => {
@@ -246,11 +283,35 @@ export function initDatabase(config: AppConfig): SqliteDb {
       segments_json: 'TEXT',
       questions_json: 'TEXT',
       deferred_steer_task_id: 'TEXT',
+      seq: 'INTEGER',
     })) {
       if (!columns.some((column) => column.name === name)) {
         db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
       }
     }
+    const nullSeqRows = db
+      .prepare('SELECT DISTINCT room_id FROM messages WHERE seq IS NULL')
+      .all() as Array<{ room_id: string }>;
+    if (nullSeqRows.length > 0) {
+      const selectRoomMsgs = db.prepare(
+        'SELECT id, seq FROM messages WHERE room_id = ? ORDER BY created_at ASC, rowid ASC',
+      );
+      const updateMsgSeq = db.prepare('UPDATE messages SET seq = ? WHERE id = ?');
+      for (const { room_id } of nullSeqRows) {
+        const rows = selectRoomMsgs.all(room_id) as Array<{ id: string; seq: number | null }>;
+        let maxSeq = 0;
+        for (const row of rows) {
+          if (typeof row.seq === 'number' && row.seq > maxSeq) maxSeq = row.seq;
+        }
+        for (const row of rows) {
+          if (row.seq === null) {
+            maxSeq += 1;
+            updateMsgSeq.run(maxSeq, row.id);
+          }
+        }
+      }
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_messages_room_seq ON messages(room_id, seq)');
     const personaColumns = db.pragma('table_info(personas)') as Array<{ name: string }>;
     for (const [name, type] of Object.entries({
       reasoning_effort: 'TEXT',
@@ -377,6 +438,21 @@ export function initDatabase(config: AppConfig): SqliteDb {
       ).run(Date.now());
     }
     const roomColumns = db.pragma('table_info(rooms)') as Array<{ name: string }>;
+    const hasMessageSeq = roomColumns.some((column) => column.name === 'last_message_seq');
+    if (!hasMessageSeq) {
+      db.exec('ALTER TABLE rooms ADD COLUMN last_message_seq INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!hasMessageSeq || nullSeqRows.length > 0) {
+      // A guest may have read messages that were rolled back before this migration.
+      db.exec(`
+        UPDATE rooms SET last_message_seq = MAX(
+          last_message_seq,
+          COALESCE((SELECT MAX(seq) FROM messages WHERE room_id = rooms.id), 0),
+          COALESCE((SELECT MAX(g.read_seq) FROM room_shares s
+                    JOIN room_share_guests g ON g.share_id = s.id WHERE s.room_id = rooms.id), 0)
+        )
+      `);
+    }
     if (!roomColumns.some((column) => column.name === 'auto_approve')) {
       db.exec('ALTER TABLE rooms ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0');
     }

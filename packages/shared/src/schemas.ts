@@ -24,6 +24,7 @@ export const SenderTypeSchema = z.enum([
   'personal',
   'codex',
   'agy',
+  'external',
   'system',
 ]);
 
@@ -49,6 +50,8 @@ export const ArtifactTypeSchema = z.enum([
 export const MAX_UPLOAD_FILES_PER_REQUEST = 10;
 export const MAX_UPLOAD_FILE_BYTES = 15 * 1024 * 1024;
 export const MAX_UPLOAD_TOTAL_BYTES = 40 * 1024 * 1024;
+export const MAX_SHARE_UPLOAD_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_SHARE_MESSAGE_CHARS = 4000;
 
 export const ApprovalStatusSchema = z.enum([
   'pending',
@@ -519,6 +522,7 @@ export const StreamingDraftSchema = z.object({
 export const ChatMessageSchema = z.object({
   id: z.string().min(1),
   roomId: z.string().min(1),
+  seq: z.number().int().positive().optional(),
   senderType: SenderTypeSchema,
   senderName: z.string().min(1),
   targetAgent: AgentKindSchema.optional(),
@@ -752,7 +756,7 @@ export const ArtifactSchema = z.object({
   id: z.string().min(1),
   roomId: z.string().min(1),
   taskId: z.string().min(1),
-  producer: z.enum(['user', 'personal', 'codex', 'agy', 'system']),
+  producer: z.enum(['user', 'personal', 'codex', 'agy', 'external', 'system']),
   type: ArtifactTypeSchema,
   mimeType: z.string().optional(),
   title: z.string().min(1),
@@ -1041,7 +1045,79 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
     roomId: z.string().min(1),
     paused: z.array(PausedHandoffSchema),
   }),
+  z.object({
+    type: z.literal('share_updated'),
+    roomId: z.string(),
+  }),
 ]);
+
+// --- Room Shares & External AI Collaboration ---
+
+export const RoomShareStatusSchema = z.enum(['active', 'paused', 'revoked']);
+export const RoomSharePermissionSchema = z.enum(['view', 'collaborate']);
+export const RoomShareGuestKindSchema = z.enum(['ai', 'human']);
+export const RoomShareGuestStatusSchema = z.enum(['active', 'removed']);
+
+export const RoomShareGuestSchema = z.object({
+  id: z.string().min(1),
+  shareId: z.string().min(1),
+  roomId: z.string().min(1),
+  name: z.string().min(1).max(40),
+  kind: RoomShareGuestKindSchema,
+  tool: z.string().max(64).default(''),
+  model: z.string().max(80).default(''),
+  readSeq: z.number().int().nonnegative().default(0),
+  status: RoomShareGuestStatusSchema,
+  joinedAt: z.number().int().nonnegative(),
+  lastSeenAt: z.number().int().nonnegative(),
+});
+
+export const RoomShareSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  token: z.string().min(1),
+  title: z.string().min(1).max(120),
+  background: z.string().max(2000).default(''),
+  permission: RoomSharePermissionSchema,
+  allowWakeAgents: z.boolean().default(true),
+  maxConsecutiveAiTurns: z.number().int().min(0).max(100).default(10),
+  consecutiveAiTurns: z.number().int().nonnegative().default(0),
+  wakePaused: z.boolean().default(false),
+  expiresAt: z.number().int().nonnegative().optional(),
+  status: RoomShareStatusSchema,
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  guests: z.array(RoomShareGuestSchema).default([]),
+});
+
+export const CreateRoomShareInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  background: z.string().trim().max(2000).default(''),
+  permission: RoomSharePermissionSchema.default('collaborate'),
+  allowWakeAgents: z.boolean().default(true),
+  maxConsecutiveAiTurns: z.number().int().min(0).max(100).default(10),
+  expiresInDays: z.number().int().min(0).max(3650).default(7),
+});
+
+export const UpdateRoomShareInputSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  background: z.string().trim().max(2000).optional(),
+  permission: RoomSharePermissionSchema.optional(),
+  allowWakeAgents: z.boolean().optional(),
+  maxConsecutiveAiTurns: z.number().int().min(0).max(100).optional(),
+  status: z.enum(['active', 'paused']).optional(),
+  resumeWake: z.boolean().optional(),
+  expiresInDays: z.number().int().min(0).max(3650).optional(),
+});
+
+export const ShareSettingsStatusSchema = z.object({
+  sharePublicBaseUrl: z.string(),
+  sharePublicBaseUrlSource: SettingValueSourceSchema,
+});
+
+export const UpdateShareSettingsInputSchema = z.strictObject({
+  sharePublicBaseUrl: z.string().trim().max(500),
+});
 
 export const ImportArtifactToWorkspaceInputSchema = z.object({
   relativePath: z.string().trim().min(1).max(400),

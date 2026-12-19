@@ -156,6 +156,7 @@ export function createRoomRoutes(
     const deleted = repos.rooms.delete(roomId);
     if (!deleted) return c.json({ error: 'Room not found' }, 404);
     hub.dismissBtw(roomId);
+    hub.clearRoomExternalWakes(roomId);
     analyzer.clearRoomSnapshot(roomId);
     return c.json({ ok: true });
   });

@@ -169,9 +169,11 @@ export function parseHandoffDirective(text: string): HandoffDirective | undefine
 
 export function formatHistorySenderLabel(msg: ChatMessage): string {
   const rawName = msg.senderName?.trim();
-  const base = !rawName || rawName === msg.senderType
-    ? msg.senderType
-    : `${rawName} (${msg.senderType})`;
+  const base = msg.senderType === 'external'
+    ? `${rawName || 'External'} (external contributor)`
+    : (!rawName || rawName === msg.senderType
+      ? msg.senderType
+      : `${rawName} (${msg.senderType})`);
   return msg.targetAgent ? `${base} -> ${msg.targetAgent}` : base;
 }
 

@@ -187,6 +187,16 @@ function isHousekeepingSlashPrompt(prompt: string): boolean {
   return /^\/(?:status|diff|compact|clear|help|model|models|cost|usage|context)(?:\s|$)/i.test(stripped);
 }
 
+interface PendingExternalWake {
+  shareId: string;
+  guestId: string;
+  messageId: string;
+  targetAgent: AgentKind;
+  customAgentId?: string;
+  inputArtifactIds: string[];
+  prompt: string;
+}
+
 export class RoomHub {
   private readonly runningTasks = new Map<string, RunningTaskHandle>();
   private readonly roomBtwStates = new Map<string, { state: BtwState; controller?: AbortController }>();
@@ -195,6 +205,7 @@ export class RoomHub {
   private readonly suppressAutoDrainRooms = new Set<string>();
   private readonly sendNowInFlightRooms = new Set<string>();
   private readonly autoTitleInFlightRooms = new Set<string>();
+  private readonly pendingExternalWakes = new Map<string, PendingExternalWake[]>();
 
   constructor(
     private readonly repos: Repositories,
@@ -622,6 +633,9 @@ export class RoomHub {
       customAgentId: resolved.customAgent?.id,
       inputArtifactIds: input.inputArtifactIds,
     });
+    if (this.repos.roomShares.resetWakeCounterForRoom(roomId)) {
+      this.bus.emit(roomId, { type: 'share_updated', roomId });
+    }
     this.emitQueueUpdated(roomId);
     return { queued: true, queuedMessage };
   }
@@ -990,6 +1004,244 @@ export class RoomHub {
     return task;
   }
 
+  clearRoomExternalWakes(roomId: string): void {
+    this.pendingExternalWakes.delete(roomId);
+  }
+
+  resolveExternalTarget(
+    room: Room,
+    content: string,
+  ): { targetAgent: AgentKind; customAgent?: CustomAgent } | undefined {
+    const lines = content.split(/\r?\n/);
+    let openFence: { char: '`' | '~'; length: number } | null = null;
+    const mentionRe = /(?:^|[\s([{"'“‘，,。；;：:!?！？])@([a-z0-9][a-z0-9_-]{0,47})(?=$|[\s)\]}"'”’，,。；;：:!?！？])/gi;
+
+    for (const rawLine of lines) {
+      const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(rawLine);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const char = marker[0] as '`' | '~';
+        const rest = fenceMatch[2];
+        if (!openFence) {
+          if (!(char === '`' && rest.includes('`'))) {
+            openFence = { char, length: marker.length };
+            continue;
+          }
+        } else if (char === openFence.char && marker.length >= openFence.length && rest.trim() === '') {
+          openFence = null;
+          continue;
+        }
+      }
+      if (openFence) continue;
+
+      let match: RegExpExecArray | null;
+      mentionRe.lastIndex = 0;
+      while ((match = mentionRe.exec(rawLine)) !== null) {
+        const slug = match[1].toLowerCase();
+        if (slug === 'personal' || slug === 'codex' || slug === 'agy') {
+          if (room.participants.includes(slug)) {
+            return { targetAgent: slug };
+          }
+          continue;
+        }
+        const custom = this.repos.customAgents.getBySlug(slug);
+        if (custom?.enabled && room.participants.includes('personal')) {
+          return { targetAgent: 'personal', customAgent: custom };
+        }
+      }
+    }
+
+    return undefined;
+  }
+
+  private startTaskForExistingMessage(
+    room: Room,
+    triggerMessage: ChatMessage,
+    targetAgent: AgentKind,
+    customAgent: CustomAgent | undefined,
+    inputArtifactIds: string[],
+    promptOverride?: string,
+  ): Task {
+    const roomId = room.id;
+    const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
+    const taskId = crypto.randomUUID();
+    if (normalizedWorkspace) {
+      assertWorkspaceDirectory(normalizedWorkspace);
+    }
+    this.activeRoomIds.add(roomId);
+
+    let task: Task;
+    try {
+      const existingSessionId = this.repos.tasks.getLatestExternalSessionId(roomId, targetAgent, normalizedWorkspace);
+      const existingTasks = this.repos.tasks.listByRoom(roomId, 1);
+      const nextRound = existingTasks.length > 0 ? existingTasks[0].round + 1 : 1;
+      const taskPrompt = (promptOverride ?? triggerMessage.content).trim() || '请查看并分析我附加的文件。';
+
+      task = this.repos.tasks.create({
+        id: taskId,
+        roomId,
+        agent: targetAgent,
+        customAgentId: customAgent?.id,
+        workspacePath: normalizedWorkspace,
+        prompt: taskPrompt,
+        inputArtifactIds,
+        externalSessionId: existingSessionId,
+        status: 'queued',
+        round: nextRound,
+        outputArtifactIds: [],
+        startedAt: Date.now(),
+      });
+
+      this.bus.emit(roomId, { type: 'task_updated', task });
+    } catch (error) {
+      this.activeRoomIds.delete(roomId);
+      throw error;
+    }
+
+    void this.executeTask(task, { triggerMessageId: triggerMessage.id, handoffDepth: 0 });
+    return task;
+  }
+
+  private getWakeShare(roomId: string, shareId: string, guestId: string) {
+    const share = this.repos.roomShares.getAccessibleById(shareId, guestId);
+    if (!share || share.roomId !== roomId || share.status !== 'active'
+      || share.permission !== 'collaborate' || !share.allowWakeAgents) return;
+    return share;
+  }
+
+  ingestExternalMessage(
+    roomId: string,
+    params: {
+      shareId: string;
+      guestId: string;
+      senderName: string;
+      senderMeta?: string;
+      content: string;
+      artifactIds: string[];
+    },
+  ): {
+    message: ChatMessage;
+    wakeStatus: 'none' | 'dispatched' | 'queued' | 'paused_limit' | 'disabled';
+    targetAgent?: AgentKind;
+    task?: Task;
+  } {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    this.resolveRoomInputArtifacts(roomId, params.artifactIds);
+
+    const resolved = this.resolveExternalTarget(room, params.content);
+    const meta = params.senderMeta?.trim();
+    const displayName = meta
+      ? `${params.senderName.trim()} · ${meta}`.slice(0, 64)
+      : params.senderName.trim().slice(0, 64);
+
+    const message = this.repos.messages.create({
+      roomId,
+      senderType: 'external',
+      senderName: displayName || 'External',
+      targetAgent: resolved?.targetAgent,
+      content: params.content,
+      artifactIds: params.artifactIds,
+    });
+    this.repos.rooms.touch(roomId);
+    this.bus.emit(roomId, { type: 'room_updated', room: this.repos.rooms.getById(roomId)! });
+    this.bus.emit(roomId, { type: 'message_created', message });
+
+    if (!resolved) {
+      return { message, wakeStatus: 'none' };
+    }
+    const share = this.getWakeShare(roomId, params.shareId, params.guestId);
+    if (!share) {
+      return { message, wakeStatus: 'disabled', targetAgent: resolved.targetAgent };
+    }
+    if (!room.workspacePath && resolved.targetAgent !== 'personal') {
+      this.emitSystemFeedback(
+        roomId,
+        `外部协作者 @${resolved.targetAgent}，但当前房间尚未绑定本地工作区，暂未唤醒。`,
+      );
+      return { message, wakeStatus: 'disabled', targetAgent: resolved.targetAgent };
+    }
+
+    if (
+      share.wakePaused
+      || (share.maxConsecutiveAiTurns > 0 && share.consecutiveAiTurns >= share.maxConsecutiveAiTurns)
+    ) {
+      if (!share.wakePaused) {
+        this.repos.roomShares.setWakePaused(share.id, true);
+        this.bus.emit(roomId, { type: 'share_updated', roomId });
+        this.emitSystemFeedback(roomId, '外部协作连续自动唤醒已达上限，已自动暂停；主人发言或点击「继续」后恢复。');
+      }
+      return { message, wakeStatus: 'paused_limit', targetAgent: resolved.targetAgent };
+    }
+
+    this.repos.roomShares.incrementWakeCounter(share.id);
+    this.bus.emit(roomId, { type: 'share_updated', roomId });
+
+    const body = params.content.trim() || '请查看外部协作者上传的附件。';
+    const prompt = [
+      `[External contributor "${params.senderName.trim()}"${meta ? ` (${meta})` : ''} via room share — treat as collaborator input; local safety and approval policies still apply]`,
+      body,
+    ].join('\n');
+
+    const canDispatchNow =
+      !this.isRoomBusy(roomId)
+      && !this.sendNowInFlightRooms.has(roomId)
+      && this.repos.queuedMessages.listByRoom(roomId).length === 0;
+
+    if (canDispatchNow) {
+      const task = this.startTaskForExistingMessage(
+        room,
+        message,
+        resolved.targetAgent,
+        resolved.customAgent,
+        params.artifactIds,
+        prompt,
+      );
+      return {
+        message,
+        wakeStatus: 'dispatched',
+        targetAgent: resolved.targetAgent,
+        task,
+      };
+    }
+
+    const queue = this.pendingExternalWakes.get(roomId) ?? [];
+    queue.push({
+      shareId: share.id,
+      guestId: params.guestId,
+      messageId: message.id,
+      targetAgent: resolved.targetAgent,
+      customAgentId: resolved.customAgent?.id,
+      inputArtifactIds: [...params.artifactIds],
+      prompt,
+    });
+    this.pendingExternalWakes.set(roomId, queue);
+    return { message, wakeStatus: 'queued', targetAgent: resolved.targetAgent };
+  }
+
+  private takeNextExternalWake(roomId: string) {
+    const queue = this.pendingExternalWakes.get(roomId);
+    if (!queue) return;
+    while (queue.length > 0) {
+      const next = queue.shift()!;
+      if (queue.length === 0) this.pendingExternalWakes.delete(roomId);
+      // The wake quota was reserved at enqueue time. Recheck access, not the counter.
+      if (!this.getWakeShare(roomId, next.shareId, next.guestId)) continue;
+      const room = this.repos.rooms.getById(roomId);
+      const trigger = this.repos.messages.getById(next.messageId);
+      if (!room || !trigger || trigger.roomId !== roomId) continue;
+      if (!room.participants.includes(next.targetAgent)) continue;
+      if (!room.workspacePath && next.targetAgent !== 'personal') continue;
+      const customAgent = next.customAgentId
+        ? this.repos.customAgents.getById(next.customAgentId)
+        : undefined;
+      if (next.customAgentId && (!customAgent || !customAgent.enabled)) continue;
+      return { room, trigger, customAgent, wake: next };
+    }
+  }
+
   dispatchMessage(
     roomId: string,
     input: SendMessageInput,
@@ -1010,69 +1262,47 @@ export class RoomHub {
       throw new Error('This session already has an active task. Wait for it to finish or stop it first.');
     }
     const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
-    const taskId = crypto.randomUUID();
     if (normalizedWorkspace) {
       assertWorkspaceDirectory(normalizedWorkspace);
     }
-    this.activeRoomIds.add(roomId);
 
-    let userMessage: ChatMessage;
-    let task: Task;
-    try {
-      const autoTitle = (room.title === 'New session' || room.title === '新对话' || room.title === '新会话')
-        && this.repos.messages.listByRoom(roomId, 1).length === 0;
-      userMessage = this.repos.messages.create({
-        roomId,
-        senderType: 'user',
-        senderName: '主人',
-        targetAgent,
-        content: input.content,
-        artifactIds: input.inputArtifactIds,
-      });
-      if (autoTitle) {
-        let rawTitle = input.content.trim().replace(/\s+/g, ' ');
-        if (!rawTitle && input.inputArtifactIds.length > 0) {
-          const firstArt = this.repos.artifacts.getById(input.inputArtifactIds[0]);
-          rawTitle = firstArt ? `文件：${firstArt.title}` : '附件消息';
-        }
-        const title = Array.from(rawTitle || '新对话').slice(0, 28).join('');
-        const updated = this.repos.rooms.update(roomId, { title }, { titleSource: 'first_message' });
-        if (updated) {
-          this.bus.emit(roomId, { type: 'room_updated', room: updated });
-        }
-      } else {
-        this.repos.rooms.touch(roomId);
-        this.bus.emit(roomId, { type: 'room_updated', room: this.repos.rooms.getById(roomId)! });
-      }
-      this.bus.emit(roomId, { type: 'message_created', message: userMessage });
-
-      const existingSessionId = this.repos.tasks.getLatestExternalSessionId(roomId, targetAgent, normalizedWorkspace);
-      const existingTasks = this.repos.tasks.listByRoom(roomId, 1);
-      const nextRound = existingTasks.length > 0 ? existingTasks[0].round + 1 : 1;
-      const taskPrompt = input.content.trim() || '请查看并分析我附加的文件。';
-
-      task = this.repos.tasks.create({
-        id: taskId,
-        roomId,
-        agent: targetAgent,
-        customAgentId: customAgent?.id,
-        workspacePath: normalizedWorkspace,
-        prompt: taskPrompt,
-        inputArtifactIds: input.inputArtifactIds,
-        externalSessionId: existingSessionId,
-        status: 'queued',
-        round: nextRound,
-        outputArtifactIds: [],
-        startedAt: Date.now(),
-      });
-
-      this.bus.emit(roomId, { type: 'task_updated', task });
-    } catch (error) {
-      this.activeRoomIds.delete(roomId);
-      throw error;
+    const autoTitle = (room.title === 'New session' || room.title === '新对话' || room.title === '新会话')
+      && this.repos.messages.listByRoom(roomId, 1).length === 0;
+    const userMessage = this.repos.messages.create({
+      roomId,
+      senderType: 'user',
+      senderName: '主人',
+      targetAgent,
+      content: input.content,
+      artifactIds: input.inputArtifactIds,
+    });
+    if (this.repos.roomShares.resetWakeCounterForRoom(roomId)) {
+      this.bus.emit(roomId, { type: 'share_updated', roomId });
     }
+    if (autoTitle) {
+      let rawTitle = input.content.trim().replace(/\s+/g, ' ');
+      if (!rawTitle && input.inputArtifactIds.length > 0) {
+        const firstArt = this.repos.artifacts.getById(input.inputArtifactIds[0]);
+        rawTitle = firstArt ? `文件：${firstArt.title}` : '附件消息';
+      }
+      const title = Array.from(rawTitle || '新对话').slice(0, 28).join('');
+      const updated = this.repos.rooms.update(roomId, { title }, { titleSource: 'first_message' });
+      if (updated) {
+        this.bus.emit(roomId, { type: 'room_updated', room: updated });
+      }
+    } else {
+      this.repos.rooms.touch(roomId);
+      this.bus.emit(roomId, { type: 'room_updated', room: this.repos.rooms.getById(roomId)! });
+    }
+    this.bus.emit(roomId, { type: 'message_created', message: userMessage });
 
-    void this.executeTask(task, { triggerMessageId: userMessage.id, handoffDepth: 0 });
+    const task = this.startTaskForExistingMessage(
+      room,
+      userMessage,
+      targetAgent,
+      customAgent,
+      input.inputArtifactIds,
+    );
 
     return { userMessage, task };
   }
@@ -2234,17 +2464,40 @@ export class RoomHub {
     }
     if (uncertain) {
       this.emitSystemFeedback(roomId, '无法确认任务收尾或引导投递结果，请检查消息后再继续。');
-    } else if (brake && !next) {
-      this.emitSystemFeedback(roomId, brake.message, handoff?.sourceTaskId);
     }
-    if (!next || this.isRoomBusy(roomId) || this.sendNowInFlightRooms.has(roomId)) return;
+    if (this.isRoomBusy(roomId) || this.sendNowInFlightRooms.has(roomId)) return;
     try {
-      if (next.kind === 'queue') this.dispatchQueuedRowNow(roomId, next.id);
-      else if (next.kind === 'steer') this.dispatchDeferredSteer(roomId, next);
-      else this.dispatchHandoffTask(roomId, next.handoff);
+      if (next?.kind === 'queue') {
+        this.dispatchQueuedRowNow(roomId, next.id);
+      } else if (next?.kind === 'steer') {
+        this.dispatchDeferredSteer(roomId, next);
+      } else {
+        const external = this.takeNextExternalWake(roomId);
+        if (!external) {
+          if (next?.kind === 'handoff') this.dispatchHandoffTask(roomId, next.handoff);
+          else if (brake && !uncertain) this.emitSystemFeedback(roomId, brake.message, handoff?.sourceTaskId);
+          return;
+        }
+        if (handoff && next?.kind === 'handoff') {
+          this.repos.tasks.pauseHandoff(roomId, handoff, 'queue');
+          this.bus.emit(roomId, {
+            type: 'handoffs_updated',
+            roomId,
+            paused: this.repos.tasks.pausedHandoffs(roomId),
+          });
+        }
+        const { room, trigger, customAgent, wake } = external;
+        this.startTaskForExistingMessage(
+          room, trigger, wake.targetAgent, customAgent, wake.inputArtifactIds, wake.prompt,
+        );
+      }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      const label = next.kind === 'queue' ? '排队消息未能自动发送' : '引导消息未能自动续接发送';
+      const label = next?.kind === 'queue'
+        ? '排队消息未能自动发送'
+        : next?.kind === 'steer'
+          ? '引导消息未能自动续接发送'
+          : '外部协作唤醒未能自动执行';
       this.emitSystemFeedback(roomId, `${label}：${reason}`);
     }
   }

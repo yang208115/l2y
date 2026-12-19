@@ -94,7 +94,17 @@ import type {
   ResolveApprovalInputSchema,
   RoomSchema,
   RoomContextAnalysisSchema,
+  RoomShareGuestKindSchema,
+  RoomShareGuestSchema,
+  RoomShareGuestStatusSchema,
+  RoomSharePermissionSchema,
+  RoomShareSchema,
+  RoomShareStatusSchema,
   RoomStreamEventSchema,
+  CreateRoomShareInputSchema,
+  UpdateRoomShareInputSchema,
+  ShareSettingsStatusSchema,
+  UpdateShareSettingsInputSchema,
   ImportArtifactToWorkspaceInputSchema,
   ImportArtifactToWorkspaceResultSchema,
   ScannedSkillPreviewSchema,
@@ -278,5 +288,15 @@ export type ApplyProfileMemoryPatchResult = z.infer<typeof ApplyProfileMemoryPat
 export type CompileSyncPromptInput = z.input<typeof CompileSyncPromptInputSchema>;
 export type CompileSyncPromptResult = z.infer<typeof CompileSyncPromptResultSchema>;
 
+export type RoomShareStatus = z.infer<typeof RoomShareStatusSchema>;
+export type RoomSharePermission = z.infer<typeof RoomSharePermissionSchema>;
+export type RoomShareGuestKind = z.infer<typeof RoomShareGuestKindSchema>;
+export type RoomShareGuestStatus = z.infer<typeof RoomShareGuestStatusSchema>;
+export type RoomShareGuest = z.infer<typeof RoomShareGuestSchema>;
+export type RoomShare = z.infer<typeof RoomShareSchema>;
+export type CreateRoomShareInput = z.input<typeof CreateRoomShareInputSchema>;
+export type UpdateRoomShareInput = z.infer<typeof UpdateRoomShareInputSchema>;
+export type ShareSettingsStatus = z.infer<typeof ShareSettingsStatusSchema>;
+export type UpdateShareSettingsInput = z.infer<typeof UpdateShareSettingsInputSchema>;
 export type ImportArtifactToWorkspaceInput = z.input<typeof ImportArtifactToWorkspaceInputSchema>;
 export type ImportArtifactToWorkspaceResult = z.infer<typeof ImportArtifactToWorkspaceResultSchema>;

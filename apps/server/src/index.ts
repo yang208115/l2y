@@ -18,6 +18,7 @@ import { ProfileMemoryService } from './core/profile-memory.js';
 import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
 import { RESTART_EXIT_CODE, ServerRestart } from './core/restart.js';
 import { SafetyGuardService } from './core/safety-engine.js';
+import { createShareBoundaryMiddleware, ShareService } from './core/share-service.js';
 import { TerminalManager } from './core/terminal.js';
 import { UtilityAiService } from './core/utility-ai.js';
 import { createRepositories } from './db/repos.js';
@@ -33,6 +34,8 @@ import { createMemoryRoutes } from './routes/memories.js';
 import { createPersonaRoutes } from './routes/personas.js';
 import { createSettingsRoutes } from './routes/settings.js';
 import { createContextRoutes, createRoomRoutes } from './routes/rooms.js';
+import { createPublicShareRoutes } from './routes/share-public.js';
+import { createRoomShareRoutes } from './routes/shares.js';
 import { createSiwcRoutes } from './routes/siwc.js';
 import { createSkillRoutes } from './routes/skills.js';
 import { createWorkbenchRoutes } from './routes/workbench.js';
@@ -135,6 +138,7 @@ const terminalManager = new TerminalManager({
   available: isLoopbackHost(config.host),
 });
 const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl, undefined, utilityAi, safetyGuard);
+const shareService = new ShareService(repos, bus, hub, artifacts);
 
 const app = new Hono<{ Bindings: HttpBindings }>();
 const supervised = process.connected && process.argv.includes('--supervised');
@@ -143,6 +147,8 @@ const restart = new ServerRestart(config.host, supervised, () =>
   activeWrites > 0 || hub.hasActiveTasks() || repos.tasks.listNonTerminal().length > 0
   || repos.approvals.listPending().length > 0,
 );
+
+app.use('*', createShareBoundaryMiddleware(repos.settings));
 
 app.use(
   '*',
@@ -221,6 +227,8 @@ app.route('/api/mcp', createMcpRoutes(repos.mcpServers, mcpManager));
 app.route('/api/custom-agents', createCustomAgentRoutes(repos.customAgents));
 app.route('/api/workspaces', createWorkspaceRoutes(repos));
 app.route('/api/context', createContextRoutes(contextAnalysis));
+app.route('/s', createPublicShareRoutes(shareService));
+app.route('/api/rooms', createRoomShareRoutes(repos, bus, shareService));
 app.route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts, contextAnalysis));
 app.route('/api/approvals', createApprovalRoutes(repos.approvals, approvals));
 app.route(

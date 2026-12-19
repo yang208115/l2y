@@ -2,12 +2,18 @@ import {
   TranslateDraftInputSchema,
   TranslateMessageInputSchema,
   UpdateProviderSettingsInputSchema,
+  UpdateShareSettingsInputSchema,
   UpdateUtilityAiSettingsInputSchema,
   UtilityAiModelsRequestSchema,
   UtilityAiTestRequestSchema,
 } from '@l2y/shared';
 import { Hono } from 'hono';
 import { providerStatus } from '../core/provider-settings.js';
+import {
+  getShareSettingsStatus,
+  SETTING_KEY_SHARE_PUBLIC_BASE_URL,
+  validateSharePublicBaseUrl,
+} from '../core/share-service.js';
 import { UtilityAiService } from '../core/utility-ai.js';
 import type { SettingsRepo } from '../db/repos.js';
 
@@ -66,6 +72,25 @@ export function createSettingsRoutes(settings: SettingsRepo, utilityAi?: Utility
       return c.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to test utility AI';
+      return c.json({ error: msg }, 400);
+    }
+  });
+
+  app.get('/share', (c) => {
+    return c.json(getShareSettingsStatus(settings));
+  });
+
+  app.patch('/share', async (c) => {
+    const parsed = UpdateShareSettingsInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid share settings' }, 400);
+    try {
+      const normalized = validateSharePublicBaseUrl(parsed.data.sharePublicBaseUrl);
+      settings.setMany({
+        [SETTING_KEY_SHARE_PUBLIC_BASE_URL]: normalized || undefined,
+      });
+      return c.json(getShareSettingsStatus(settings));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid share public URL';
       return c.json({ error: msg }, 400);
     }
   });
