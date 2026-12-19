@@ -26,7 +26,7 @@ interface Props {
   rooms: Room[];
   workspaces: Workspace[];
   current?: Room;
-  draftWorkspacePath: string;
+  activeWorkspacePath: string;
   collapsedWorkspaces: Record<string, boolean>;
   online: boolean;
   dark: boolean;
@@ -38,8 +38,7 @@ interface Props {
   onTogglePets: () => void;
   onCollapse: () => void;
   onSettings: () => void;
-  onNewChat: () => void;
-  onNewInWorkspace: (path: string) => void;
+  onNewChat: (workspacePath: string) => void;
   onAddWorkspace: () => void;
   onRemoveWorkspace: (path: string) => void;
   onSelect: (id: string) => void;
@@ -138,7 +137,7 @@ export function Sidebar(props: Props) {
     rooms,
     workspaces,
     current,
-    draftWorkspacePath,
+    activeWorkspacePath,
     collapsedWorkspaces,
     dark,
     online,
@@ -240,7 +239,7 @@ export function Sidebar(props: Props) {
     ? independentRooms.filter((room) => room.title.toLowerCase().includes(q))
     : independentRooms;
 
-  const isIndependentDraft = !current && !draftWorkspacePath;
+  const isIndependentDraft = !current && !activeWorkspacePath;
 
   return (
     <aside className="sidebar" aria-label="会话导航">
@@ -260,8 +259,8 @@ export function Sidebar(props: Props) {
       <div className="sidebar-actions">
         <button
           type="button"
-          className={isIndependentDraft ? 'new-session-btn active' : 'new-session-btn'}
-          onClick={props.onNewChat}
+          className={current ? 'new-session-btn' : 'new-session-btn active'}
+          onClick={() => props.onNewChat(activeWorkspacePath)}
         >
           <Plus size={16} />
           <span>新对话</span>
@@ -331,11 +330,11 @@ export function Sidebar(props: Props) {
           )}
 
           {visibleGroups.map((group) => {
-            const isDraftHere = !current && draftWorkspacePath === group.path;
+            const isDraftHere = !current && activeWorkspacePath === group.path;
             const isCollapsed = q ? false : Boolean(collapsedWorkspaces[group.path]);
             return (
               <div key={group.path} className="workspace-group">
-                <div className="workspace-row" data-active={isDraftHere || current?.workspacePath === group.path}>
+                <div className="workspace-row" data-active={activeWorkspacePath === group.path}>
                   <button
                     type="button"
                     className="workspace-toggle"
@@ -364,7 +363,7 @@ export function Sidebar(props: Props) {
                       className="workspace-action-btn"
                       title={`在 ${group.label} 中新建会话`}
                       aria-label={`在 ${group.label} 中新建会话`}
-                      onClick={() => props.onNewInWorkspace(group.path)}
+                      onClick={() => props.onNewChat(group.path)}
                     >
                       <Plus size={13} />
                     </button>
@@ -415,7 +414,7 @@ export function Sidebar(props: Props) {
                       <button
                         type="button"
                         className="workspace-start-btn"
-                        onClick={() => props.onNewInWorkspace(group.path)}
+                        onClick={() => props.onNewChat(group.path)}
                       >
                         <Plus size={12} />
                         <span>在此工作区开始对话</span>
@@ -439,7 +438,7 @@ export function Sidebar(props: Props) {
               className="sidebar-section-action"
               title="新建独立对话"
               aria-label="新建独立对话"
-              onClick={props.onNewChat}
+              onClick={() => props.onNewChat('')}
             >
               <Plus size={13} />
             </button>
@@ -469,7 +468,7 @@ export function Sidebar(props: Props) {
 
           {visibleIndependent.length === 0 && (q ? visibleGroups.length === 0 : !isIndependentDraft) && (
             <p className="muted px-2 py-3 text-center text-xs">
-              {q ? '没有匹配的会话' : '点击上方「新对话」开始聊天'}
+              {q ? '没有匹配的会话' : '点击「独立对话」旁的 + 开始聊天'}
             </p>
           )}
         </section>

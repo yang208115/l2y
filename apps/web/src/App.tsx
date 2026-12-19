@@ -1390,7 +1390,7 @@ export default function App() {
             rooms={rooms}
             workspaces={workspaces}
             current={room}
-            draftWorkspacePath={draftWorkspacePath}
+            activeWorkspacePath={activeWorkspacePath}
             collapsedWorkspaces={collapsedWorkspaces}
             online={online}
             dark={dark}
@@ -1402,8 +1402,7 @@ export default function App() {
             onTogglePets={togglePetsEnabled}
             onCollapse={() => setCollapsed(true)}
             onSettings={() => setSettings('General')}
-            onNewChat={() => startDraft('')}
-            onNewInWorkspace={(wsPath) => startDraft(wsPath)}
+            onNewChat={startDraft}
             onAddWorkspace={() => setFolder('workspace')}
             onRemoveWorkspace={(wsPath) => void handleRemoveWorkspace(wsPath)}
             onSelect={select}
