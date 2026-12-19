@@ -727,6 +727,15 @@ function Session({
         <ArtifactDrawer
           artifacts={artifacts}
           selected={drawer === true ? undefined : drawer}
+          workspacePath={workspacePath}
+          onSendArtifactToAgent={(artifact, targetAgent) => {
+            if (targetAgent) onSelectAgent(targetAgent);
+            setRestoreDraft({
+              id: Date.now(),
+              content: `请查看并处理附件「${artifact.title}」：`,
+              artifactIds: [artifact.id],
+            });
+          }}
           onClose={() => setDrawer(undefined)}
           onSettings={() => {
             setDrawer(undefined);

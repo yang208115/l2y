@@ -63,6 +63,22 @@ const MIME_BY_EXT: Record<string, string> = {
   '.doc': 'application/msword',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   '.ppt': 'application/vnd.ms-powerpoint',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.fbx': 'application/octet-stream',
+  '.obj': 'model/obj',
+  '.mtl': 'text/plain',
+  '.stl': 'model/stl',
+  '.blend': 'application/octet-stream',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff2': 'font/woff2',
 };
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -79,6 +95,19 @@ const EXT_BY_MIME: Record<string, string> = {
   'text/csv': 'csv',
   'text/html': 'html',
   'application/xml': 'xml',
+  'model/gltf-binary': 'glb',
+  'model/gltf+json': 'gltf',
+  'model/obj': 'obj',
+  'model/stl': 'stl',
+  'audio/ogg': 'ogg',
+  'audio/wav': 'wav',
+  'audio/mpeg': 'mp3',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'font/ttf': 'ttf',
+  'font/otf': 'otf',
+  'font/woff2': 'woff2',
 };
 
 export function inferMimeType(filename: string, providedMime?: string): string {
@@ -338,6 +367,9 @@ export class ArtifactStore {
       mime.startsWith('image/')
       || mime.startsWith('audio/')
       || mime.startsWith('video/')
+      || mime.startsWith('font/')
+      || mime === 'model/gltf-binary'
+      || mime === 'model/stl'
       || mime === 'application/pdf'
       || mime === 'application/zip'
       || mime === 'application/gzip'

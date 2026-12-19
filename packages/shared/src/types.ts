@@ -95,6 +95,8 @@ import type {
   RoomSchema,
   RoomContextAnalysisSchema,
   RoomStreamEventSchema,
+  ImportArtifactToWorkspaceInputSchema,
+  ImportArtifactToWorkspaceResultSchema,
   ScannedSkillPreviewSchema,
   SenderTypeSchema,
   SendMessageInputSchema,
@@ -275,3 +277,6 @@ export type ApplyProfileMemoryPatchInput = z.input<typeof ApplyProfileMemoryPatc
 export type ApplyProfileMemoryPatchResult = z.infer<typeof ApplyProfileMemoryPatchResultSchema>;
 export type CompileSyncPromptInput = z.input<typeof CompileSyncPromptInputSchema>;
 export type CompileSyncPromptResult = z.infer<typeof CompileSyncPromptResultSchema>;
+
+export type ImportArtifactToWorkspaceInput = z.input<typeof ImportArtifactToWorkspaceInputSchema>;
+export type ImportArtifactToWorkspaceResult = z.infer<typeof ImportArtifactToWorkspaceResultSchema>;

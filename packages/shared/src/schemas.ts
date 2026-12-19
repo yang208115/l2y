@@ -1043,6 +1043,19 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
   }),
 ]);
 
+export const ImportArtifactToWorkspaceInputSchema = z.object({
+  relativePath: z.string().trim().min(1).max(400),
+  overwrite: z.boolean().default(false),
+});
+
+export const ImportArtifactToWorkspaceResultSchema = z.object({
+  ok: z.literal(true),
+  artifactId: z.string(),
+  relativePath: z.string(),
+  absolutePath: z.string(),
+  byteSize: z.number().int().nonnegative(),
+});
+
 // --- Skills ---
 
 export const SkillScopeSchema = z.enum(['global', 'workspace']);

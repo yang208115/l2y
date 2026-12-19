@@ -22,6 +22,8 @@ import type {
   CreateSkillInput,
   CustomAgent,
   EditMessageInput,
+  ImportArtifactToWorkspaceInput,
+  ImportArtifactToWorkspaceResult,
   ImportMcpJsonInput,
   ImportProfileMemoryInput,
   ImportSkillInput,
@@ -1332,4 +1334,23 @@ export async function killWorkbenchTerminal(sessionId: string): Promise<void> {
 export function buildTerminalWebSocketUrl(sessionId: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/api/workbench/terminals/${encodeURIComponent(sessionId)}/ws`;
+}
+
+export async function importArtifactToWorkspace(
+  artifactId: string,
+  input: ImportArtifactToWorkspaceInput,
+): Promise<ImportArtifactToWorkspaceResult> {
+  const res = await fetch(`/api/artifacts/${encodeURIComponent(artifactId)}/import-to-workspace`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const err = new Error(typeof data.error === 'string' ? data.error : `导入失败 (${res.status})`) as ApiRequestError;
+    err.status = res.status;
+    if (data.exists === true) err.code = 'FILE_EXISTS';
+    throw err;
+  }
+  return data as unknown as ImportArtifactToWorkspaceResult;
 }

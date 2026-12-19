@@ -223,7 +223,13 @@ app.route('/api/workspaces', createWorkspaceRoutes(repos));
 app.route('/api/context', createContextRoutes(contextAnalysis));
 app.route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts, contextAnalysis));
 app.route('/api/approvals', createApprovalRoutes(repos.approvals, approvals));
-app.route('/api/artifacts', createArtifactRoutes(repos.artifacts, artifacts));
+app.route(
+  '/api/artifacts',
+  createArtifactRoutes(repos.artifacts, artifacts, {
+    rooms: repos.rooms,
+    allowLocalFilesystem: isLoopbackHost(config.host),
+  }),
+);
 app.route('/api/agents', createAgentRoutes(adapters, agyAdapter, repos.settings, siwc, siwcModels, codexAdapter));
 app.route('/api/siwc', createSiwcRoutes(siwc, siwcUsage, siwcModels));
 app.route('/api/fs', createFsRoutes({ available: isLoopbackHost(config.host) }));
