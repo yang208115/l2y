@@ -8,6 +8,7 @@ import type { ParsedLocalFileUrl } from '../localFileUrl.js';
 interface Props {
   btw: BtwState | null;
   dark: boolean;
+  workspacePath?: string;
   onCancel?: () => Promise<void>;
   onDismiss?: () => Promise<void>;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
@@ -21,7 +22,7 @@ const STATUS_LABEL: Record<BtwState['status'], string> = {
 };
 
 /** Dismissible side-question card docked above the composer; never interrupts or pollutes the main timeline. */
-export function BtwCard({ btw, dark, onCancel, onDismiss, onPreviewLocalFile }: Props) {
+export function BtwCard({ btw, dark, workspacePath, onCancel, onDismiss, onPreviewLocalFile }: Props) {
   const answerId = useId();
   if (!btw) return null;
 
@@ -80,6 +81,7 @@ export function BtwCard({ btw, dark, onCancel, onDismiss, onPreviewLocalFile }: 
           <MarkdownContent
             content={btw.answer}
             dark={dark}
+            workspacePath={workspacePath}
             onPreviewLocalFile={onPreviewLocalFile}
           />
         ) : btw.status === 'running' ? (

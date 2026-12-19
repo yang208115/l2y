@@ -736,6 +736,7 @@ export function MessageComposer({
           <BtwCard
             btw={btw}
             dark={dark}
+            workspacePath={workspacePath}
             onCancel={onCancelBtw}
             onDismiss={onDismissBtw}
             onPreviewLocalFile={onPreviewLocalFile}

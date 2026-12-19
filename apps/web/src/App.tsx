@@ -475,6 +475,7 @@ function Session({
           onTranslateDraft={onTranslateDraft}
           onSelectArtifact={setDrawer}
           onPreviewLocalFile={handlePreviewLocalFile}
+          workspacePath={workspacePath}
           onAnswerQuestions={(content, targetAgent) =>
             onSend({ content, targetAgent, inputArtifactIds: [] })
           }

@@ -633,6 +633,7 @@ function TurnSegments({
   content,
   questions,
   dark,
+  workspacePath,
   liveNow,
   agent,
   collapseProcess = false,
@@ -653,6 +654,7 @@ function TurnSegments({
   content: string;
   questions?: AskQuestionPrompt;
   dark: boolean;
+  workspacePath?: string;
   liveNow?: number;
   agent?: AgentKind;
   collapseProcess?: boolean;
@@ -689,6 +691,7 @@ function TurnSegments({
           <MarkdownContent
             content={displayContent}
             dark={dark}
+            workspacePath={workspacePath}
             onPreviewLocalFile={onPreviewLocalFile}
           />
         )}
@@ -782,6 +785,7 @@ function TurnSegments({
         <MarkdownContent
           content={cleaned}
           dark={dark}
+          workspacePath={workspacePath}
           onPreviewLocalFile={onPreviewLocalFile}
         />
       </div>
@@ -804,6 +808,7 @@ function TurnSegments({
         <MarkdownContent
           content={displayContent}
           dark={dark}
+          workspacePath={workspacePath}
           onPreviewLocalFile={onPreviewLocalFile}
         />
       )}
@@ -870,10 +875,12 @@ function LiveAnswer({
   onInspectToolCall,
   onPreviewLocalFile,
   onAnswerLiveQuestions,
+  workspacePath,
 }: {
   draft: StreamingDraft;
   persona?: Persona;
   dark: boolean;
+  workspacePath?: string;
   utilityAiConfigured?: boolean;
   translationStatuses?: Record<string, TranslationStatusEntry>;
   onOpenPlan: (locator: ActivePlanLocator) => void;
@@ -969,6 +976,7 @@ function LiveAnswer({
           content={draft.content}
           questions={draft.questions}
           dark={dark}
+          workspacePath={workspacePath}
           liveNow={now}
           agent={draft.agent}
           utilityAiConfigured={utilityAiConfigured}
@@ -1016,6 +1024,7 @@ interface Props {
   onAnswerLiveQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
   onRollbackMessage?: (message: ChatMessage) => Promise<void>;
   onEditMessage?: (message: ChatMessage, content: string) => Promise<void>;
+  workspacePath?: string;
   persona?: Persona;
   dark: boolean;
 }
@@ -1043,6 +1052,7 @@ export function ChatTimeline({
   onAnswerLiveQuestions,
   onRollbackMessage,
   onEditMessage,
+  workspacePath,
   persona,
   dark,
 }: Props) {
@@ -1506,6 +1516,7 @@ export function ChatTimeline({
                           content={msg.content}
                           questions={msg.questions}
                           dark={dark}
+                          workspacePath={workspacePath}
                           agent={replyTarget}
                           collapseProcess
                           utilityAiConfigured={utilityAiConfigured}
@@ -1618,6 +1629,7 @@ export function ChatTimeline({
                   draft={streaming}
                   persona={persona}
                   dark={dark}
+                  workspacePath={workspacePath}
                   utilityAiConfigured={utilityAiConfigured}
                   translationStatuses={translationStatuses}
                   onOpenPlan={setActivePlan}
@@ -1640,6 +1652,7 @@ export function ChatTimeline({
               draft={streaming}
               persona={persona}
               dark={dark}
+              workspacePath={workspacePath}
               utilityAiConfigured={utilityAiConfigured}
               translationStatuses={translationStatuses}
               onOpenPlan={setActivePlan}
@@ -1743,6 +1756,7 @@ export function ChatTimeline({
             canTranslate={utilityAiConfigured && Boolean(onModalTranslate)}
             onTranslate={onModalTranslate}
             onPreviewLocalFile={onPreviewLocalFile ? handlePlanPreviewLocalFile : undefined}
+            workspacePath={workspacePath}
             dark={dark}
             onClose={() => setActivePlan(null)}
           />

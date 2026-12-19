@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -337,20 +337,30 @@ function LocalFileLink({
 export const MarkdownContent = memo(function MarkdownContent({
   content,
   dark,
+  workspacePath,
   onPreviewLocalFile,
 }: {
   content: string;
   dark: boolean;
+  workspacePath?: string;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }) {
-  const normalizedContent = useMemo(() => normalizeMarkdownLocalFileLinks(content), [content]);
+  const normalizedContent = useMemo(
+    () => normalizeMarkdownLocalFileLinks(content, workspacePath),
+    [content, workspacePath],
+  );
+  const urlTransform = useCallback(
+    (url: string, key: string, node: { tagName?: string }) =>
+      markdownUrlTransform(url, key, node, workspacePath),
+    [workspacePath],
+  );
 
   return (
     <div className="markdown">
       <Markdown
         remarkPlugins={plugins}
         rehypePlugins={renderers}
-        urlTransform={markdownUrlTransform}
+        urlTransform={urlTransform}
         components={{
           table: ({ children }) => (
             <div className="table-scroll">
@@ -361,7 +371,7 @@ export const MarkdownContent = memo(function MarkdownContent({
             if (!href) {
               return <span>{children}</span>;
             }
-            const localFile = parseLocalFileUrl(href);
+            const localFile = parseLocalFileUrl(href, { workspacePath });
             if (localFile) {
               return (
                 <LocalFileLink file={localFile} onPreviewLocalFile={onPreviewLocalFile}>

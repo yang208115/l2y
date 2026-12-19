@@ -12,11 +12,11 @@ import {
   type ParsedLocalFileUrl,
 } from '../src/localFileUrl.ts';
 
-function renderMarkdownLinks(markdown: string): {
+function renderMarkdownLinks(markdown: string, workspacePath?: string): {
   html: string;
   links: Array<{ href: string | undefined; text: string; parsed: ParsedLocalFileUrl | null }>;
 } {
-  const normalized = normalizeMarkdownLocalFileLinks(markdown);
+  const normalized = normalizeMarkdownLocalFileLinks(markdown, workspacePath);
   const links: Array<{ href: string | undefined; text: string; parsed: ParsedLocalFileUrl | null }> = [];
 
   const html = renderToStaticMarkup(
@@ -24,13 +24,14 @@ function renderMarkdownLinks(markdown: string): {
       Markdown,
       {
         remarkPlugins: [remarkGfm, remarkMath],
-        urlTransform: markdownUrlTransform,
+        urlTransform: (url: string, key: string, node: { tagName?: string }) =>
+          markdownUrlTransform(url, key, node, workspacePath),
         components: {
           a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
             links.push({
               href,
               text: typeof children === 'string' ? children : React.Children.toArray(children).join(''),
-              parsed: parseLocalFileUrl(href),
+              parsed: parseLocalFileUrl(href, { workspacePath }),
             });
             return React.createElement('a', { href }, children);
           },
@@ -253,4 +254,104 @@ test('handles repeated unmatched backticks in linear time', () => {
 
   assert.ok(normalized.endsWith('[a](file:///a%20b/c.gd)'));
   assert.ok(elapsedMs < 200, `expected <200ms, took ${elapsedMs.toFixed(1)}ms`);
+});
+
+test('resolves workspace-relative and bare local file links from Codex/Personal turns', () => {
+  const workspacePath = '/home/yang/project/l2y';
+  const cases: Array<{
+    name: string;
+    input: string;
+    expectedFilePath: string;
+    expectedLine?: number;
+    expectedEndLine?: number;
+  }> = [
+    {
+      name: 'session 83d1cf91 repro ./docs/plugins.md',
+      input: '我已经整理了 [插件架构设计草案](./docs/plugins.md)。',
+      expectedFilePath: '/home/yang/project/l2y/docs/plugins.md',
+    },
+    {
+      name: 'relative path with :line',
+      input: '[风控密钥混用](apps/server/src/core/safety-engine.ts:135)',
+      expectedFilePath: '/home/yang/project/l2y/apps/server/src/core/safety-engine.ts',
+      expectedLine: 135,
+    },
+    {
+      name: 'relative path with #L line anchor',
+      input: '[personal.ts:894](apps/server/src/adapters/personal.ts#L894)',
+      expectedFilePath: '/home/yang/project/l2y/apps/server/src/adapters/personal.ts',
+      expectedLine: 894,
+    },
+    {
+      name: 'relative path with :start-end range',
+      input: '[范围](apps/server/src/core/hub.ts:10-25)',
+      expectedFilePath: '/home/yang/project/l2y/apps/server/src/core/hub.ts',
+      expectedLine: 10,
+      expectedEndLine: 25,
+    },
+    {
+      name: 'top-level file with :line survives markdownUrlTransform',
+      input: '[top](README.md:10)',
+      expectedFilePath: '/home/yang/project/l2y/README.md',
+      expectedLine: 10,
+    },
+    {
+      name: 'parent traversal ../ resolves relative to workspace',
+      input: '[parent](../other/notes.md)',
+      expectedFilePath: '/home/yang/project/other/notes.md',
+    },
+    {
+      name: 'relative CJK path with spaces',
+      input: '[cjk](运阳/Live2D/v1/my file.png)',
+      expectedFilePath: '/home/yang/project/l2y/运阳/Live2D/v1/my file.png',
+    },
+    {
+      name: 'bare POSIX absolute path with #L',
+      input: '[abs](/home/yang/project/l2y/docs/plugins.md#L12)',
+      expectedFilePath: '/home/yang/project/l2y/docs/plugins.md',
+      expectedLine: 12,
+    },
+    {
+      name: 'bare Windows absolute path with spaces and :line',
+      input: '[win](C:/Users/My Name/a.ts:5)',
+      expectedFilePath: 'C:/Users/My Name/a.ts',
+      expectedLine: 5,
+    },
+  ];
+
+  for (const c of cases) {
+    const { html, links } = renderMarkdownLinks(c.input, workspacePath);
+    assert.equal(links.length, 1, `${c.name}: expected 1 rendered link, got ${links.length} (${html})`);
+    assert.equal(links[0]?.parsed?.filePath, c.expectedFilePath, `${c.name}: filePath mismatch`);
+    assert.equal(links[0]?.parsed?.line, c.expectedLine, `${c.name}: line mismatch`);
+    assert.equal(links[0]?.parsed?.endLine, c.expectedEndLine, `${c.name}: endLine mismatch`);
+  }
+});
+
+test('does not mistake external URLs, anchors, API paths, or unanchored domains for local files', () => {
+  const workspacePath = '/home/yang/project/l2y';
+  const nonLocalCases = [
+    '[web](https://example.com/a/b.md)',
+    '[mail](mailto:test@example.com)',
+    '[sec](#section-1)',
+    '[proto-rel](//cdn.example.com/a.js)',
+    '[api](/api/rooms)',
+    '[root](/)',
+    '[site](example.com)',
+  ];
+
+  for (const md of nonLocalCases) {
+    const { links } = renderMarkdownLinks(md, workspacePath);
+    assert.equal(links[0]?.parsed, null, `expected null for ${md}`);
+  }
+
+  // Relative links without a bound workspacePath must NOT resolve as local files.
+  assert.equal(parseLocalFileUrl('./docs/plugins.md'), null);
+  assert.equal(parseLocalFileUrl('apps/server/src/core/hub.ts:10'), null);
+
+  // Nested file:// link inside parenthesized prose must still normalize even when workspacePath is given.
+  assert.equal(
+    normalizeMarkdownLocalFileLinks('[note](see [a](file:///a b/c.gd))', workspacePath),
+    '[note](see [a](file:///a%20b/c.gd))',
+  );
 });

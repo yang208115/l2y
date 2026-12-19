@@ -87,6 +87,7 @@ export function PlanModal({
   canTranslate = false,
   onTranslate,
   onPreviewLocalFile,
+  workspacePath,
   dark,
   onClose,
 }: {
@@ -97,6 +98,7 @@ export function PlanModal({
   canTranslate?: boolean;
   onTranslate?: () => Promise<void>;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
+  workspacePath?: string;
   dark: boolean;
   onClose: () => void;
 }) {
@@ -235,6 +237,7 @@ export function PlanModal({
               <MarkdownContent
                 content={translatedPlan}
                 dark={dark}
+                workspacePath={workspacePath}
                 onPreviewLocalFile={onPreviewLocalFile}
               />
             </div>
@@ -243,6 +246,7 @@ export function PlanModal({
               <MarkdownContent
                 content={plan}
                 dark={dark}
+                workspacePath={workspacePath}
                 onPreviewLocalFile={onPreviewLocalFile}
               />
             </div>
@@ -251,6 +255,7 @@ export function PlanModal({
           <MarkdownContent
             content={activeText}
             dark={dark}
+            workspacePath={workspacePath}
             onPreviewLocalFile={onPreviewLocalFile}
           />
         )}
