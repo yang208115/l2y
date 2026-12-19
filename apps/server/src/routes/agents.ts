@@ -165,7 +165,7 @@ async function fetchLivePersonalModels(
 
 export function createAgentRoutes(
   adapters: AdapterRegistry,
-  agy?: AgyAcpAdapter,
+  agy?: Pick<AgyAcpAdapter, 'getCapabilities' | 'updateConfig' | 'getUsage'>,
   settings?: SettingsRepo,
   siwc?: SiwcAuthManager,
   modelsService?: SiwcModelsService,
@@ -353,6 +353,26 @@ export function createAgentRoutes(
     const refresh = c.req.query('refresh') === '1';
     const cwd = c.req.query('cwd')?.trim() || undefined;
     return c.json(await agy.getCapabilities({ cwd, refresh }));
+  });
+
+  app.get('/agy/usage', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    if (!agy) {
+      return c.json({
+        available: false,
+        fetchedAt: Date.now(),
+        groups: [],
+        error: 'AGY adapter not registered',
+      });
+    }
+    const refreshRaw = c.req.query('refresh');
+    const forceRaw = c.req.query('force');
+    const refresh =
+      refreshRaw === '1'
+      || refreshRaw === 'true'
+      || forceRaw === '1'
+      || forceRaw === 'true';
+    return c.json(await agy.getUsage({ refresh }));
   });
 
   app.get('/codex/capabilities', async (c) => {

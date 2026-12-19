@@ -199,3 +199,67 @@ test('GET /api/agents/agy/models and /api/agents/codex/capabilities handle unreg
   assert.equal(body.commands[0]?.name, 'review');
   assert.deepEqual(calls, [{ cwd: '/tmp/repo', refresh: true }]);
 });
+
+test('GET /api/agents/agy/usage handles unregistered fallback, no-store header, and refresh/force forwarding', async (t) => {
+  const { repos, app: fallbackApp } = createTestHarness(t);
+
+  const missingRes = await fallbackApp.request('/api/agents/agy/usage');
+  assert.equal(missingRes.status, 200);
+  assert.equal(missingRes.headers.get('cache-control'), 'no-store');
+  const missingBody = (await missingRes.json()) as {
+    available: boolean;
+    groups: unknown[];
+    error?: string;
+  };
+  assert.equal(missingBody.available, false);
+  assert.deepEqual(missingBody.groups, []);
+  assert.equal(missingBody.error, 'AGY adapter not registered');
+
+  const usageCalls: Array<{ refresh?: boolean }> = [];
+  const mockAgy = {
+    async getCapabilities() {
+      return { available: true, models: [], commands: [] };
+    },
+    async updateConfig() {
+      return { available: true, models: [], commands: [] };
+    },
+    async getUsage(options: { refresh?: boolean } = {}) {
+      usageCalls.push(options);
+      return {
+        available: true,
+        fetchedAt: 1_700_000_000_000,
+        groups: [
+          {
+            name: 'Gemini Models',
+            models: ['Gemini Neon'],
+            buckets: [
+              {
+                id: 'gemini-weekly',
+                name: 'Weekly Limit Remaining',
+                window: 'weekly' as const,
+                remainingFraction: 0.5,
+                remainingPercent: 50,
+              },
+            ],
+          },
+        ],
+      };
+    },
+  };
+
+  const wiredApp = new Hono().route(
+    '/api/agents',
+    createAgentRoutes(new AdapterRegistry(), mockAgy, repos.settings),
+  );
+
+  const defaultRes = await wiredApp.request('/api/agents/agy/usage');
+  assert.equal(defaultRes.status, 200);
+  assert.equal(defaultRes.headers.get('cache-control'), 'no-store');
+  const defaultBody = (await defaultRes.json()) as { available: boolean; groups: Array<{ name: string }> };
+  assert.equal(defaultBody.available, true);
+  assert.equal(defaultBody.groups[0]?.name, 'Gemini Models');
+
+  await wiredApp.request('/api/agents/agy/usage?refresh=1');
+  await wiredApp.request('/api/agents/agy/usage?force=1');
+  assert.deepEqual(usageCalls, [{ refresh: false }, { refresh: true }, { refresh: true }]);
+});

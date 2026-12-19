@@ -12,7 +12,11 @@ import type {
   AgentContextSourceSchema,
   AgyCapabilitiesSchema,
   AgyModelOptionSchema,
+  AgyQuotaBucketSchema,
+  AgyQuotaGroupSchema,
+  AgyQuotaWindowSchema,
   AgyThoughtLevelOptionSchema,
+  AgyUsageSnapshotSchema,
   CodexCapabilitiesSchema,
   SlashCommandCategorySchema,
   ApplyProfileMemoryPatchInputSchema,
@@ -239,6 +243,10 @@ export type AgentSlashCommand = z.infer<typeof AgentSlashCommandSchema>;
 export type AgyThoughtLevelOption = z.infer<typeof AgyThoughtLevelOptionSchema>;
 export type AgyModelOption = z.infer<typeof AgyModelOptionSchema>;
 export type AgyCapabilities = z.infer<typeof AgyCapabilitiesSchema>;
+export type AgyQuotaWindow = z.infer<typeof AgyQuotaWindowSchema>;
+export type AgyQuotaBucket = z.infer<typeof AgyQuotaBucketSchema>;
+export type AgyQuotaGroup = z.infer<typeof AgyQuotaGroupSchema>;
+export type AgyUsageSnapshot = z.infer<typeof AgyUsageSnapshotSchema>;
 export type CodexCapabilities = z.infer<typeof CodexCapabilitiesSchema>;
 export type UpdateAgyConfigInput = z.infer<typeof UpdateAgyConfigInputSchema>;
 export type UpdateCodexConfigInput = z.infer<typeof UpdateCodexConfigInputSchema>;

@@ -3,7 +3,13 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { AgentHealth, AgyCapabilities, TokenUsage, UpdateAgyConfigInput } from '@l2y/shared';
+import type {
+  AgentHealth,
+  AgyCapabilities,
+  AgyUsageSnapshot,
+  TokenUsage,
+  UpdateAgyConfigInput,
+} from '@l2y/shared';
 import type { AcpMessageRepo, SettingsRepo } from '../db/repos.js';
 import {
   AcpClient,
@@ -12,6 +18,7 @@ import {
   type AcpProbeResult,
   probeAcpModels,
 } from './acp-client.js';
+import { AgyUsageService } from './agy-usage.js';
 import {
   buildAgentPrompt,
   buildNativeSideQuestionPrompt,
@@ -60,6 +67,7 @@ function formatAgyCompactReply(sessionId?: string, usage?: TokenUsage): string {
 export interface AgyAcpAdapterOptions extends AcpOptions {
   settings?: SettingsRepo;
   acpMessages?: Pick<AcpMessageRepo, 'append'>;
+  usageService?: AgyUsageService;
 }
 
 export class AgyAcpAdapter implements AgentAdapter {
@@ -67,9 +75,12 @@ export class AgyAcpAdapter implements AgentAdapter {
   private readonly clients = new Map<string, { client: AcpClient; artifacts: AdapterRunContext['artifacts'] }>();
   private readonly cachedProbes = new Map<string, AcpProbeResult>();
   private readonly inFlightProbes = new Map<string, Promise<AcpProbeResult>>();
+  private readonly usageService: AgyUsageService;
   private lastProbeCwd?: string;
 
-  constructor(private readonly options: AgyAcpAdapterOptions = {}) {}
+  constructor(private readonly options: AgyAcpAdapterOptions = {}) {
+    this.usageService = options.usageService ?? new AgyUsageService();
+  }
 
   async healthCheck(): Promise<AgentHealth> {
     try {
@@ -214,6 +225,10 @@ export class AgyAcpAdapter implements AgentAdapter {
     return this.getCapabilities({ cwd });
   }
 
+  getUsage(options: { refresh?: boolean } = {}): Promise<AgyUsageSnapshot> {
+    return this.usageService.read(options);
+  }
+
   private buildAgyPrompt(
     rawPrompt: string,
     inputArtifacts: AdapterRunContext['inputArtifacts'],
@@ -317,6 +332,9 @@ export class AgyAcpAdapter implements AgentAdapter {
     } finally {
       signal.removeEventListener('abort', abort);
       this.clients.delete(task.id);
+      if (!signal.aborted) {
+        this.usageService.invalidateCache();
+      }
       await captureChanges(ctx);
     }
     if (!signal.aborted && finalText !== undefined) {

@@ -825,6 +825,34 @@ export const AgyCapabilitiesSchema = z.object({
   error: z.string().optional(),
 });
 
+export const AgyQuotaWindowSchema = z.enum(['weekly', '5h', 'other']);
+
+export const AgyQuotaBucketSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  window: AgyQuotaWindowSchema.default('other'),
+  remainingFraction: z.number().min(0).max(1),
+  remainingPercent: z.number().min(0).max(100),
+  resetTime: z.string().optional(),
+  resetsAt: z.number().int().nonnegative().optional(),
+  description: z.string().optional(),
+});
+
+export const AgyQuotaGroupSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().optional(),
+  models: z.array(z.string()).default([]),
+  buckets: z.array(AgyQuotaBucketSchema),
+});
+
+export const AgyUsageSnapshotSchema = z.object({
+  available: z.boolean(),
+  fetchedAt: z.number().int().nonnegative(),
+  description: z.string().optional(),
+  groups: z.array(AgyQuotaGroupSchema).default([]),
+  error: z.string().optional(),
+});
+
 export const CodexCapabilitiesSchema = z.object({
   available: z.boolean(),
   commands: z.array(AgentSlashCommandSchema),
