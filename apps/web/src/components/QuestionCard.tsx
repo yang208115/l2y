@@ -177,44 +177,52 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
               <legend className="question-legend">
                 <span className="question-text">{item.question}</span>
                 <span className="question-mode-tag">
-                  {item.isMultiSelect ? '多选' : '单选'}
+                  {item.options.length === 0 ? '自由输入' : item.isMultiSelect ? '多选' : '单选'}
                 </span>
               </legend>
 
-              <div className="question-options">
-                {item.options.map((rawOption) => {
-                  const { label, recommended } = parseOptionLabel(rawOption);
-                  const selected = chosen.includes(rawOption);
-                  return (
-                    <button
-                      key={rawOption}
-                      type="button"
-                      className="question-option"
-                      data-selected={selected}
-                      data-multi={item.isMultiSelect}
-                      aria-pressed={selected}
-                      disabled={locked}
-                      onClick={() => toggleOption(qIndex, rawOption, item.isMultiSelect)}
-                    >
-                      <span
-                        className={item.isMultiSelect ? 'question-indicator checkbox' : 'question-indicator radio'}
-                        aria-hidden="true"
+              {item.options.length > 0 && (
+                <div className="question-options">
+                  {item.options.map((rawOption) => {
+                    const { label, recommended } = parseOptionLabel(rawOption);
+                    const selected = chosen.includes(rawOption);
+                    return (
+                      <button
+                        key={rawOption}
+                        type="button"
+                        className="question-option"
+                        data-selected={selected}
+                        data-multi={item.isMultiSelect}
+                        aria-pressed={selected}
+                        disabled={locked}
+                        onClick={() => toggleOption(qIndex, rawOption, item.isMultiSelect)}
                       >
-                        {item.isMultiSelect
-                          ? selected && <Check size={11} />
-                          : selected && <span className="question-radio-dot" />}
-                      </span>
-                      <span className="question-option-label">{label}</span>
-                      {recommended && <span className="question-rec-badge">推荐</span>}
-                    </button>
-                  );
-                })}
-              </div>
+                        <span
+                          className={item.isMultiSelect ? 'question-indicator checkbox' : 'question-indicator radio'}
+                          aria-hidden="true"
+                        >
+                          {item.isMultiSelect
+                            ? selected && <Check size={11} />
+                            : selected && <span className="question-radio-dot" />}
+                        </span>
+                        <span className="question-option-label">{label}</span>
+                        {recommended && <span className="question-rec-badge">推荐</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <input
                 type="text"
                 className="question-custom-input"
-                placeholder={item.isMultiSelect ? '其他补充（可选）...' : '或输入自定义回答...'}
+                placeholder={
+                  item.options.length === 0
+                    ? '请输入你的回答...'
+                    : item.isMultiSelect
+                      ? '其他补充（可选）...'
+                      : '或输入自定义回答...'
+                }
                 value={custom}
                 disabled={locked}
                 onChange={(e) => updateCustom(qIndex, e.target.value, item.isMultiSelect)}

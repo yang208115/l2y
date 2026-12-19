@@ -869,6 +869,7 @@ function LiveAnswer({
   onOpenPlan,
   onInspectToolCall,
   onPreviewLocalFile,
+  onAnswerLiveQuestions,
 }: {
   draft: StreamingDraft;
   persona?: Persona;
@@ -878,6 +879,7 @@ function LiveAnswer({
   onOpenPlan: (locator: ActivePlanLocator) => void;
   onInspectToolCall: (call: StreamingToolCall) => void;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
+  onAnswerLiveQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -888,6 +890,7 @@ function LiveAnswer({
   const displayContent = draft.questions
     ? stripFallbackQuestionText(draft.content, draft.questions)
     : draft.content;
+  const canAnswerLive = draft.agent === 'codex' && Boolean(onAnswerLiveQuestions);
   const runningTool = [...draft.toolCalls].reverse().find((call) => call.status === 'running');
   const lastSeg = draft.segments?.at(-1);
   const latestRunningTool =
@@ -907,6 +910,10 @@ function LiveAnswer({
     liveDetail =
       draft.statusDetail ||
       (runningTool ? `等待批准 ${runningTool.toolName}` : '请在下方确认工具权限');
+  } else if (draft.questions && draft.agent === 'codex') {
+    phase = 'waiting_approval';
+    phaseLabel = '等待回答';
+    liveDetail = draft.statusDetail || 'Codex 正在提问，可直接作答并即时引导当前任务';
   } else if (draft.reasoningStart !== undefined) {
     phase = 'thinking';
     phaseLabel = '思考中';
@@ -971,7 +978,16 @@ function LiveAnswer({
           onPreviewLocalFile={onPreviewLocalFile}
         />
         {draft.questions && (
-          <QuestionCard prompt={draft.questions} answered={false} disabled />
+          <QuestionCard
+            prompt={draft.questions}
+            answered={false}
+            disabled={!canAnswerLive}
+            onSubmit={
+              canAnswerLive && onAnswerLiveQuestions
+                ? (text) => onAnswerLiveQuestions(text, draft.agent)
+                : undefined
+            }
+          />
         )}
         <StepsChecklist steps={draft.steps} />
         <div className="elapsed-strip" data-phase={phase} role="status" aria-live="polite">
@@ -997,6 +1013,7 @@ interface Props {
   onSelectArtifact: (artifact: Artifact) => void;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
   onAnswerQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
+  onAnswerLiveQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
   onRollbackMessage?: (message: ChatMessage) => Promise<void>;
   onEditMessage?: (message: ChatMessage, content: string) => Promise<void>;
   persona?: Persona;
@@ -1023,6 +1040,7 @@ export function ChatTimeline({
   onSelectArtifact,
   onPreviewLocalFile,
   onAnswerQuestions,
+  onAnswerLiveQuestions,
   onRollbackMessage,
   onEditMessage,
   persona,
@@ -1611,6 +1629,7 @@ export function ChatTimeline({
                     })
                   }
                   onPreviewLocalFile={onPreviewLocalFile}
+                  onAnswerLiveQuestions={onAnswerLiveQuestions}
                 />
               )}
             </section>
@@ -1632,6 +1651,7 @@ export function ChatTimeline({
                 })
               }
               onPreviewLocalFile={onPreviewLocalFile}
+              onAnswerLiveQuestions={onAnswerLiveQuestions}
             />
           )}
         </div>

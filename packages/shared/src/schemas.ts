@@ -413,8 +413,9 @@ export const ProviderConnectionTestResultSchema = z.object({
 });
 
 export const AskQuestionItemSchema = z.object({
+  id: z.string().min(1).optional(),
   question: z.string().min(1),
-  options: z.array(z.string().min(1)).min(1),
+  options: z.array(z.string().min(1)).default([]),
   isMultiSelect: z.boolean().default(false),
 });
 

@@ -3,10 +3,12 @@ import {
   couldBeCodexDirectivePrefix,
   normalizeCodexUsage,
   stripCodexDirectives,
+  summarizeFileChanges,
   truncateToolOutput,
   type AgentEvent,
   type TokenUsage,
 } from '@l2y/shared';
+import { extractCodexAsyncQuestions } from './codex-app-server.js';
 import { firstString, object, type JsonObject } from './process.js';
 import type { AdapterTelemetryHooks } from './types.js';
 
@@ -84,6 +86,15 @@ export class CodexStream {
       return;
     }
     if ((message && type === 'item.completed') || type === 'agent_message' || type === 'assistant_message') {
+      const asyncPrompt = extractCodexAsyncQuestions(item, itemId);
+      if (asyncPrompt) {
+        this.partial.delete(itemId);
+        this.partial.delete('');
+        this.emitted.delete(itemId);
+        this.emitted.delete('');
+        this.emit({ type: 'questions_asked', prompt: asyncPrompt });
+        return;
+      }
       const rawText = firstString(item.text, event.text, event.message);
       const sanitized = stripCodexDirectives(rawText);
       const already = this.emitted.get(itemId) ?? this.emitted.get('') ?? '';
@@ -110,9 +121,12 @@ export class CodexStream {
     const toolCallId = firstString(item.call_id, itemId);
     const toolName = firstString(item.tool, item.name, kind);
     if (type === 'item.started') {
+      const input = kind === 'file_change' && item.changes !== undefined
+        ? { changes: item.changes }
+        : (item.arguments ?? item.input ?? item.command ?? item.changes ?? item.query ?? {});
       this.emit({
         type: 'tool_start', toolCallId, toolName,
-        input: item.arguments ?? item.input ?? item.command ?? item.changes ?? item.query ?? {},
+        input,
       });
     } else if (type === 'item.updated' || type === 'item.delta') {
       const fullOutput = firstString(item.aggregated_output, item.output);
@@ -143,9 +157,12 @@ export class CodexStream {
     } else if (type === 'item.completed' || type === 'item.failed') {
       const isError = type === 'item.failed' || item.status === 'failed' || Boolean(item.error) ||
         (typeof item.exit_code === 'number' && item.exit_code !== 0);
+      const changesSummary = !isError && kind === 'file_change' && Array.isArray(item.changes)
+        ? summarizeFileChanges(item.changes)
+        : undefined;
       this.emit({
         type: 'tool_end', toolCallId, toolName, isError,
-        outputSummary: truncateToolOutput(firstString(object(item.error).message, item.error, item.aggregated_output,
+        outputSummary: truncateToolOutput(changesSummary || firstString(object(item.error).message, item.error, item.aggregated_output,
           item.output, item.status, isError ? 'failed' : 'completed')),
       });
     }

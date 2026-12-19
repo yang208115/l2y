@@ -465,6 +465,28 @@ function Session({
           onAnswerQuestions={(content, targetAgent) =>
             onSend({ content, targetAgent, inputArtifactIds: [] })
           }
+          onAnswerLiveQuestions={
+            room
+              ? async (content, targetAgent) => {
+                  try {
+                    const res = await enqueueMessage(room.id, {
+                      content,
+                      targetAgent,
+                      inputArtifactIds: [],
+                    });
+                    if (res.queued) {
+                      await sendQueuedMessageNow(room.id, res.queuedMessage.id);
+                    }
+                    if (targetAgent) {
+                      onSelectAgent(targetAgent);
+                    }
+                  } catch (err) {
+                    onError(err as Error);
+                    throw err;
+                  }
+                }
+              : undefined
+          }
           onRollbackMessage={
             room
               ? async (msg) => {

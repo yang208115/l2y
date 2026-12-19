@@ -13,7 +13,7 @@ const MAX_PROMPT_FILES = 100;
 export type CodexAppServerSpawner = (
   command: string,
   args: string[],
-  options: { cwd: string; stdio: 'pipe' },
+  options: { cwd: string; stdio: 'pipe'; env?: NodeJS.ProcessEnv },
 ) => ChildProcessWithoutNullStreams;
 
 export interface DiscoveredCodexPrompt extends AgentSlashCommand {

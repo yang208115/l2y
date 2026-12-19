@@ -17,6 +17,7 @@ import {
   sampleCodexThread,
   type CodexAppServerSpawner,
 } from './codex-commands.js';
+import { CodexAppServerSession } from './codex-app-server.js';
 import { CodexStream } from './codex-stream.js';
 import {
   buildAgentPrompt,
@@ -25,7 +26,13 @@ import {
   stripLeadingAgentMention,
 } from './prompt-builder.js';
 import { captureChanges, readJsonLines, stderrTail, terminate } from './process.js';
-import type { AdapterRunContext, AdapterSideQuestionContext, AgentAdapter } from './types.js';
+import type {
+  AdapterRunContext,
+  AdapterSideQuestionContext,
+  AdapterSteerInput,
+  AdapterSteerResult,
+  AgentAdapter,
+} from './types.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_DIFF_COMMAND_CHARS = 24_000;
@@ -52,6 +59,7 @@ export interface CodexAdapterOptions {
   spawnAppServer?: CodexAppServerSpawner;
   codexHome?: string;
   sandboxMode?: CodexSandboxMode;
+  transport?: 'app-server' | 'exec';
 }
 
 export class CodexAdapter implements AgentAdapter {
@@ -61,6 +69,8 @@ export class CodexAdapter implements AgentAdapter {
   private readonly codexHome?: string;
   private readonly settings?: SettingsRepo;
   private readonly defaultSandboxMode: CodexSandboxMode;
+  private readonly transport: 'app-server' | 'exec';
+  private readonly activeSessions = new Map<string, CodexAppServerSession>();
   private readonly cancellations = new Map<string, () => Promise<void>>();
   private readonly cachedCapabilities = new Map<string, CodexCapabilities>();
   private readonly inFlightCapabilities = new Map<string, Promise<CodexCapabilities>>();
@@ -69,12 +79,22 @@ export class CodexAdapter implements AgentAdapter {
     if (typeof spawnOrOptions === 'function') {
       this.spawnChild = spawnOrOptions;
       this.defaultSandboxMode = 'danger-full-access';
+      this.transport = 'exec';
     } else {
       this.spawnChild = spawnOrOptions.spawn ?? spawn;
       this.spawnAppServer = spawnOrOptions.spawnAppServer;
       this.codexHome = spawnOrOptions.codexHome;
       this.settings = spawnOrOptions.settings;
       this.defaultSandboxMode = spawnOrOptions.sandboxMode ?? 'danger-full-access';
+      if (spawnOrOptions.transport) {
+        this.transport = spawnOrOptions.transport;
+      } else if (process.env.L2Y_CODEX_TRANSPORT === 'exec') {
+        this.transport = 'exec';
+      } else if (spawnOrOptions.spawn !== undefined) {
+        this.transport = 'exec';
+      } else {
+        this.transport = 'app-server';
+      }
     }
   }
 
@@ -337,6 +357,43 @@ export class CodexAdapter implements AgentAdapter {
           handoff: ctx.handoff,
         })
       : '';
+
+    if (resolved.mode === 'exec' && this.transport === 'app-server') {
+      const model = this.selectedModel(task.workspacePath);
+      if (model) {
+        ctx.telemetry?.setModel(model, 'openai');
+      }
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        L2Y_TASK_ID: task.id,
+        L2Y_ROOM_ID: task.roomId,
+        L2Y_CALLBACK_URL: ctx.callbackUrl,
+        L2Y_TOKEN: ctx.hookToken,
+      };
+      const session = new CodexAppServerSession({
+        ctx,
+        prompt,
+        model,
+        sandboxMode: resolved.sandboxMode ?? this.defaultSandboxMode,
+        env,
+        spawnAppServer: this.spawnAppServer,
+      });
+      this.activeSessions.set(task.id, session);
+      this.cancellations.set(task.id, () => session.cancel());
+      let finalText = '';
+      try {
+        finalText = await session.run();
+      } finally {
+        this.activeSessions.delete(task.id);
+        this.cancellations.delete(task.id);
+        await captureChanges(ctx);
+      }
+      if (!signal.aborted) {
+        emit({ type: 'completed', finalText });
+      }
+      return;
+    }
+
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-codex-'));
     const output = path.join(dir, 'last-message.txt');
     let child: ReturnType<CodexSpawner> | undefined;
@@ -512,6 +569,14 @@ export class CodexAdapter implements AgentAdapter {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     }
+  }
+
+  async steer(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult> {
+    const session = this.activeSessions.get(taskId);
+    if (!session) {
+      return { steered: false, reason: '当前 Codex 任务不支持中途引导' };
+    }
+    return session.steer(input);
   }
 
   async cancel(taskId: string): Promise<void> {
