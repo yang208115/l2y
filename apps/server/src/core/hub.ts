@@ -179,6 +179,14 @@ interface RunningTaskHandle {
   createdMessageIds: string[];
 }
 
+function isHousekeepingSlashPrompt(prompt: string): boolean {
+  const stripped = prompt
+    .trim()
+    .replace(/^@(?:codex|agy|personal)(?:\s+|[：:]\s*|[,，]\s*)/i, '')
+    .trim();
+  return /^\/(?:status|diff|compact|clear|help|model|models|cost|usage|context)(?:\s|$)/i.test(stripped);
+}
+
 export class RoomHub {
   private readonly runningTasks = new Map<string, RunningTaskHandle>();
   private readonly roomBtwStates = new Map<string, { state: BtwState; controller?: AbortController }>();
@@ -186,6 +194,7 @@ export class RoomHub {
   private readonly dispatchedHandoffs = new Set<string>();
   private readonly suppressAutoDrainRooms = new Set<string>();
   private readonly sendNowInFlightRooms = new Set<string>();
+  private readonly autoTitleInFlightRooms = new Set<string>();
 
   constructor(
     private readonly repos: Repositories,
@@ -1582,11 +1591,19 @@ export class RoomHub {
         });
     };
 
-    const schedulePlanAutoTitle = (plan: string, waitFor?: Promise<void>): void => {
+    const scheduleAutoTitle = (options: {
+      plan?: string;
+      waitFor?: Promise<void>;
+      allowWithoutPlan?: boolean;
+    }): void => {
       const utilityAi = this.utilityAi;
-      if (!utilityAi || task.agent !== 'agy' || titleTriggeredForTask || !plan.trim()) return;
+      if (!utilityAi || titleTriggeredForTask) return;
+      if (!options.allowWithoutPlan && (task.agent !== 'agy' || !options.plan?.trim())) return;
+      if (options.allowWithoutPlan && isHousekeepingSlashPrompt(task.prompt)) return;
+
       const status = utilityAi.getStatus();
       if (!status.configured || !status.autoTitleOnPlan) return;
+      if (this.autoTitleInFlightRooms.has(task.roomId)) return;
 
       const currentRoom = this.repos.rooms.getById(task.roomId);
       if (!currentRoom) return;
@@ -1594,66 +1611,72 @@ export class RoomHub {
       if (source !== 'default' && source !== 'first_message') return;
 
       titleTriggeredForTask = true;
+      this.autoTitleInFlightRooms.add(task.roomId);
       const key = titleTranslationKey(task.roomId);
 
       void (async () => {
-        if (waitFor) {
-          await waitFor.catch(() => {});
-        }
-        if (signal.aborted) return;
-
-        const freshRoom = this.repos.rooms.getById(task.roomId);
-        if (!freshRoom) return;
-        const freshSource = this.repos.rooms.getTitleSource(task.roomId);
-        if (freshSource !== 'default' && freshSource !== 'first_message') return;
-
-        this.bus.emit(task.roomId, {
-          type: 'translation_status',
-          roomId: task.roomId,
-          key,
-          target: 'title',
-          status: 'running',
-        });
-
-        const contextMessages = this.repos.messages.listByRoom(task.roomId, 20);
         try {
-          const title = await utilityAi.generateSessionTitle({
-            workspacePath: freshRoom.workspacePath,
-            messages: contextMessages,
-            currentPrompt: task.prompt,
-            plan,
-            signal,
+          if (options.waitFor) {
+            await options.waitFor.catch(() => {});
+          }
+          if (!options.allowWithoutPlan && signal.aborted) return;
+
+          const freshRoom = this.repos.rooms.getById(task.roomId);
+          if (!freshRoom) return;
+          const freshSource = this.repos.rooms.getTitleSource(task.roomId);
+          if (freshSource !== 'default' && freshSource !== 'first_message') return;
+
+          this.bus.emit(task.roomId, {
+            type: 'translation_status',
+            roomId: task.roomId,
+            key,
+            target: 'title',
+            status: 'running',
           });
-          if (title && !signal.aborted) {
-            const latestRoom = this.repos.rooms.getById(task.roomId);
-            if (latestRoom && this.repos.rooms.getTitleSource(task.roomId) !== 'manual') {
-              const updatedRoom = this.repos.rooms.update(
-                task.roomId,
-                { title },
-                { titleSource: 'ai' },
-              );
-              if (updatedRoom) {
-                this.bus.emit(task.roomId, { type: 'room_updated', room: updatedRoom });
+
+          const contextMessages = this.repos.messages.listByRoom(task.roomId, 20);
+          try {
+            const title = await utilityAi.generateSessionTitle({
+              workspacePath: freshRoom.workspacePath,
+              messages: contextMessages,
+              currentPrompt: task.prompt,
+              ...(options.plan?.trim() ? { plan: options.plan } : {}),
+              ...(options.allowWithoutPlan ? {} : { signal }),
+            });
+            if (title && (options.allowWithoutPlan || !signal.aborted)) {
+              const latestRoom = this.repos.rooms.getById(task.roomId);
+              const latestSource = latestRoom ? this.repos.rooms.getTitleSource(task.roomId) : undefined;
+              if (latestRoom && (latestSource === 'default' || latestSource === 'first_message')) {
+                const updatedRoom = this.repos.rooms.update(
+                  task.roomId,
+                  { title },
+                  { titleSource: 'ai' },
+                );
+                if (updatedRoom) {
+                  this.bus.emit(task.roomId, { type: 'room_updated', room: updatedRoom });
+                }
               }
             }
+            this.bus.emit(task.roomId, {
+              type: 'translation_status',
+              roomId: task.roomId,
+              key,
+              target: 'title',
+              status: 'done',
+            });
+          } catch (err) {
+            const errorMsg = err instanceof Error ? err.message : String(err);
+            this.bus.emit(task.roomId, {
+              type: 'translation_status',
+              roomId: task.roomId,
+              key,
+              target: 'title',
+              status: 'error',
+              error: errorMsg.slice(0, 200),
+            });
           }
-          this.bus.emit(task.roomId, {
-            type: 'translation_status',
-            roomId: task.roomId,
-            key,
-            target: 'title',
-            status: 'done',
-          });
-        } catch (err) {
-          const errorMsg = err instanceof Error ? err.message : String(err);
-          this.bus.emit(task.roomId, {
-            type: 'translation_status',
-            roomId: task.roomId,
-            key,
-            target: 'title',
-            status: 'error',
-            error: errorMsg.slice(0, 200),
-          });
+        } finally {
+          this.autoTitleInFlightRooms.delete(task.roomId);
         }
       })();
     };
@@ -1798,7 +1821,7 @@ export class RoomHub {
           }
           if (event.type === 'plan_exited' && event.plan.trim()) {
             const planTranslationPromise = schedulePlanTranslation(event.toolCallId, event.plan);
-            schedulePlanAutoTitle(event.plan, planTranslationPromise);
+            scheduleAutoTitle({ plan: event.plan, waitFor: planTranslationPromise });
           }
 
           if (event.type === 'session_bound') {
@@ -1880,6 +1903,9 @@ export class RoomHub {
                 telemetry: finalTelemetry,
                 finishedAt: now,
               });
+              if (!signal.aborted && !titleTriggeredForTask && handle!.createdMessageIds.length > 0) {
+                scheduleAutoTitle({ allowWithoutPlan: true });
+              }
               return;
             }
 
@@ -1905,6 +1931,17 @@ export class RoomHub {
             this.repos.rooms.touch(task.roomId);
             this.bus.emit(task.roomId, { type: 'message_created', message: assistantMsg });
             scheduleMissingReasoningTranslations(assistantMsg);
+            if (
+              !signal.aborted
+              && !titleTriggeredForTask
+              && (
+                finalText.trim().length > 0
+                || Boolean(assistantMsg.questions?.questions.length)
+                || postArtifactIds.length > 0
+              )
+            ) {
+              scheduleAutoTitle({ allowWithoutPlan: true });
+            }
             updateTaskStatus({
               status: 'completed',
               summary: finalText.slice(0, 200),

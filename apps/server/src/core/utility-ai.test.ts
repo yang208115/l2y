@@ -957,3 +957,122 @@ test('Utility AI hardens reasoning/plan translation against preambles, wrong tas
   assert.equal(calls[7].instructions, UTILITY_PLAN_SHARED_INSTRUCTIONS);
   assert.equal(calls[7].prompt.startsWith(formatPlanPrefix(planInput)), true);
 });
+
+test('RoomHub auto-generates room title for Codex, Personal, and Agy non-plan Q&A turns without double-triggering or overwriting', async (t) => {
+  const titlePrompts: string[] = [];
+  let titleSeq = 0;
+  const { repos, bus, adapters, hub, workspacePath } = createHarness(t, {
+    resolveModel: () => new MockLanguageModelV4({ modelId: 'mock-utility' }),
+    streamText: (opts) => {
+      const prompt = String((opts.messages?.[0] as { content?: unknown })?.content ?? '');
+      titlePrompts.push(prompt);
+      const seq = ++titleSeq;
+      return {
+        fullStream: (async function* () {
+          yield { type: 'text-delta', id: `title-${seq}`, text: `AI生成标题-${seq}` };
+        })(),
+      };
+    },
+  });
+
+  repos.settings.setMany({
+    openaiApiKey: 'sk-test-key',
+    utilityAiProvider: 'openai-compatible',
+    utilityAiModel: 'fast-mini',
+    utilityAiTranslateReasoning: '0',
+    utilityAiTranslatePlan: '0',
+    utilityAiAutoTitleOnPlan: '1',
+  });
+
+  adapters.register({
+    kind: 'codex',
+    healthCheck: async () => ({ kind: 'codex', ok: true }),
+    run: async (ctx) => {
+      if (ctx.task.prompt.trim() === '/status') {
+        ctx.emit({ type: 'completed', finalText: '### Codex Status\n- ready' });
+        return;
+      }
+      if (ctx.task.prompt.includes('提问')) {
+        ctx.emit({
+          type: 'questions_asked',
+          prompt: {
+            toolCallId: 'q_codex_1',
+            questions: [{ question: '需要修改前端还是后端？', options: ['前端', '后端'], isMultiSelect: false }],
+          },
+        });
+        ctx.emit({ type: 'completed', finalText: '' });
+        return;
+      }
+      ctx.emit({ type: 'completed', finalText: 'Codex 已评估插件架构方案并输出草案。' });
+    },
+    cancel: async () => {},
+  });
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    run: async (ctx) => {
+      if (ctx.task.prompt.includes('出计划')) {
+        ctx.emit({ type: 'plan_exited', toolCallId: 'p_agy_once', plan: '# Plan: Only Once' });
+        ctx.emit({ type: 'completed', finalText: '已附上计划' });
+        return;
+      }
+      ctx.emit({ type: 'completed', finalText: 'Agy 直接回答：不改代码，定位是相对路径解析问题。' });
+    },
+    cancel: async () => {},
+  });
+
+  // 1. Codex normal turn triggers auto-title once and includes Codex reply in prompt; second turn does not overwrite.
+  const codexRoom = repos.rooms.create({ title: '新对话', workspacePath, participants: ['codex'] }, 'default-personal');
+  hub.dispatchMessage(codexRoom.id, { content: '@codex 看看可不可以做插件设计', targetAgent: 'codex', inputArtifactIds: [] });
+  while (repos.rooms.getTitleSource(codexRoom.id) !== 'ai') {
+    await delay(15);
+  }
+  assert.equal(repos.rooms.getById(codexRoom.id)?.title, 'AI生成标题-1');
+  assert.equal(titlePrompts.length, 1);
+  assert.match(titlePrompts[0], /Codex 已评估插件架构方案并输出草案/);
+
+  hub.dispatchMessage(codexRoom.id, { content: '@codex 第二轮追问', targetAgent: 'codex', inputArtifactIds: [] });
+  await delay(60);
+  assert.equal(titlePrompts.length, 1);
+  assert.equal(repos.rooms.getById(codexRoom.id)?.title, 'AI生成标题-1');
+
+  // 2. Agy pure Q&A turn without plan_exited triggers auto-title.
+  const agyQaRoom = repos.rooms.create({ title: '新对话', workspacePath, participants: ['agy'] }, 'default-personal');
+  hub.dispatchMessage(agyQaRoom.id, { content: '@agy 为什么不能侧边栏预览', targetAgent: 'agy', inputArtifactIds: [] });
+  while (repos.rooms.getTitleSource(agyQaRoom.id) !== 'ai') {
+    await delay(15);
+  }
+  assert.equal(repos.rooms.getById(agyQaRoom.id)?.title, 'AI生成标题-2');
+  assert.equal(titlePrompts.length, 2);
+  assert.match(titlePrompts[1], /Agy 直接回答：不改代码/);
+
+  // 3. Housekeeping /status does NOT consume auto-title; subsequent real question DOES trigger it.
+  const slashRoom = repos.rooms.create({ title: '新对话', workspacePath, participants: ['codex'] }, 'default-personal');
+  const slashEvents: RoomStreamEvent[] = [];
+  bus.subscribe(slashRoom.id, (evt) => slashEvents.push(evt));
+  hub.dispatchMessage(slashRoom.id, { content: '/status', targetAgent: 'codex', inputArtifactIds: [] });
+  while (!slashEvents.some((e) => e.type === 'task_updated' && e.task.status === 'completed')) {
+    await delay(15);
+  }
+  await delay(50);
+  assert.equal(titlePrompts.length, 2);
+  assert.equal(repos.rooms.getTitleSource(slashRoom.id), 'first_message');
+
+  hub.dispatchMessage(slashRoom.id, { content: '提问确认改造方向', targetAgent: 'codex', inputArtifactIds: [] });
+  while (repos.rooms.getTitleSource(slashRoom.id) !== 'ai') {
+    await delay(15);
+  }
+  assert.equal(titlePrompts.length, 3);
+  assert.match(titlePrompts[2], /需要修改前端还是后端/);
+
+  // 4. Agy turn WITH plan_exited triggers auto-title ONLY once (does not double-trigger on completed).
+  const agyPlanRoom = repos.rooms.create({ title: '新对话', workspacePath, participants: ['agy'] }, 'default-personal');
+  hub.dispatchMessage(agyPlanRoom.id, { content: '@agy 出计划', targetAgent: 'agy', inputArtifactIds: [] });
+  while (repos.rooms.getTitleSource(agyPlanRoom.id) !== 'ai') {
+    await delay(15);
+  }
+  await delay(50);
+  assert.equal(titlePrompts.length, 4);
+  assert.match(titlePrompts[3], /# Plan: Only Once/);
+});

@@ -559,17 +559,17 @@ export function UtilityAiSettingsPanel({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--ink-primary)]">
                 <Sparkles size={13} className="text-[var(--accent)]" aria-hidden="true" />
-                <span>Agy 输出计划后自动生成会话标题</span>
+                <span>自动生成会话标题</span>
               </div>
               <div className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-                Agy 产出计划后，自动将历史对话上下文 + 当前指令 + 计划传给辅助 AI 提炼会话标题（不会覆盖手动重命名的标题）。
+                Agy 输出计划后，或任意智能体（Personal / Codex / Agy）完成首轮有效回复后，自动将对话上下文传给辅助 AI 提炼会话标题（不会覆盖手动重命名的标题）。
               </div>
             </div>
             <input
               type="checkbox"
               role="switch"
               className="toggle-switch mt-0.5 shrink-0"
-              aria-label="Agy 输出计划后自动生成会话标题"
+              aria-label="自动生成会话标题"
               disabled={!status || togglingKey === 'autoTitleOnPlan'}
               checked={Boolean(status?.autoTitleOnPlan)}
               onChange={(e) => void handleToggle('autoTitleOnPlan', e.target.checked)}

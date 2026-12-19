@@ -625,7 +625,10 @@ export function buildTitleContextPrompt(params: {
 
   let budget = 4000;
   for (const msg of selected) {
-    const body = msg.content.trim();
+    let body = msg.content.trim();
+    if (!body && msg.questions?.questions.length) {
+      body = msg.questions.questions.map((q) => q.question.trim()).filter(Boolean).join('；');
+    }
     if (!body) continue;
     const roleLabel =
       msg.senderType === 'user' ? '用户' : msg.senderName || msg.senderType;
