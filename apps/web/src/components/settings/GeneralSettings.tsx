@@ -237,7 +237,7 @@ const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<{
   {
     value: 'ai_guard',
     label: 'AI 安全风控',
-    description: '调用千问决策模型语义评估，低危放行、高危拦截、可疑转人工',
+    description: '千问决策模型初审，低危放行、高危拦截，可疑项由辅助 AI 结合上下文复审后放行或转人工',
     Icon: ShieldAlert,
   },
   {

@@ -22,8 +22,8 @@ const APPROVAL_MODE_OPTIONS: ReadonlyArray<ApprovalModeOption> = [
     value: 'ai_guard',
     label: 'AI 安全风控',
     triggerLabel: 'AI 风控中',
-    description: '调用千问决策模型语义评估，低危放行、高危拦截、可疑转人工',
-    title: '当前为 AI 安全风控（自动放行良性操作，拦截高危，可疑转人工确认），点击切换模式',
+    description: '千问决策模型初审，低危放行、高危拦截，可疑项由辅助 AI 结合上下文复审',
+    title: '当前为 AI 安全风控（千问决策模型初审，可疑项由辅助 AI 结合上下文复审后放行或转人工），点击切换模式',
   },
   {
     value: 'auto',

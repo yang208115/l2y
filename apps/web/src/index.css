@@ -3089,6 +3089,9 @@
 }
 
 .approval-safety-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 6px 10px;
   border-radius: 8px;
   font-size: 12px;
@@ -3102,6 +3105,16 @@
   background: var(--warn-soft);
   color: var(--warn);
   border-color: var(--warn-border);
+}
+
+.approval-safety-review {
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  font-size: 11.5px;
+}
+
+.approval-safety-review[data-failed="true"] {
+  color: var(--warn);
 }
 
 .approval-card pre {

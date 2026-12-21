@@ -83,6 +83,12 @@ export function ApprovalBanner({
       <div className="approval-stack">
         {approvals.map((item) => {
           const guard = readSafetyGuardVerdict(item.payload);
+          const review =
+            guard?.utilityReview
+            && typeof guard.utilityReview === 'object'
+            && typeof guard.utilityReview.reason === 'string'
+              ? guard.utilityReview
+              : undefined;
           return (
           <section key={item.id} className="approval-card">
             <div className="approval-card-head">
@@ -100,6 +106,13 @@ export function ApprovalBanner({
                   {guard.riskLevelScore !== undefined ? ` · 风险 ${guard.riskLevelScore.toFixed(2)}/3` : ''}
                   {` · ${guard.reason}`}
                 </span>
+                {review && (
+                  <span className="approval-safety-review" data-failed={review.failed ? 'true' : 'false'}>
+                    {review.failed
+                      ? `辅助 AI 复审未通过${review.model ? ` (${review.model})` : ''} · ${review.reason}`
+                      : `辅助 AI 复审${review.model ? ` (${review.model})` : ''} · 仍建议确认：${review.reason}`}
+                  </span>
+                )}
               </div>
             )}
             {item.description && (

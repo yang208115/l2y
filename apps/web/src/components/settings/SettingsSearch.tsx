@@ -130,6 +130,7 @@ export function SettingsSearch({
       if (utilityAiStatus.translateReasoning) enabled.push('思考翻译');
       if (utilityAiStatus.translatePlan) enabled.push('计划翻译');
       if (utilityAiStatus.autoTitleOnPlan) enabled.push('自动生成标题');
+      if (utilityAiStatus.safetyGuardAskUserReview) enabled.push('风控复审');
       return `${utilityAiStatus.provider} (${utilityAiStatus.model})${enabled.length ? ` · 已开 ${enabled.join(' / ')}` : ''}`;
     }
     if (entry.id === 'collab-status' && health?.agents) {

@@ -15,6 +15,7 @@ import {
   PlugZap,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -189,7 +190,7 @@ export function UtilityAiSettingsPanel({
   }
 
   async function handleToggle(
-    field: 'translateReasoning' | 'translatePlan' | 'autoTitleOnPlan',
+    field: 'translateReasoning' | 'translatePlan' | 'autoTitleOnPlan' | 'safetyGuardAskUserReview',
     checked: boolean,
   ) {
     if (!status || togglingKey) return;
@@ -218,7 +219,7 @@ export function UtilityAiSettingsPanel({
               </h2>
             </div>
             <p className="mt-1 text-[12.5px] text-[var(--ink-muted)]">
-              配置一个轻量快速的专用模型，用于在后台异步翻译 AI 思考过程与 Agy 输出的计划，并在 Agy 生成计划后结合完整上下文自动提炼会话标题。此处的 API 密钥与 Base URL 也会同步供工作区「AI 安全风控（Qwen decision-model）」复用。
+              配置一个轻量快速的专用模型，用于在后台异步翻译 AI 思考过程与 Agy 输出的计划、在 Agy 生成计划后结合完整上下文自动提炼会话标题，并在「AI 安全风控」转人工确认时结合上下文进行二次复审。此处的 API 密钥与 Base URL 也会同步供工作区「AI 安全风控（Qwen decision-model）」复用。
             </p>
           </div>
           <span className={status?.configured ? 'status-pill good' : 'status-pill'}>
@@ -573,6 +574,32 @@ export function UtilityAiSettingsPanel({
               disabled={!status || togglingKey === 'autoTitleOnPlan'}
               checked={Boolean(status?.autoTitleOnPlan)}
               onChange={(e) => void handleToggle('autoTitleOnPlan', e.target.checked)}
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--ink-primary)]">
+                <ShieldCheck size={13} className="text-[var(--accent)]" aria-hidden="true" />
+                <span>AI 风控转人工时自动复审</span>
+              </div>
+              <div className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
+                在「AI 安全风控」模式下，当初审判定需询问用户时，将近期对话、当前计划与命令上下文传给辅助 AI 二次判断；确认安全且符合意图则自动放行，否则附带复审意见弹窗由你确认（高危拦截项仍强制拦截）。
+              </div>
+              {status && !status.configured && status.safetyGuardAskUserReview && (
+                <div className="mt-1 text-[11.5px] text-[var(--warn)]">
+                  需先在上方配置辅助 AI 模型与密钥后生效
+                </div>
+              )}
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              className="toggle-switch mt-0.5 shrink-0"
+              aria-label="AI 风控转人工时自动复审"
+              disabled={!status || togglingKey === 'safetyGuardAskUserReview'}
+              checked={Boolean(status?.safetyGuardAskUserReview)}
+              onChange={(e) => void handleToggle('safetyGuardAskUserReview', e.target.checked)}
             />
           </label>
         </div>

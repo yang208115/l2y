@@ -145,6 +145,17 @@ export const DEFAULT_APPROVAL_MODE = 'manual' as const;
 
 export const SafetyGuardActionSchema = z.enum(['allow', 'ask_user', 'block']);
 
+export const SafetyGuardUtilityReviewDecisionSchema = z.enum(['allow', 'ask_user']);
+
+export const SafetyGuardUtilityReviewSchema = z.object({
+  decision: SafetyGuardUtilityReviewDecisionSchema,
+  reason: z.string(),
+  model: z.string().optional(),
+  provider: ProviderKindSchema.optional(),
+  latencyMs: z.number().nonnegative().default(0),
+  failed: z.boolean().default(false),
+});
+
 export const SafetyGuardVerdictSchema = z.object({
   action: SafetyGuardActionSchema,
   reason: z.string(),
@@ -158,6 +169,7 @@ export const SafetyGuardVerdictSchema = z.object({
   inputTokens: z.number().int().nonnegative().default(0),
   latencyMs: z.number().nonnegative().default(0),
   requestId: z.string().optional(),
+  utilityReview: SafetyGuardUtilityReviewSchema.optional(),
 });
 
 export const RoomSchema = z.object({
@@ -254,6 +266,7 @@ export const UtilityAiSettingsStatusSchema = z.object({
   translateReasoning: z.boolean(),
   translatePlan: z.boolean(),
   autoTitleOnPlan: z.boolean(),
+  safetyGuardAskUserReview: z.boolean(),
   safetyGuardReady: z.boolean().optional(),
 });
 
@@ -266,6 +279,7 @@ export const UpdateUtilityAiSettingsInputSchema = z.strictObject({
   translateReasoning: z.boolean().optional(),
   translatePlan: z.boolean().optional(),
   autoTitleOnPlan: z.boolean().optional(),
+  safetyGuardAskUserReview: z.boolean().optional(),
 });
 
 export const UtilityAiModelsRequestSchema = z.object({

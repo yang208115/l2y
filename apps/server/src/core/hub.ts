@@ -59,7 +59,7 @@ import {
 } from './collab/handoff-guard.js';
 import type { RoomEventBus } from './events.js';
 import { resolveMaxHandoffs } from './provider-settings.js';
-import type { SafetyGuardService } from './safety-engine.js';
+import { extractSafetyTarget, type SafetyGuardService } from './safety-engine.js';
 import { TaskTelemetryTracker } from './task-telemetry.js';
 import { shouldSkipAutoTranslation, type UtilityAiService } from './utility-ai.js';
 
@@ -187,6 +187,58 @@ function isHousekeepingSlashPrompt(prompt: string): boolean {
   return /^\/(?:status|diff|compact|clear|help|model|models|cost|usage|context)(?:\s|$)/i.test(stripped);
 }
 
+function extractDraftSafetyContext(draft: StreamingDraft): {
+  currentPlan?: string;
+  recentToolCalls: string[];
+  recentAgentContext?: string;
+} {
+  let currentPlan: string | undefined;
+  let lastText: string | undefined;
+  let lastReasoning: string | undefined;
+
+  const segments = draft.segments ?? [];
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (!currentPlan && seg.type === 'plan_exit' && seg.plan.trim()) {
+      currentPlan = seg.plan.trim();
+    } else if (!lastText && seg.type === 'text' && seg.content.trim()) {
+      lastText = seg.content.trim();
+    } else if (!lastReasoning && seg.type === 'reasoning' && seg.content.trim()) {
+      lastReasoning = seg.content.trim();
+    }
+    if (currentPlan && lastText && lastReasoning) break;
+  }
+
+  const recentToolCalls = draft.toolCalls.slice(-6).map((tc) => {
+    const summary = tc.inputSummary ? `: ${tc.inputSummary.slice(0, 120)}` : '';
+    return `[${tc.status}] ${tc.toolName}${summary}`;
+  });
+
+  const contextParts: string[] = [];
+  if (draft.steps?.length) {
+    const stepText = draft.steps
+      .map((s) => `- [${s.status}] ${s.title}`)
+      .join('\n')
+      .slice(0, 400);
+    contextParts.push(`当前步骤：\n${stepText}`);
+  }
+
+  const textBody = lastText ?? (draft.content.trim() || undefined);
+  const reasoningBody = lastReasoning ?? (draft.reasoning.trim() || undefined);
+  const tailPieces: string[] = [];
+  if (reasoningBody) tailPieces.push(`思考：${reasoningBody.slice(-300)}`);
+  if (textBody) tailPieces.push(`输出：${textBody.slice(-350)}`);
+  if (tailPieces.length > 0) {
+    contextParts.push(tailPieces.join('\n'));
+  }
+
+  return {
+    ...(currentPlan ? { currentPlan } : {}),
+    recentToolCalls,
+    ...(contextParts.length > 0 ? { recentAgentContext: contextParts.join('\n\n') } : {}),
+  };
+}
+
 interface PendingExternalWake {
   shareId: string;
   guestId: string;
@@ -231,8 +283,8 @@ export class RoomHub {
     return this.repos.messages
       .listByRoom(roomId)
       .filter((msg) => msg.senderType === 'user' && msg.content.trim())
-      .slice(-2)
-      .map((msg) => msg.content.trim().slice(0, 140));
+      .slice(-4)
+      .map((msg) => msg.content.trim().slice(0, 240));
   }
 
   resolveTargetAgent(content: string, explicitTarget?: AgentKind): AgentKind {
@@ -2259,9 +2311,61 @@ export class RoomHub {
             if (signal.aborted || settled) return false;
 
             const payloadWithGuard = { ...req.payload, _safetyGuard: verdict };
-            requestToGate = { ...req, payload: payloadWithGuard };
+            let effectiveVerdict = verdict;
+            if (
+              verdict.action === 'ask_user'
+              && !verdict.degraded
+              && verdict.topRisk !== 'truncated_code'
+              && this.utilityAi
+            ) {
+              const utilityStatus = this.utilityAi.getStatus();
+              if (utilityStatus.configured && utilityStatus.safetyGuardAskUserReview) {
+                ctx?.emit({
+                  type: 'status',
+                  status: 'running',
+                  detail: `辅助 AI 复审中 · ${req.toolName}`.slice(0, 120),
+                });
+                const target = extractSafetyTarget(req);
+                const draftContext = extractDraftSafetyContext(handle!.draft);
+                const review = await this.utilityAi.reviewSafetyApproval({
+                  agent: req.agent,
+                  toolName: req.toolName,
+                  description: req.description,
+                  code: target.code,
+                  language: target.language,
+                  isShellCommand: target.isShellCommand,
+                  cwd: target.cwd,
+                  targetPath: target.targetPath,
+                  workspacePath: task.workspacePath || activeRoom?.workspacePath || undefined,
+                  roomTitle: activeRoom?.title,
+                  userIntent: task.prompt,
+                  messages: this.repos.messages.listByRoom(task.roomId, 16),
+                  currentPlan: draftContext.currentPlan,
+                  recentAgentContext: draftContext.recentAgentContext,
+                  recentToolCalls: draftContext.recentToolCalls,
+                  primaryVerdict: verdict,
+                  signal,
+                });
+                if (signal.aborted || settled) return false;
+                if (review) {
+                  effectiveVerdict = {
+                    ...verdict,
+                    action: review.decision,
+                    utilityReview: review,
+                    ...(review.decision === 'allow'
+                      ? { reason: `辅助 AI 复审放行：${review.reason}` }
+                      : {}),
+                  };
+                }
+              }
+            }
 
-            if (verdict.action === 'allow') {
+            requestToGate = {
+              ...req,
+              payload: { ...payloadWithGuard, _safetyGuard: effectiveVerdict },
+            };
+
+            if (effectiveVerdict.action === 'allow') {
               this.approvals.autoApprove(requestToGate);
               if (!handle!.pendingApprovals) {
                 ctx?.emit({ type: 'status', status: 'running', detail: undefined });
@@ -2269,7 +2373,7 @@ export class RoomHub {
               return !signal.aborted && !settled;
             }
 
-            if (verdict.action === 'block') {
+            if (effectiveVerdict.action === 'block') {
               this.approvals.autoDeny(requestToGate);
               if (!handle!.pendingApprovals) {
                 ctx?.emit({ type: 'status', status: 'running', detail: undefined });
@@ -2279,12 +2383,21 @@ export class RoomHub {
                 roomId: task.roomId,
                 senderType: 'system',
                 senderName: 'AI 安全风控',
-                content: `已拦截高危工具调用 ${req.toolName}${desc}：${verdict.reason}`,
+                content: `已拦截高危工具调用 ${req.toolName}${desc}：${effectiveVerdict.reason}`,
                 taskId,
                 artifactIds: [],
               });
               this.bus.emit(task.roomId, { type: 'message_created', message: blockMsg });
               return false;
+            }
+
+            const latestRoom = this.repos.rooms.getById(task.roomId);
+            if (latestRoom?.approvalMode === 'auto') {
+              this.approvals.autoApprove(requestToGate);
+              if (!handle!.pendingApprovals) {
+                ctx?.emit({ type: 'status', status: 'running', detail: undefined });
+              }
+              return !signal.aborted && !settled;
             }
           }
 

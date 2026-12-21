@@ -88,6 +88,8 @@ import type {
   SettingValueSourceSchema,
   ReasoningEffortSchema,
   SafetyGuardActionSchema,
+  SafetyGuardUtilityReviewDecisionSchema,
+  SafetyGuardUtilityReviewSchema,
   SafetyGuardVerdictSchema,
   UpdateProfileMemoryConfigInputSchema,
   UpdateProviderSettingsInputSchema,
@@ -246,6 +248,8 @@ export type Artifact = z.infer<typeof ArtifactSchema>;
 export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 export type SafetyGuardAction = z.infer<typeof SafetyGuardActionSchema>;
+export type SafetyGuardUtilityReviewDecision = z.infer<typeof SafetyGuardUtilityReviewDecisionSchema>;
+export type SafetyGuardUtilityReview = z.infer<typeof SafetyGuardUtilityReviewSchema>;
 export type SafetyGuardVerdict = z.infer<typeof SafetyGuardVerdictSchema>;
 export type ResolveApprovalInput = z.infer<typeof ResolveApprovalInputSchema>;
 
