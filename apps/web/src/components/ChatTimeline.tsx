@@ -1025,9 +1025,39 @@ interface Props {
   onAnswerLiveQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
   onRollbackMessage?: (message: ChatMessage) => Promise<void>;
   onEditMessage?: (message: ChatMessage, content: string) => Promise<void>;
+  jumpToTurnRequest?: { turnId: string; seq: number };
   workspacePath?: string;
   persona?: Persona;
   dark: boolean;
+}
+
+function scrollContainerToAsync(
+  scroller: HTMLElement,
+  options: ScrollToOptions,
+): Promise<void> {
+  const result = scroller.scrollTo(options) as unknown;
+  if (result instanceof Promise) {
+    return result as Promise<void>;
+  }
+  if (options.behavior !== 'smooth') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let timeoutId: number | undefined;
+    const finish = () => {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      scroller.removeEventListener('scrollend', finish);
+      scroller.removeEventListener('scroll', onScroll);
+      resolve();
+    };
+    const onScroll = () => {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      timeoutId = window.setTimeout(finish, 100);
+    };
+    scroller.addEventListener('scrollend', finish, { once: true });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    timeoutId = window.setTimeout(finish, 100);
+  });
 }
 
 function checkScrollTargetGroupSupport(): boolean {
@@ -1053,6 +1083,7 @@ export function ChatTimeline({
   onAnswerLiveQuestions,
   onRollbackMessage,
   onEditMessage,
+  jumpToTurnRequest,
   workspacePath,
   persona,
   dark,
@@ -1149,6 +1180,7 @@ export function ChatTimeline({
   const [highlightedTurnId, setHighlightedTurnId] = useState<string | undefined>(undefined);
   const sectionRefs = useRef<Map<string, HTMLElement>>(new Map());
   const highlightTimerRef = useRef<number | undefined>(undefined);
+  const scrollOpIdRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -1267,24 +1299,30 @@ export function ChatTimeline({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }
 
-  const jumpToTurn = useCallback((turnId: string, anchorId: string) => {
+  const jumpToTurn = useCallback(async (turnId: string, anchorId: string) => {
     const el = timelineRef.current;
     const target = sectionRefs.current.get(turnId) ?? document.getElementById(anchorId);
     if (!el || !target) return;
 
+    const opId = ++scrollOpIdRef.current;
     followRef.current = false;
+    setHighlightedTurnId(undefined);
     const targetTop = Math.max(
       0,
       target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 20,
     );
     const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
     setAway(maxScrollTop - targetTop >= 64);
+    setActiveTurnId(turnId);
 
     const reducedMotion =
       typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    el.scrollTo({ top: targetTop, behavior: reducedMotion ? 'auto' : 'smooth' });
+    await scrollContainerToAsync(el, {
+      top: targetTop,
+      behavior: reducedMotion ? 'auto' : 'smooth',
+    });
+    if (opId !== scrollOpIdRef.current) return;
 
-    setActiveTurnId(turnId);
     target.focus({ preventScroll: true });
 
     if (highlightTimerRef.current !== undefined) {
@@ -1296,6 +1334,14 @@ export function ChatTimeline({
       highlightTimerRef.current = undefined;
     }, 1200);
   }, []);
+
+  useEffect(() => {
+    if (!jumpToTurnRequest) return;
+    const found = turns.find((t) => t.id === jumpToTurnRequest.turnId);
+    if (found) {
+      void jumpToTurn(found.id, found.anchorId);
+    }
+  }, [jumpToTurnRequest?.seq, jumpToTurnRequest?.turnId, turns, jumpToTurn]);
 
   return (
     <div className="timeline-wrap" data-has-rail={turns.length > 0 ? 'true' : undefined}>

@@ -18,7 +18,6 @@ import {
   type AgyUsageSnapshot,
   type ApprovalMode,
   type Artifact,
-  type BtwState,
   type CodexCapabilities,
   type CustomAgent,
   type LiveSpeedReading,
@@ -54,7 +53,6 @@ import {
   X,
 } from 'lucide-react';
 import { folderName, formatBytes } from '../format.js';
-import type { ParsedLocalFileUrl } from '../localFileUrl.js';
 import {
   detectActiveSlashInvocation,
   filterAndRankSlashCommands,
@@ -67,9 +65,7 @@ import {
 } from '../slashCommands.js';
 import { AgentModelPicker } from './AgentModelPicker.js';
 import { BrandMark } from './Avatar.js';
-import { BtwCard } from './BtwCard.js';
 import { ContextUsagePopover } from './ContextUsagePopover.js';
-import type { LocalFilePreviewOutcome } from './MarkdownContent.js';
 import { PersonaPicker } from './PersonaPicker.js';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel.js';
 import { ReasoningSlider } from './ReasoningSlider.js';
@@ -94,13 +90,8 @@ interface Props {
   codexCaps?: CodexCapabilities;
   codexLoading?: boolean;
   approvalMode?: ApprovalMode;
-  dark?: boolean;
   onChangeApprovalMode?: (next: ApprovalMode) => Promise<void> | void;
-  btw?: BtwState | null;
   onAskBtw?: (question: string, targetAgent: AgentKind) => Promise<void>;
-  onCancelBtw?: () => Promise<void>;
-  onDismissBtw?: () => Promise<void>;
-  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
   empty: boolean;
   artifacts: Artifact[];
   onSettings: () => void;
@@ -231,13 +222,8 @@ export function MessageComposer({
   codexCaps,
   codexLoading,
   approvalMode = 'manual',
-  dark = false,
   onChangeApprovalMode,
-  btw = null,
   onAskBtw,
-  onCancelBtw,
-  onDismissBtw,
-  onPreviewLocalFile,
   empty,
   artifacts,
   onCancel,
@@ -663,7 +649,7 @@ export function MessageComposer({
         setHint('请在 /btw 后输入想顺便问的问题，例如：/btw 这个接口在哪定义的？');
         return;
       }
-      if (!room || !onAskBtw) {
+      if (!onAskBtw) {
         setHint('请先进入或创建一个会话，再使用 /btw 发起旁路提问');
         return;
       }
@@ -730,17 +716,6 @@ export function MessageComposer({
               )}
             </div>
           </div>
-        )}
-
-        {btw && (
-          <BtwCard
-            btw={btw}
-            dark={dark}
-            workspacePath={workspacePath}
-            onCancel={onCancelBtw}
-            onDismiss={onDismissBtw}
-            onPreviewLocalFile={onPreviewLocalFile}
-          />
         )}
 
         {queuedMessages && queuedMessages.length > 0 && onSendQueuedNow && onEditQueued && onDeleteQueued && (

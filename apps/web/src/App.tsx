@@ -7,6 +7,7 @@ import {
   type AgyUsageSnapshot,
   type ApprovalMode,
   type Artifact,
+  type BtwState,
   type CodexCapabilities,
   type CreateRoomShareInput,
   type CustomAgent,
@@ -51,6 +52,7 @@ import {
   listRoomShares,
   listRooms,
   listWorkspaces,
+  promoteBtw,
   removeWorkspace,
   resolveApproval,
   resumePausedHandoff,
@@ -81,6 +83,7 @@ import { SessionSettingsModal } from './components/SessionSettingsModal.js';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal.js';
 import { Sidebar } from './components/Sidebar.js';
 import { WorkspaceBar, WorkspaceModal } from './components/WorkspaceBar.js';
+import { resolveBtwThreadTitle } from './components/workbench/SideQuestionPane.js';
 import {
   WorkbenchSidebar,
   type WorkbenchOpenRequest,
@@ -137,6 +140,8 @@ interface SessionProps {
   onError: (error: Error) => void;
   onPetSignal: (signal: PetSessionSignal) => void;
   onSend: (input: SendMessageInput, files?: File[]) => Promise<void>;
+  onEnsureRoom: (preferredAgent?: AgentKind) => Promise<Room>;
+  onPromoteRoom: (promoted: Room, preferredAgent?: AgentKind) => void;
   utilityAiConfigured: boolean;
   onGenerateTitle: () => Promise<void>;
   onTranslateMessage: (messageId: string, input: TranslateMessageInput) => Promise<void>;
@@ -144,6 +149,7 @@ interface SessionProps {
   workbenchOpen: boolean;
   workbenchMaximized: boolean;
   onOpenWorkbench: () => void;
+  onExitWorkbenchMaximize: () => void;
   onToggleWorkbench: () => void;
   onToggleWorkbenchMaximize: () => void;
   onOpenShare: () => void;
@@ -193,6 +199,8 @@ function Session({
   onError,
   onPetSignal,
   onSend,
+  onEnsureRoom,
+  onPromoteRoom,
   utilityAiConfigured,
   onGenerateTitle,
   onTranslateMessage,
@@ -200,6 +208,7 @@ function Session({
   workbenchOpen,
   workbenchMaximized,
   onOpenWorkbench,
+  onExitWorkbenchMaximize,
   onToggleWorkbench,
   onToggleWorkbenchMaximize,
   onOpenShare,
@@ -212,7 +221,7 @@ function Session({
     approvals,
     queuedMessages,
     pausedHandoffs,
-    btw,
+    btwThreads,
     refreshPausedHandoffs,
     streaming,
     translationStatuses,
@@ -238,6 +247,7 @@ function Session({
   const [handoffActing, setHandoffActing] = useState(false);
   const [workbenchOpenRequest, setWorkbenchOpenRequest] = useState<WorkbenchOpenRequest | null>(null);
   const workbenchRequestSeqRef = useRef(0);
+  const [jumpToTurnRequest, setJumpToTurnRequest] = useState<{ turnId: string; seq: number }>();
   const [restoreDraft, setRestoreDraft] = useState<{
     id: number;
     content: string;
@@ -249,7 +259,36 @@ function Session({
     setSessionSettingsTarget(null);
     setHandoffActing(false);
     setWorkbenchOpenRequest(null);
+    setJumpToTurnRequest(undefined);
   }, [room?.id]);
+
+  const handleAskBtw = useCallback(
+    async (question: string, targetAgent: AgentKind, threadId?: string): Promise<BtwState> => {
+      try {
+        const targetRoom = room ?? (await onEnsureRoom(targetAgent));
+        const created = await askBtw(targetRoom.id, {
+          question,
+          targetAgent,
+          ...(threadId ? { threadId } : {}),
+        });
+        onOpenWorkbench();
+        if (room && room.id === targetRoom.id) {
+          const seq = ++workbenchRequestSeqRef.current;
+          setWorkbenchOpenRequest({
+            seq,
+            kind: 'btw',
+            btwThreadId: created.id,
+            title: resolveBtwThreadTitle(created),
+          });
+        }
+        return created;
+      } catch (err) {
+        onError(err as Error);
+        throw err;
+      }
+    },
+    [room, onEnsureRoom, onOpenWorkbench, onError],
+  );
 
   useEffect(() => {
     if (shareUpdateSeq > 0) {
@@ -501,6 +540,7 @@ function Session({
           onTranslateDraft={onTranslateDraft}
           onSelectArtifact={setDrawer}
           onPreviewLocalFile={handlePreviewLocalFile}
+          jumpToTurnRequest={jumpToTurnRequest}
           workspacePath={workspacePath}
           onAnswerQuestions={(content, targetAgent) =>
             onSend({ content, targetAgent, inputArtifactIds: [] })
@@ -599,44 +639,10 @@ function Session({
         codexCaps={codexCaps}
         codexLoading={codexLoading}
         approvalMode={approvalMode}
-        dark={dark}
         onChangeApprovalMode={onChangeApprovalMode}
-        btw={btw}
-        onAskBtw={
-          room
-            ? async (question, targetAgent) => {
-                try {
-                  await askBtw(room.id, { question, targetAgent });
-                } catch (err) {
-                  onError(err as Error);
-                  throw err;
-                }
-              }
-            : undefined
-        }
-        onCancelBtw={
-          room
-            ? async () => {
-                try {
-                  await cancelBtw(room.id);
-                } catch (err) {
-                  onError(err as Error);
-                }
-              }
-            : undefined
-        }
-        onDismissBtw={
-          room
-            ? async () => {
-                try {
-                  await dismissBtw(room.id);
-                } catch (err) {
-                  onError(err as Error);
-                }
-              }
-            : undefined
-        }
-        onPreviewLocalFile={handlePreviewLocalFile}
+        onAskBtw={async (question, targetAgent) => {
+          await handleAskBtw(question, targetAgent);
+        }}
         empty={loaded && !messages.length && !streaming}
         artifacts={artifacts}
         onSettings={() => onSettings('Personas')}
@@ -735,17 +741,84 @@ function Session({
         <WorkbenchSidebar
           open={workbenchOpen}
           maximized={workbenchMaximized}
+          room={room}
+          roomId={room?.id}
           workspacePath={workspacePath}
           dark={dark}
           refreshKey={taskUpdateSeq}
           messages={messages}
           streaming={streaming}
           artifacts={artifacts}
+          btwThreads={btwThreads}
+          selectedAgent={effectiveSelectedAgent}
+          persona={persona}
+          agyCaps={agyCaps}
+          codexCaps={codexCaps}
+          liveSpeed={liveSpeed}
+          pluginPanels={pluginPanels}
           openRequest={workbenchOpenRequest}
           onToggleMaximize={onToggleWorkbenchMaximize}
           onClose={onToggleWorkbench}
           onBindWorkspace={onBind}
           onOpenArtifacts={() => setDrawer(true)}
+          onOpenPluginSettings={() => onSettings('Plugins')}
+          onAskBtw={handleAskBtw}
+          onCancelBtw={
+            room
+              ? async (threadId) => {
+                  try {
+                    await cancelBtw(room.id, threadId);
+                  } catch (err) {
+                    onError(err as Error);
+                  }
+                }
+              : undefined
+          }
+          onDismissBtw={
+            room
+              ? async (threadId) => {
+                  try {
+                    await dismissBtw(room.id, threadId);
+                  } catch (err) {
+                    onError(err as Error);
+                  }
+                }
+              : undefined
+          }
+          onPromoteBtw={
+            room
+              ? async (threadId) => {
+                  try {
+                    const targetThread = btwThreads.find((item) => item.id === threadId);
+                    const promoted = await promoteBtw(room.id, threadId);
+                    onPromoteRoom(promoted, targetThread?.agent);
+                  } catch (err) {
+                    onError(err as Error);
+                  }
+                }
+              : undefined
+          }
+          onShowAnchor={(messageId) => {
+            if (workbenchMaximized) {
+              onExitWorkbenchMaximize();
+            }
+            setJumpToTurnRequest((prev) => ({
+              turnId: messageId,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
+          }}
+          onInsertToMainChat={(text, agent) => {
+            if (workbenchMaximized) {
+              onExitWorkbenchMaximize();
+            }
+            onSelectAgent(agent);
+            setRestoreDraft({
+              id: Date.now(),
+              content: text,
+              artifactIds: [],
+            });
+          }}
+          onPreviewLocalFile={handlePreviewLocalFile}
         />
       </div>
 
@@ -1238,6 +1311,52 @@ export default function App() {
     }
   }
 
+  async function ensureDraftRoom(preferredAgent?: AgentKind): Promise<Room> {
+    if (room) return room;
+    clearError();
+    const created = await createRoom({
+      workspacePath: draftWorkspacePath,
+      title: '新对话',
+      defaultPersonaId: draftPersonaId,
+      approvalMode: draftApprovalMode ?? defaultApprovalMode,
+    });
+    setRooms((prev) => [created, ...prev]);
+    if (created.workspacePath) {
+      upsertWorkspaceState({
+        path: created.workspacePath,
+        createdAt: created.createdAt,
+        updatedAt: created.updatedAt,
+      });
+      expandWorkspace(created.workspacePath);
+    }
+    setDraftPersonaId(undefined);
+    setDraftApprovalMode(undefined);
+    const nextAgent = preferredAgent ?? agentBySession[`draft:${draftWorkspacePath}`] ?? 'personal';
+    setSessionAgent(created.id, nextAgent);
+    setActiveId(created.id);
+    return created;
+  }
+
+  function activatePromotedRoom(promoted: Room, preferredAgent?: AgentKind): void {
+    setRooms((prev) =>
+      [promoted, ...prev.filter((r) => r.id !== promoted.id)].sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      ),
+    );
+    if (promoted.workspacePath) {
+      upsertWorkspaceState({
+        path: promoted.workspacePath,
+        createdAt: promoted.createdAt,
+        updatedAt: promoted.updatedAt,
+      });
+      expandWorkspace(promoted.workspacePath);
+    }
+    if (preferredAgent) {
+      setSessionAgent(promoted.id, preferredAgent);
+    }
+    setActiveId(promoted.id);
+  }
+
   async function send(input: SendMessageInput, files: File[] = []) {
     clearError();
     if (room) {
@@ -1620,6 +1739,8 @@ export default function App() {
             onError={report}
             onPetSignal={handlePetSignal}
             onSend={send}
+            onEnsureRoom={ensureDraftRoom}
+            onPromoteRoom={activatePromotedRoom}
             utilityAiConfigured={Boolean(utilityAiStatus?.configured)}
             onGenerateTitle={generateCurrentRoomTitle}
             onTranslateMessage={handleTranslateMessage}
@@ -1627,6 +1748,7 @@ export default function App() {
             workbenchOpen={workbenchOpen}
             workbenchMaximized={workbenchMaximized}
             onOpenWorkbench={openWorkbench}
+            onExitWorkbenchMaximize={() => setWorkbenchMaximized(false)}
             onToggleWorkbench={toggleWorkbench}
             onToggleWorkbenchMaximize={() => setWorkbenchMaximized((prev) => !prev)}
             onOpenShare={() => setShareModalOpen(true)}

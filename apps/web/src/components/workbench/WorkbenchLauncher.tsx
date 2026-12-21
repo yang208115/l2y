@@ -1,40 +1,75 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  BarChart3,
+  Clock,
   File,
   Files,
   FolderOpen,
+  Gauge,
+  MessageSquarePlus,
   MoreVertical,
   Package,
   Search,
+  Sparkles,
   SquareTerminal,
 } from 'lucide-react';
 import { searchWorkbenchFiles } from '../../api/client.js';
 import { FileTypeIcon } from './FileTypeIcon.js';
+import {
+  filterWorkbenchTools,
+  type WorkbenchToolDescriptor,
+  type WorkbenchToolKind,
+} from './registry.js';
 
-export type WorkbenchToolKind = 'review' | 'file' | 'terminal';
+export type { WorkbenchToolKind };
+
+function ToolIcon({
+  icon,
+  size = 16,
+  className,
+}: {
+  icon: WorkbenchToolDescriptor['icon'];
+  size?: number;
+  className?: string;
+}) {
+  switch (icon) {
+    case 'files':
+      return <Files size={size} className={className} />;
+    case 'file':
+      return <File size={size} className={className} />;
+    case 'terminal':
+      return <SquareTerminal size={size} className={className} />;
+    case 'side_question':
+      return <MessageSquarePlus size={size} className={className} />;
+    case 'activity':
+      return <Activity size={size} className={className} />;
+    case 'clock':
+      return <Clock size={size} className={className} />;
+    case 'gauge':
+      return <Gauge size={size} className={className} />;
+    case 'sparkles':
+      return <Sparkles size={size} className={className} />;
+    case 'bar_chart':
+    default:
+      return <BarChart3 size={size} className={className} />;
+  }
+}
 
 interface Props {
   workspacePath: string;
   artifactCount: number;
+  tools: readonly WorkbenchToolDescriptor[];
   onSelectTool: (kind: WorkbenchToolKind) => void;
   onOpenFile: (relPath: string) => void;
   onBindWorkspace: () => void;
   onOpenArtifacts: () => void;
 }
 
-const LAUNCHER_ITEMS: ReadonlyArray<{
-  kind: WorkbenchToolKind;
-  label: string;
-  Icon: typeof Files;
-}> = [
-  { kind: 'review', label: 'Review', Icon: Files },
-  { kind: 'file', label: 'File', Icon: File },
-  { kind: 'terminal', label: 'Terminal', Icon: SquareTerminal },
-];
-
 export function WorkbenchLauncher({
   workspacePath,
   artifactCount,
+  tools,
   onSelectTool,
   onOpenFile,
   onBindWorkspace,
@@ -84,11 +119,9 @@ export function WorkbenchLauncher({
   }, [query, workspacePath]);
 
   const trimmedQuery = query.trim();
-  const visibleItems = trimmedQuery
-    ? LAUNCHER_ITEMS.filter((item) =>
-        item.label.toLowerCase().includes(trimmedQuery.toLowerCase()),
-      )
-    : LAUNCHER_ITEMS;
+  const visibleItems = filterWorkbenchTools(tools, trimmedQuery);
+  const builtinItems = visibleItems.filter((item) => item.source === 'builtin');
+  const pluginItems = visibleItems.filter((item) => item.source === 'plugin');
 
   function handleSubmit() {
     if (!trimmedQuery) return;
@@ -166,17 +199,40 @@ export function WorkbenchLauncher({
         </div>
 
         <nav className="wb-launcher-list" aria-label="Workbench tools">
-          {visibleItems.map(({ kind, label, Icon }) => (
+          {builtinItems.map((item) => (
             <button
-              key={kind}
+              key={item.kind}
               type="button"
               className="wb-launcher-item"
-              onClick={() => onSelectTool(kind)}
+              onClick={() => onSelectTool(item.kind)}
             >
-              <Icon size={16} className="wb-launcher-item-icon" />
-              <span className="flex-1 text-left">{label}</span>
+              <ToolIcon icon={item.icon} size={16} className="wb-launcher-item-icon" />
+              <span className="flex-1 text-left">{item.label}</span>
             </button>
           ))}
+
+          {pluginItems.length > 0 && (
+            <div className="wb-launcher-files">
+              <div className="wb-launcher-section-label">Plugins</div>
+              {pluginItems.map((item) => (
+                <button
+                  key={item.kind}
+                  type="button"
+                  className="wb-launcher-item"
+                  title={item.description}
+                  onClick={() => onSelectTool(item.kind)}
+                >
+                  <ToolIcon icon={item.icon} size={16} className="wb-launcher-item-icon" />
+                  <span className="flex-1 truncate text-left">{item.label}</span>
+                  {item.pluginMeta && (
+                    <span className="wb-launcher-file-path shrink-0">
+                      {item.pluginMeta.pluginName}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
 
           {matchedFiles.length > 0 && (
             <div className="wb-launcher-files">
