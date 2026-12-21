@@ -2,7 +2,7 @@ import type { PetPose } from './sprites.js';
 
 const SIZE = 128;
 const COLUMNS = 7;
-const ROWS = 16;
+const ROWS = 18;
 
 export type CharacterSprite = { size: typeof SIZE } & (
   | { tile: number }
@@ -39,6 +39,7 @@ export const CHARACTER_SPRITES = {
   nanally: posePairs(5),
   lacrimosa: posePairs(6),
   saki: posePairs(7),
+  shiori: posePairs(8),
 } satisfies Record<string, CharacterSprite>;
 
 let sheet: HTMLImageElement | undefined;

@@ -31,6 +31,27 @@ export type SpriteDefinition = CharacterSprite;
 
 export const BUILTIN_SPECIES: ReadonlyArray<BuiltinPetSpecies> = [
   {
+    id: 'shiori',
+    name: '栞',
+    subtitle: 'l2y 看板娘',
+    tagline: '页间中枢的见习管理员，替未完的分支夹好书签',
+    accentColor: '#8ec7e8',
+    chatLines: [
+      '这一页的进度，我替你夹好书签了。',
+      '有新想法的话，夹在旁页记一下？',
+      '先喝口热的，不急着马上合稿。',
+    ],
+    petLines: [
+      '嗯……帽子要歪了。',
+      '谢谢，那我也帮你盯着这间房。',
+      '发夹没弄乱吧？',
+    ],
+    tossLines: [
+      '呀，书签差点飞出去！',
+      '这边也能看见大家的进度。',
+    ],
+  },
+  {
     id: 'furina',
     name: '芙宁娜',
     subtitle: '原神',
@@ -128,7 +149,7 @@ export function isSticker(speciesId: string): boolean {
 }
 
 export function spriteFrameMs(speciesId: string, pose: PetPose, frame: number, preview = false): number {
-  // All 8 character sprites use frame[1] on idle as a short natural eye blink.
+  // All character sprites use frame[1] on idle as a short natural eye blink.
   if (Object.hasOwn(CHARACTER_SPRITES, speciesId) && pose === 'idle') {
     return frame === 0 ? 2600 : 140;
   }

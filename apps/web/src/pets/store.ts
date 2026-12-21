@@ -72,9 +72,9 @@ export const DEFAULT_PETS_SETTINGS: PetsSettings = {
   showVortexOrb: true,
   activePets: [
     {
-      id: 'starter-furina',
-      speciesId: 'furina',
-      name: '芙宁娜',
+      id: 'starter-shiori',
+      speciesId: 'shiori',
+      name: '栞',
     },
     {
       id: 'starter-ema',

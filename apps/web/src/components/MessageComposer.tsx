@@ -63,8 +63,8 @@ import {
   PERSONAL_BUILTIN_COMMANDS,
   skillToSlashCommand,
 } from '../slashCommands.js';
+import shioriWelcomeUrl from '../assets/mascot/shiori-welcome.webp';
 import { AgentModelPicker } from './AgentModelPicker.js';
-import { BrandMark } from './Avatar.js';
 import { ContextUsagePopover } from './ContextUsagePopover.js';
 import { PersonaPicker } from './PersonaPicker.js';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel.js';
@@ -697,23 +697,39 @@ export function MessageComposer({
       <div className="composer-inner">
         {empty && (
           <div className="welcome-hero">
-            <BrandMark size={60} />
-            <h1>{bound ? '工作区已就绪' : '今天想聊点什么？'}</h1>
-            <div className="welcome-sub">
-              {bound && workspacePath ? (
-                <span className="inline-flex items-center gap-1.5 font-mono text-[12.5px] text-[var(--accent-ink)]">
-                  <FolderOpen size={14} />
-                  <span>{folderName(workspacePath)}</span>
-                </span>
-              ) : (
-                <>
-                  <span>正在与 {persona?.name || '个人助手'} 对话</span>
-                  <button type="button" className="welcome-bind-btn" onClick={onBind}>
-                    <FolderPlus size={13} />
-                    <span>绑定本地目录</span>
-                  </button>
-                </>
-              )}
+            <div className="welcome-hero-copy">
+              <h1>{bound ? '工作区已就绪' : '今天想聊点什么？'}</h1>
+              <p className="welcome-mascot-quote">
+                {bound
+                  ? '欢迎回来。这间房的书签都还夹在原处。'
+                  : '欢迎回来。要从某个工作区开始，还是先随便聊聊？'}
+              </p>
+              <div className="welcome-sub">
+                {bound && workspacePath ? (
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[12.5px] text-[var(--accent-ink)]">
+                    <FolderOpen size={14} />
+                    <span>{folderName(workspacePath)}</span>
+                  </span>
+                ) : (
+                  <>
+                    <span>正在与 {persona?.name || '个人助手'} 对话</span>
+                    <button type="button" className="welcome-bind-btn" onClick={onBind}>
+                      <FolderPlus size={13} />
+                      <span>绑定本地目录</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="welcome-hero-figure" aria-hidden="true">
+              <img
+                className="welcome-hero-img"
+                src={shioriWelcomeUrl}
+                alt=""
+                width={640}
+                height={720}
+                decoding="async"
+              />
             </div>
           </div>
         )}

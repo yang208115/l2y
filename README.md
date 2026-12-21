@@ -1,12 +1,36 @@
-<p>
-  <img src="./apps/web/public/favicon.svg" alt="l2y" width="56" height="56" />
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/shiori-readme-hero-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/shiori-readme-hero-light.webp" />
+    <img src="./docs/assets/shiori-readme-hero-light.webp" alt="l2y — 本地优先的个人 AI Agent 工作台与多智能体协作聊天室 · 看板娘 栞 (Shiori)" width="960" />
+  </picture>
 </p>
 
-# l2y
-
-**本地优先（Local-first）的个人 AI Agent 工作台与多智能体协作聊天室。**
+<p align="center">
+  <a href="#核心能力">核心能力</a> ·
+  <a href="#系统架构">系统架构</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#配置与环境变量">配置与环境变量</a> ·
+  <a href="#仓库结构与技术栈">仓库结构</a> ·
+  <a href="#文档索引">文档索引</a>
+</p>
 
 `l2y` 采用 **Hub-and-Spoke** 架构：以本地服务端 `RoomHub` 为统一调度中枢，在 Web 聊天室中统筹你的专属个人助手（`@personal`）、本地 CLI 协作者（`@codex`、`@agy`）、自定义子智能体、MCP 工具以及双形态插件系统，避免外部 CLI 智能体绕过宿主失控互调。所有会话、记忆、产物与配置均持久化在本地 `.l2y/` 目录（SQLite WAL + 文件产物）。
+
+<details>
+  <summary>展开查看看板娘「栞（Shiori）」设定详情与深夜书房主视觉</summary>
+  <br />
+  <p align="center">
+    <img src="./docs/assets/shiori-key-visual.webp" alt="栞（Shiori）— l2y 深夜书房主视觉" width="720" />
+  </p>
+  <p><strong>栞（Shiori）</strong> 是 <code>l2y</code>「页间中枢（RoomHub）」的见习管理员，负责在本地工作区与多房间之间照看协作秩序：</p>
+  <ul>
+    <li><strong>书签检查点与交接锚点</strong>：为跨角色接力（<code>@personal</code> / <code>@codex</code> / <code>@agy</code>）与 <code>/btw</code> 支线夹好浅蓝书签，随时可安稳续接；</li>
+    <li><strong>产物归档与透明留痕</strong>：整理 <code>git diff</code>、命令日志、检查报告与长期记忆，让每一步变化有据可查；</li>
+    <li><strong>守门不越权</strong>：在 <code>ApprovalGate</code> 审批门禁前将影响范围摊开确认，始终把落盘决定权交回给你。</li>
+  </ul>
+  <p>她已内置于 Web 空会话欢迎页，并收录在「设置 → 网页像素伙伴」图鉴首位（默认出场伙伴之一）。高清透明全身立绘见 <a href="./docs/assets/shiori-standing.webp"><code>docs/assets/shiori-standing.webp</code></a>。</p>
+</details>
 
 ## 核心能力
 
