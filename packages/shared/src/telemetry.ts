@@ -3,12 +3,16 @@ import type {
   AgentKind,
   SessionPerformanceStats,
   Task,
+  TaskStepTelemetry,
   TaskTelemetry,
   TokenUsage,
 } from './types.js';
 
 const CJK_CHAR_RE = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 const MS_PER_SECOND = 1000;
+const MIN_STREAM_SPEED_MS = 500;
+const MIN_STREAM_SPEED_TOKENS = 20;
+const MIN_WHOLE_SPEED_MS = 250;
 
 /** Accumulated character-class counts for lossless streaming token estimation across small chunks. */
 export interface StreamCharCounts {
@@ -61,14 +65,16 @@ export function normalizeModelIdentity(label = ''): ModelIdentity {
   const raw = String(label || '').trim();
   if (!raw) return { id: '', effort: '' };
   const effort = raw.match(
-    /\((low|medium|high|xhigh|extra\s+high|max|minimal|thinking)\)|[-_\s](low|medium|high|xhigh|extra\s+high|max|minimal)$/i,
+    /\((low|medium|high|xhigh|extra(?:\s+high)?|max|minimal|thinking)\)|[-_\s](low|medium|high|xhigh|extra(?:\s+high)?|max|minimal)$/i,
   );
-  const depth = (effort?.[1] || effort?.[2] || '').toLowerCase().replace(/^extra\s+high$/, 'xhigh');
+  const depth = (effort?.[1] || effort?.[2] || '')
+    .toLowerCase()
+    .replace(/^extra(?:\s+high)?$/, 'xhigh');
   const orch = raw.match(/^orchestrator(?:\s*\(([^)]+)\)|\s+(.+))?$/i);
   if (orch) {
     const tail = (orch[1] || orch[2] || '')
       .replace(/\([^)]*\)/g, '')
-      .replace(/\s+(low|medium|high|xhigh|extra\s+high|max|minimal|thinking)$/i, '')
+      .replace(/\s+(low|medium|high|xhigh|extra(?:\s+high)?|max|minimal|thinking)$/i, '')
       .trim()
       .toLowerCase();
     if (/claude/i.test(tail)) {
@@ -77,7 +83,7 @@ export function normalizeModelIdentity(label = ''): ModelIdentity {
         .replace(/(claude-(?:opus|sonnet|haiku)-\d+)\.(\d+)/, '$1-$2');
       return { id: `orchestrator-${norm}`, effort: depth };
     }
-    const g4 = tail.match(/(?:gemini[\s-]*4[\s-]*)?(neon|carbon|argon|hydrogen)$/);
+    const g4 = tail.match(/(?:gemini[\s-]*(?:4[\s-]*)?)?(neon|carbon|argon|helium|hydrogen)$/);
     const variant = g4 ? g4[1] : tail.replace(/\s+/g, '-');
     const id = !variant || variant === 'carbon'
       ? 'gemini-pro-orchestrator'
@@ -89,8 +95,11 @@ export function normalizeModelIdentity(label = ''): ModelIdentity {
     .replace(/\([^)]*\)/g, '')
     .trim()
     .replace(/\s+/g, '-')
-    .replace(/-(low|medium|high|xhigh|extra-high|max|minimal)$/, '');
-  id = id.replace(/(claude-(?:opus|sonnet|haiku)-\d+)\.(\d+)/, '$1-$2');
+    .replace(/-(low|medium|high|xhigh|extra-high|extra|max|minimal)$/, '');
+  id = id
+    .replace(/(claude-(?:opus|sonnet|haiku)-\d+)\.(\d+)/, '$1-$2')
+    .replace(/^gemini-(neon|carbon|argon|hydrogen)(?=$|-)/, 'gemini-4-$1')
+    .replace(/^gemini-4-helium(?=$|-)/, 'gemini-helium');
   return { id, effort: depth };
 }
 
@@ -166,17 +175,21 @@ export function resolveRequestSpeed(input: ResolveRequestSpeedInput = {}): Resol
   const bufferedTail = isBufferedTailFlush(outTok, rawStreaming, resolvedDurationMs);
   const isStreamed = Boolean(
     rawStreaming !== undefined
-    && rawStreaming >= 500
-    && outTok >= 20
+    && rawStreaming >= MIN_STREAM_SPEED_MS
+    && outTok >= MIN_STREAM_SPEED_TOKENS
     && !bufferedTail,
   );
   const tpsDurationMs = isStreamed ? rawStreaming : resolvedDurationMs;
+  const canMeasureTps =
+    isStreamed || (tpsDurationMs !== undefined && tpsDurationMs >= MIN_WHOLE_SPEED_MS);
+  const canMeasureWhole =
+    resolvedDurationMs !== undefined && resolvedDurationMs >= MIN_WHOLE_SPEED_MS;
   const tps =
-    outTok > 0 && tpsDurationMs !== undefined && tpsDurationMs > 0
+    outTok > 0 && canMeasureTps && tpsDurationMs !== undefined && tpsDurationMs > 0
       ? Number(((outTok * MS_PER_SECOND) / tpsDurationMs).toFixed(1))
       : undefined;
   const wholeTps =
-    outTok > 0 && resolvedDurationMs !== undefined && resolvedDurationMs > 0
+    outTok > 0 && canMeasureWhole && resolvedDurationMs !== undefined && resolvedDurationMs > 0
       ? Number(((outTok * MS_PER_SECOND) / resolvedDurationMs).toFixed(1))
       : undefined;
   const tpsMode = tps === undefined ? undefined : (isStreamed ? 'stream' : 'whole');
@@ -329,6 +342,7 @@ export function summarizeRequestSpeed(
           ? r.streamingMs
           : fullDuration;
     if (duration === undefined || !(duration > 0) || !Number.isFinite(duration)) continue;
+    if (duration < (isStream ? 50 : MIN_WHOLE_SPEED_MS)) continue;
     const tps = (outTok * MS_PER_SECOND) / duration;
     const wholeTps = fullDuration && fullDuration > 0 ? (outTok * MS_PER_SECOND) / fullDuration : undefined;
     (isStream ? stream : whole).push({
@@ -437,30 +451,28 @@ interface PricingRule {
 }
 
 const PROMO_CUTOFF_DAY = '2026-12-01';
+const GEMINI_3_FLASH_PROMO_CUTOFF_DAY = '2027-01-01';
 
 function fixedPricing(pricing: ModelPricing): (day: string) => ModelPricing {
   return () => pricing;
 }
 
 const PRICING_RULES: readonly PricingRule[] = [
-  // Antigravity Gemini 4 & Partner Claude 5.5 official rates (output includes thinking)
+  // Antigravity Gemini (Neon / Carbon / Argon / Helium / Hydrogen) & Partner Claude 5.5 official rates (output includes thinking)
   {
-    test: (m) => m === 'gemini-4-neon' || m.startsWith('gemini-4-neon-'),
+    test: (m) => /^gemini-(?:4-)?neon(?:$|-)/.test(m),
     resolve: fixedPricing({ input: 3.0, cachedRead: 0.15, cacheWrite: 3.0, output: 15.0 }),
   },
   {
-    test: (m) =>
-      m === 'gemini-4-carbon'
-      || m.startsWith('gemini-4-carbon-')
-      || m === 'gemini-4-argon'
-      || m.startsWith('gemini-4-argon-'),
+    test: (m) => /^gemini-(?:4-)?(?:carbon|argon)(?:$|-)/.test(m),
     resolve: (day) =>
       day < PROMO_CUTOFF_DAY
         ? { input: 2.0, cachedRead: 0.1, cacheWrite: 2.0, output: 10.0 }
         : { input: 4.0, cachedRead: 0.2, cacheWrite: 4.0, output: 20.0 },
   },
   {
-    test: (m) => m === 'gemini-4-hydrogen' || m.startsWith('gemini-4-hydrogen-'),
+    test: (m) =>
+      /^gemini-(?:4-)?(?:helium|hydrogen)(?:$|-)/.test(m) || m === 'gemini-flash-worker-agy',
     resolve: fixedPricing({ input: 1.5, cachedRead: 0.075, cacheWrite: 1.5, output: 7.5 }),
   },
   {
@@ -566,6 +578,13 @@ const PRICING_RULES: readonly PricingRule[] = [
   },
   // Google Gemini 1.5 / 2.x / 3.x family
   {
+    test: (m) => /^gemini-3\.[678]-flash(?=$|-)/.test(m) && !m.includes('flash-lite') && !m.includes('tts'),
+    resolve: (day) =>
+      day < GEMINI_3_FLASH_PROMO_CUTOFF_DAY
+        ? { input: 0.75, cachedRead: 0.075, cacheWrite: 0.75, output: 3.75 }
+        : { input: 1.5, cachedRead: 0.15, cacheWrite: 1.5, output: 7.5 },
+  },
+  {
     test: (m) => m.includes('gemini-2.5-flash-lite') || m.includes('gemini-2.0-flash-lite'),
     resolve: fixedPricing({ input: 0.1, cachedRead: 0.025, cacheWrite: 0.1, output: 0.4 }),
   },
@@ -623,11 +642,14 @@ function normalizeModelForPricing(model?: string, role?: string): string {
   const raw = (model ?? '').trim();
   if (!raw) return '';
   if (/orchestrator/i.test(raw)) {
-    if (role === 'execution' && /^orchestrator\b/i.test(raw)) return 'gemini-4-hydrogen';
+    if (role === 'execution' && /^(?:orchestrator\b|gemini-pro-orchestrator\b)/i.test(raw)) {
+      return 'gemini-4-hydrogen';
+    }
     const claude = raw.match(/claude[\s-]*(opus|sonnet|haiku)[\s-]*(\d+)[.-](\d+)/i);
     if (claude) return `claude-${claude[1].toLowerCase()}-${claude[2]}-${claude[3]}`;
     const gFlash = raw.match(/gemini[\s-]*(\d+(?:\.\d+)?)[\s-]*flash/i);
     if (gFlash) return `gemini-${gFlash[1]}-flash`;
+    if (/helium/i.test(raw)) return 'gemini-helium';
     if (/hydrogen/i.test(raw)) return 'gemini-4-hydrogen';
     if (/neon/i.test(raw)) return 'gemini-4-neon';
     if (/argon/i.test(raw)) return 'gemini-4-argon';
@@ -840,6 +862,20 @@ export function extractTaskPerformanceSamples(
           streamingMs,
           durationMs: step.modelTimeMs,
         });
+        const sanitizedStepTps = isWholeTurnCodex
+          ? resolved.wholeTps
+          : resolved.tps === undefined
+            ? undefined
+            : (step.speedTokPerSec ?? resolved.tps);
+        const sanitizedWholeTps =
+          resolved.wholeTps === undefined
+            ? undefined
+            : (resolved.wholeTps ?? step.wholeSpeedTokPerSec);
+        const sanitizedTpsDurationMs = isWholeTurnCodex
+          ? (resolved.wholeTps !== undefined ? (resolved.durationMs ?? step.modelTimeMs) : undefined)
+          : (sanitizedStepTps !== undefined
+              ? (resolved.tpsDurationMs ?? (step.decodeTimeMs > 0 ? step.decodeTimeMs : undefined))
+              : undefined);
         samples.push({
           timestampMs: step.startedAt,
           turnKey: task.id,
@@ -855,12 +891,12 @@ export function extractTaskPerformanceSamples(
           ...(stepTtftMs !== undefined ? { ttftMs: stepTtftMs } : {}),
           ...(streamingMs !== undefined ? { streamingMs } : {}),
           durationMs: resolved.durationMs ?? step.modelTimeMs,
-          tpsDurationMs: isWholeTurnCodex
-            ? (resolved.durationMs ?? step.modelTimeMs)
-            : (resolved.tpsDurationMs ?? (step.decodeTimeMs > 0 ? step.decodeTimeMs : undefined)),
-          tps: isWholeTurnCodex ? resolved.wholeTps : (step.speedTokPerSec ?? resolved.tps),
-          wholeTps: resolved.wholeTps ?? step.wholeSpeedTokPerSec,
-          tpsMode: isWholeTurnCodex ? (resolved.wholeTps !== undefined ? 'whole' : undefined) : (step.tpsMode ?? resolved.tpsMode),
+          ...(sanitizedTpsDurationMs !== undefined ? { tpsDurationMs: sanitizedTpsDurationMs } : {}),
+          ...(sanitizedStepTps !== undefined ? { tps: sanitizedStepTps } : {}),
+          ...(sanitizedWholeTps !== undefined ? { wholeTps: sanitizedWholeTps } : {}),
+          tpsMode: isWholeTurnCodex
+            ? (resolved.wholeTps !== undefined ? 'whole' : undefined)
+            : (sanitizedStepTps !== undefined ? (step.tpsMode ?? resolved.tpsMode) : undefined),
         });
       }
     } else if (task.usage) {
@@ -879,6 +915,14 @@ export function extractTaskPerformanceSamples(
         streamingMs,
         durationMs: telemetry.modelTimeMs,
       });
+      const sanitizedTaskTps = isWholeTurnCodex
+        ? resolved.wholeTps
+        : resolved.tps === undefined
+          ? undefined
+          : (telemetry.latestSpeedTokPerSec ?? resolved.tps);
+      const sanitizedTaskTpsDurationMs = isWholeTurnCodex
+        ? (resolved.wholeTps !== undefined ? (resolved.durationMs ?? telemetry.modelTimeMs) : undefined)
+        : (sanitizedTaskTps !== undefined ? resolved.tpsDurationMs : undefined);
       samples.push({
         timestampMs: task.startedAt,
         turnKey: task.id,
@@ -892,10 +936,12 @@ export function extractTaskPerformanceSamples(
         ...(fallbackTtftMs !== undefined ? { ttftMs: fallbackTtftMs } : {}),
         ...(streamingMs !== undefined ? { streamingMs } : {}),
         durationMs: resolved.durationMs ?? telemetry.modelTimeMs,
-        tpsDurationMs: isWholeTurnCodex ? (resolved.durationMs ?? telemetry.modelTimeMs) : resolved.tpsDurationMs,
-        tps: isWholeTurnCodex ? resolved.wholeTps : (telemetry.latestSpeedTokPerSec ?? resolved.tps),
+        ...(sanitizedTaskTpsDurationMs !== undefined ? { tpsDurationMs: sanitizedTaskTpsDurationMs } : {}),
+        ...(sanitizedTaskTps !== undefined ? { tps: sanitizedTaskTps } : {}),
         wholeTps: resolved.wholeTps,
-        tpsMode: isWholeTurnCodex ? (resolved.wholeTps !== undefined ? 'whole' : undefined) : resolved.tpsMode,
+        tpsMode: isWholeTurnCodex
+          ? (resolved.wholeTps !== undefined ? 'whole' : undefined)
+          : (sanitizedTaskTps !== undefined ? resolved.tpsMode : undefined),
       });
     }
   }
@@ -1142,6 +1188,156 @@ function accrueLiveDecodeMs(state: LiveStreamSpeedState, now: number): number {
   return state.activeDecodeMs;
 }
 
+export interface SanitizeTaskTelemetryOptions {
+  agent?: AgentKind;
+  usage?: TokenUsage;
+  resolvedModel?: string;
+}
+
+/**
+ * Sanitizes persisted `TaskTelemetry` on read, enforcing Codex whole-turn semantics and
+ * stripping bogus sub-threshold jitter speeds (e.g. 1-200ms inter-event gaps from unclosed
+ * single-frame ACP tool calls or concurrent background usage flushes).
+ */
+export function sanitizeTaskTelemetry(
+  telemetry: TaskTelemetry,
+  options: SanitizeTaskTelemetryOptions = {},
+): TaskTelemetry {
+  const { agent, usage, resolvedModel } = options;
+
+  if (agent === 'codex') {
+    const { firstTokenMs: _droppedFt, ...restTel } = telemetry;
+    const normalizedSteps = telemetry.steps?.map((st): TaskStepTelemetry => {
+      const {
+        firstTokenMs: _stFt,
+        firstTokenAt: _stAt,
+        streamingMs: _stSm,
+        speedTokPerSec: _stSpd,
+        wholeSpeedTokPerSec: _stWhole,
+        tpsMode: _stMode,
+        ...restSt
+      } = st;
+      const stSpeed = resolveRequestSpeed({
+        outputTokens: st.outputTokens,
+        durationMs: st.modelTimeMs,
+      });
+      return {
+        ...restSt,
+        decodeTimeMs: st.modelTimeMs,
+        ...(stSpeed.wholeTps !== undefined
+          ? {
+              speedTokPerSec: stSpeed.wholeTps,
+              wholeSpeedTokPerSec: stSpeed.wholeTps,
+              tpsMode: 'whole' as const,
+            }
+          : {}),
+      };
+    });
+
+    const stepSpeeds = (normalizedSteps ?? [])
+      .map((st) => st.speedTokPerSec)
+      .filter((v): v is number => v !== undefined && Number.isFinite(v) && v > 0);
+    const totalOut =
+      usage?.outputTokens
+      ?? normalizedSteps?.reduce((sum, st) => sum + st.outputTokens, 0)
+      ?? 0;
+    const wholeResolved = resolveRequestSpeed({
+      outputTokens: totalOut,
+      durationMs: telemetry.modelTimeMs,
+    });
+    const latestWhole = stepSpeeds.at(-1) ?? wholeResolved.wholeTps;
+    const peakWhole = stepSpeeds.length > 0 ? Math.max(...stepSpeeds) : wholeResolved.wholeTps;
+    const {
+      peakSpeedTokPerSec: _oldPeak,
+      latestSpeedTokPerSec: _oldLatest,
+      ...baseTel
+    } = restTel;
+
+    return {
+      ...baseTel,
+      ...(resolvedModel && !baseTel.model ? { model: resolvedModel } : {}),
+      decodeTimeMs: telemetry.modelTimeMs,
+      ...(peakWhole !== undefined ? { peakSpeedTokPerSec: peakWhole } : {}),
+      ...(latestWhole !== undefined ? { latestSpeedTokPerSec: latestWhole } : {}),
+      ...(normalizedSteps ? { steps: normalizedSteps } : {}),
+    };
+  }
+
+  if (telemetry.steps && telemetry.steps.length > 0) {
+    const normalizedSteps = telemetry.steps.map((st): TaskStepTelemetry => {
+      const streamingMs =
+        st.streamingMs !== undefined
+          ? st.streamingMs
+          : st.tpsMode === 'whole'
+            ? undefined
+            : st.decodeTimeMs > 0
+              ? st.decodeTimeMs
+              : undefined;
+      const resolved = resolveRequestSpeed({
+        outputTokens: st.outputTokens,
+        ttftMs: st.firstTokenMs,
+        streamingMs,
+        durationMs: st.modelTimeMs,
+      });
+      if (st.isAuxiliary || resolved.tps === undefined) {
+        const {
+          speedTokPerSec: _dropSpd,
+          wholeSpeedTokPerSec: _dropWhole,
+          tpsMode: _dropMode,
+          ...restSt
+        } = st;
+        return restSt;
+      }
+      return {
+        ...st,
+        speedTokPerSec: st.speedTokPerSec ?? resolved.tps,
+        ...(resolved.wholeTps !== undefined || st.wholeSpeedTokPerSec !== undefined
+          ? { wholeSpeedTokPerSec: resolved.wholeTps ?? st.wholeSpeedTokPerSec }
+          : {}),
+        ...(st.tpsMode ?? resolved.tpsMode ? { tpsMode: st.tpsMode ?? resolved.tpsMode } : {}),
+      };
+    });
+
+    const stepSpeeds = normalizedSteps
+      .filter((st) => !st.isAuxiliary)
+      .map((st) => st.speedTokPerSec)
+      .filter((v): v is number => v !== undefined && Number.isFinite(v) && v > 0);
+    const latestSpeed = stepSpeeds.at(-1);
+    const peakSpeed = stepSpeeds.length > 0 ? Math.max(...stepSpeeds) : undefined;
+    const {
+      peakSpeedTokPerSec: _oldPeak,
+      latestSpeedTokPerSec: _oldLatest,
+      ...restTel
+    } = telemetry;
+
+    return {
+      ...restTel,
+      ...(resolvedModel && !restTel.model ? { model: resolvedModel } : {}),
+      ...(peakSpeed !== undefined ? { peakSpeedTokPerSec: peakSpeed } : {}),
+      ...(latestSpeed !== undefined ? { latestSpeedTokPerSec: latestSpeed } : {}),
+      steps: normalizedSteps,
+    };
+  }
+
+  const hasValidSummaryWindow =
+    telemetry.modelTimeMs >= MIN_WHOLE_SPEED_MS || telemetry.decodeTimeMs >= MIN_WHOLE_SPEED_MS;
+  if (!hasValidSummaryWindow) {
+    const {
+      peakSpeedTokPerSec: _oldPeak,
+      latestSpeedTokPerSec: _oldLatest,
+      ...restTel
+    } = telemetry;
+    return {
+      ...restTel,
+      ...(resolvedModel && !restTel.model ? { model: resolvedModel } : {}),
+    };
+  }
+
+  return resolvedModel && !telemetry.model
+    ? { ...telemetry, model: resolvedModel }
+    : telemetry;
+}
+
 /** Creates initial live stream speed state when a task starts or reconnects mid-stream. */
 export function createLiveStreamSpeedState(
   taskId: string,
@@ -1153,6 +1349,9 @@ export function createLiveStreamSpeedState(
     runningToolIds?: readonly string[];
   },
 ): LiveStreamSpeedState {
+  const sanitizedInitial = initialTelemetry
+    ? sanitizeTaskTelemetry(initialTelemetry, { agent })
+    : undefined;
   return {
     taskId,
     agent,
@@ -1163,8 +1362,8 @@ export function createLiveStreamSpeedState(
     awaitingNextToken: false,
     activeStepChars: createEmptyCharCounts(),
     activeDecodeMs: 0,
-    settledStepCount: initialTelemetry?.stepCount ?? 0,
-    settledLatestSpeed: initialTelemetry?.latestSpeedTokPerSec,
+    settledStepCount: sanitizedInitial?.stepCount ?? 0,
+    settledLatestSpeed: sanitizedInitial?.latestSpeedTokPerSec,
   };
 }
 
@@ -1223,7 +1422,7 @@ export function advanceLiveStreamSpeedState(
       };
     }
     case 'telemetry_updated': {
-      const settled = event.telemetry;
+      const settled = sanitizeTaskTelemetry(event.telemetry, { agent: state.agent });
       if (settled.stepCount > state.settledStepCount) {
         return {
           ...state,

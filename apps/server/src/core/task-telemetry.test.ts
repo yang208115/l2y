@@ -17,6 +17,7 @@ import {
   normalizeModelIdentity,
   resolveModelPricing,
   resolveRequestSpeed,
+  sanitizeTaskTelemetry,
   summarizeRequestSpeed,
   summarizeTtftValues,
   type PerformanceRequestSample,
@@ -107,11 +108,25 @@ test('resolveModelPricing & estimateApiEquivalentUsd price major models and retu
     cacheWrite: 3.0,
     output: 15.0,
   });
+  assert.deepEqual(resolveModelPricing('Gemini Neon (Extra)', 'google'), {
+    input: 3.0,
+    cachedRead: 0.15,
+    cacheWrite: 3.0,
+    output: 15.0,
+  });
 
-  // Agy Gemini 4 Carbon/Argon promo vs post-2026-12-01 standard pricing + Hydrogen + Claude 5.5 + Orchestrator
+  // Agy Gemini Carbon/Argon (with or without "4") promo vs post-2026-12-01 standard pricing + Helium/Hydrogen + Claude 5.5 + Orchestrator
   assert.deepEqual(
     resolveModelPricing('Gemini 4 Carbon (High)', 'google', { timestampMs: Date.parse('2026-11-20T00:00:00Z') }),
     { input: 2.0, cachedRead: 0.1, cacheWrite: 2.0, output: 10.0 },
+  );
+  assert.deepEqual(
+    resolveModelPricing('Gemini Carbon (High)', 'google', { timestampMs: Date.parse('2026-12-20T00:00:00Z') }),
+    { input: 4.0, cachedRead: 0.2, cacheWrite: 4.0, output: 20.0 },
+  );
+  assert.deepEqual(
+    resolveModelPricing('Gemini Carbon', 'google', { timestampMs: Date.parse('2026-12-20T00:00:00Z') }),
+    { input: 4.0, cachedRead: 0.2, cacheWrite: 4.0, output: 20.0 },
   );
   assert.deepEqual(
     resolveModelPricing('Gemini 4 Argon (High)', 'google', { timestampMs: Date.parse('2026-12-05T00:00:00Z') }),
@@ -123,6 +138,28 @@ test('resolveModelPricing & estimateApiEquivalentUsd price major models and retu
     cacheWrite: 1.5,
     output: 7.5,
   });
+  assert.deepEqual(resolveModelPricing('Gemini Hydrogen (Extra)', 'google'), {
+    input: 1.5,
+    cachedRead: 0.075,
+    cacheWrite: 1.5,
+    output: 7.5,
+  });
+  assert.deepEqual(resolveModelPricing('Gemini Helium (High)', 'google'), {
+    input: 1.5,
+    cachedRead: 0.075,
+    cacheWrite: 1.5,
+    output: 7.5,
+  });
+  assert.deepEqual(resolveModelPricing('Gemini Helium (Orchestrator)', 'google'), {
+    input: 1.5,
+    cachedRead: 0.075,
+    cacheWrite: 1.5,
+    output: 7.5,
+  });
+  assert.deepEqual(
+    resolveModelPricing('Gemini 3.8 Flash (High)', 'google', { timestampMs: Date.parse('2026-12-20T00:00:00Z') }),
+    { input: 0.75, cachedRead: 0.075, cacheWrite: 0.75, output: 3.75 },
+  );
   assert.deepEqual(resolveModelPricing('Claude Opus 5.5 (High)', 'anthropic'), {
     input: 4.0,
     cachedRead: 0.2,
@@ -565,8 +602,13 @@ test('isBufferedTailFlush, resolveRequestSpeed, summarizeRequestSpeed (IQR fence
   assert.equal(genuine.tpsMode, 'stream');
   assert.equal(genuine.tps, 150.0);
 
-  // Model identity keeps effort grouping aligned
+  // Model identity keeps effort grouping aligned across legacy "Gemini 4 *" and current "Gemini *" labels
   assert.equal(normalizeModelIdentity('Gemini 4 Neon (High)').id, 'gemini-4-neon');
+  assert.equal(normalizeModelIdentity('Gemini Neon (Extra)').id, 'gemini-4-neon');
+  assert.equal(normalizeModelIdentity('Gemini Neon (Extra)').effort, 'xhigh');
+  assert.equal(normalizeModelIdentity('Gemini Carbon (High)').id, 'gemini-4-carbon');
+  assert.equal(normalizeModelIdentity('Gemini Helium (High)').id, 'gemini-helium');
+  assert.equal(normalizeModelIdentity('Gemini Helium (Orchestrator)').id, 'gemini-helium');
   assert.equal(normalizeModelIdentity('Orchestrator (Carbon)').id, 'gemini-pro-orchestrator');
 
   // Sustained stream preference + IQR outlier rejection + compaction exclusion
@@ -1027,4 +1069,145 @@ test('readAgyConversationTelemetry & ContextAnalysisService.getEnrichedRoomStats
   assert.equal(stats.totals.performance?.telemetrySource, 'agy_db');
   assert.equal(stats.totals.performance?.turnCount, 2);
   assert.equal(stats.totals.performance?.stepCount, 6);
+});
+
+test('reproduces room 21a16124 74666.7 tok/s spike: guards sub-250ms jitter, concurrent under-tool usage, and sanitizes persisted telemetry on read', (t) => {
+  // 1. Sub-250ms inter-event JSON-RPC gap (224 tokens over 3ms) must NOT fabricate 74666.7 tok/s
+  const jitterResolved = resolveRequestSpeed({ outputTokens: 224, durationMs: 3 });
+  assert.equal(jitterResolved.tps, undefined);
+  assert.equal(jitterResolved.wholeTps, undefined);
+  assert.equal(jitterResolved.tpsMode, undefined);
+
+  // 2. Concurrent usage_updated arriving while a tool is running (with no main-thread tokens)
+  // must NOT use pre-tool idle gap (even >= 250ms) to overwrite latestSpeedTokPerSec
+  const tracker = new TaskTelemetryTracker({ model: 'Gemini Carbon', provider: 'google' });
+  tracker.markStarted(10_000);
+  tracker.markRequestStart(10_000);
+  tracker.onEvent({ type: 'reasoning_delta', delta: 'plan' }, 11_000);
+  tracker.onEvent({ type: 'text_delta', delta: 'reading' }, 15_000);
+  const step1 = tracker.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 26_166, outputTokens: 600, totalTokens: 26_766 } },
+    15_000,
+  );
+  assert.equal(step1?.latestSpeedTokPerSec, 150.0);
+
+  // 400ms serialization gap before long-running tool_start, then background LLM usage arrives mid-tool
+  tracker.onEvent({ type: 'tool_start', toolCallId: 'cmd-long', toolName: 'run_command', input: {} }, 15_400);
+  const midToolSnap = tracker.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 76_000, outputTokens: 1400, totalTokens: 77_400 } },
+    30_000,
+  );
+  assert.equal(midToolSnap?.latestSpeedTokPerSec, 150.0);
+  assert.equal(midToolSnap?.peakSpeedTokPerSec, 150.0);
+  assert.equal(midToolSnap?.steps?.[1]?.speedTokPerSec, undefined);
+  assert.equal(midToolSnap?.steps?.[1]?.isAuxiliary, true);
+
+  // 3. Previously persisted poisoned task telemetry (74666.7 tok/s from room 21a16124) is sanitized on read
+  const poisonedTelemetry: TaskTelemetry = {
+    model: 'Gemini Carbon',
+    provider: 'google',
+    stepCount: 3,
+    modelTimeMs: 19_635,
+    decodeTimeMs: 12_848,
+    toolTimeMs: 1_092_245,
+    firstTokenMs: 6787,
+    peakSpeedTokPerSec: 74_666.7,
+    latestSpeedTokPerSec: 74_666.7,
+    steps: [
+      {
+        stepIndex: 1,
+        startedAt: 1000,
+        firstTokenAt: 7787,
+        finishedAt: 14_653,
+        modelTimeMs: 13_653,
+        decodeTimeMs: 6866,
+        firstTokenMs: 6787,
+        streamingMs: 6866,
+        inputTokens: 26_166,
+        outputTokens: 980,
+        speedTokPerSec: 142.7,
+        wholeSpeedTokPerSec: 71.8,
+        tpsMode: 'stream',
+      },
+      {
+        stepIndex: 2,
+        startedAt: 14_653,
+        finishedAt: 20_632,
+        modelTimeMs: 5979,
+        decodeTimeMs: 5979,
+        inputTokens: 69_657,
+        outputTokens: 315,
+        speedTokPerSec: 52.7,
+        wholeSpeedTokPerSec: 52.7,
+        tpsMode: 'whole',
+      },
+      {
+        stepIndex: 3,
+        startedAt: 20_632,
+        finishedAt: 27_038,
+        modelTimeMs: 3,
+        decodeTimeMs: 3,
+        inputTokens: 76_004,
+        outputTokens: 224,
+        speedTokPerSec: 74_666.7,
+        wholeSpeedTokPerSec: 74_666.7,
+        tpsMode: 'whole',
+      },
+    ],
+  };
+
+  const cleanedTel = sanitizeTaskTelemetry(poisonedTelemetry, { agent: 'agy' });
+  assert.equal(cleanedTel.peakSpeedTokPerSec, 142.7);
+  assert.equal(cleanedTel.latestSpeedTokPerSec, 52.7);
+  assert.equal(cleanedTel.steps?.[2]?.speedTokPerSec, undefined);
+
+  // LiveStreamSpeedState also sanitizes settledLatestSpeed on reconnect or telemetry_updated
+  const liveInit = createLiveStreamSpeedState('t-21a16124', 'agy', 30_000, poisonedTelemetry);
+  assert.equal(computeLiveSpeedReading(liveInit, 30_100)?.speedTokPerSec, 52.7);
+
+  // End-to-end DB + ContextAnalysisService fallback & recentTasks sanitization
+  const { repos } = setupDb(t);
+  const room = repos.rooms.create(
+    {
+      title: 'Room 21a16124 Repro',
+      workspacePath: '/tmp/ws',
+      defaultPersonaId: 'default-personal',
+      participants: ['personal', 'codex', 'agy'],
+    },
+    'default-personal',
+  );
+  repos.tasks.create({
+    id: '9400e04c-6637-4c31-8dd1-4b5461d452aa',
+    roomId: room.id,
+    agent: 'agy',
+    workspacePath: '/tmp/ws',
+    prompt: 'btw应该长这样才对',
+    inputArtifactIds: [],
+    externalSessionId: '22222222-3333-4444-5555-666666666666',
+    usage: {
+      inputTokens: 171_827,
+      outputTokens: 1519,
+      totalTokens: 173_346,
+    },
+    telemetry: poisonedTelemetry,
+    status: 'completed',
+    round: 1,
+    outputArtifactIds: [],
+    startedAt: 1000,
+    finishedAt: 30_000,
+  });
+
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-empty-agy-'));
+  t.after(() => fs.rmSync(emptyDir, { recursive: true, force: true }));
+  const analyzer = new ContextAnalysisService({
+    repos,
+    agyHomeDir: emptyDir,
+  });
+  const roomStats = analyzer.getEnrichedRoomStats(room.id);
+  const agyBucket = roomStats.byAgent.find((a) => a.agent === 'agy')?.performance;
+  assert.equal(agyBucket?.peakRequestSpeedTokPerSec, 142.7);
+  assert.equal(agyBucket?.latestSpeedTokPerSec, 52.7);
+  assert.equal(roomStats.totals.performance?.latestSpeedTokPerSec, 52.7);
+  assert.equal(roomStats.recentTasks[0]?.telemetry?.peakSpeedTokPerSec, 142.7);
+  assert.equal(roomStats.recentTasks[0]?.telemetry?.latestSpeedTokPerSec, 52.7);
 });

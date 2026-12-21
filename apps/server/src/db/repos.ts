@@ -4,6 +4,7 @@ import {
   aggregatePerformanceStats,
   estimateApiEquivalentUsd,
   extractToolInputDetail,
+  sanitizeTaskTelemetry,
   type AcpMessageRecord,
   type AgentHandoff,
   AgentHandoffSchema,
@@ -1872,10 +1873,16 @@ export class TaskRepo {
       .slice(-30)
       .reverse()
       .map((task) => {
+        const sanitizedTelemetry = task.telemetry
+          ? sanitizeTaskTelemetry(task.telemetry, {
+              agent: task.agent,
+              usage: task.usage,
+            })
+          : undefined;
         const estimatedCostUsd = estimateApiEquivalentUsd(
           task.usage,
-          task.telemetry?.model,
-          task.telemetry?.provider,
+          sanitizedTelemetry?.model,
+          sanitizedTelemetry?.provider,
         );
         return {
           taskId: task.id,
@@ -1884,8 +1891,8 @@ export class TaskRepo {
           status: task.status,
           ...(task.externalSessionId ? { externalSessionId: task.externalSessionId } : {}),
           ...(task.usage ? { usage: task.usage } : {}),
-          ...(task.telemetry ? { telemetry: task.telemetry } : {}),
-          ...(task.telemetry?.model ? { model: task.telemetry.model } : {}),
+          ...(sanitizedTelemetry ? { telemetry: sanitizedTelemetry } : {}),
+          ...(sanitizedTelemetry?.model ? { model: sanitizedTelemetry.model } : {}),
           ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
           startedAt: task.startedAt,
           ...(task.finishedAt !== undefined ? { finishedAt: task.finishedAt } : {}),

@@ -6,7 +6,7 @@ import {
   estimateApiEquivalentUsd,
   extractAgyLatestStepCacheFromAcpRecords,
   extractTaskPerformanceSamples,
-  resolveRequestSpeed,
+  sanitizeTaskTelemetry,
   summarizePerformanceFromSamples,
   type AgentContextAnalysis,
   type AgentKind,
@@ -170,7 +170,7 @@ export function resolveModelContextWindow(provider?: ProviderKind, model?: strin
   const m = model?.trim().toLowerCase() ?? '';
   if (m) {
     if (m.includes('gemini-1.5-pro')) return 2_097_152;
-    if (m.includes('gemini-')) return 1_048_576;
+    if (m.includes('gemini-') || m.startsWith('gemini ')) return 1_048_576;
     if (m.includes('gpt-6')) return m.includes('1m') ? 1_000_000 : 353_400;
     if (m.includes('gpt-5.4')) return 1_050_000;
     if (m.includes('gpt-5')) return 400_000;
@@ -1933,56 +1933,13 @@ export class ContextAnalysisService {
         provider = 'openai';
       }
 
-      let normalizedTelemetry = item.telemetry;
-      if (item.agent === 'codex' && item.telemetry) {
-        const { firstTokenMs: _droppedFt, ...restTel } = item.telemetry;
-        const normalizedSteps = item.telemetry.steps?.map((st) => {
-          const {
-            firstTokenMs: _stFt,
-            firstTokenAt: _stAt,
-            streamingMs: _stSm,
-            ...restSt
-          } = st;
-          const stSpeed = resolveRequestSpeed({
-            outputTokens: st.outputTokens,
-            durationMs: st.modelTimeMs,
-          });
-          return {
-            ...restSt,
-            decodeTimeMs: st.modelTimeMs,
-            ...(stSpeed.wholeTps !== undefined
-              ? {
-                  speedTokPerSec: stSpeed.wholeTps,
-                  wholeSpeedTokPerSec: stSpeed.wholeTps,
-                  tpsMode: 'whole' as const,
-                }
-              : {}),
-          };
-        });
-
-        const stepSpeeds = (normalizedSteps ?? [])
-          .map((st) => st.speedTokPerSec)
-          .filter((v): v is number => v !== undefined && Number.isFinite(v) && v > 0);
-        const totalOut =
-          item.usage?.outputTokens
-          ?? normalizedSteps?.reduce((sum, st) => sum + st.outputTokens, 0)
-          ?? 0;
-        const wholeResolved = resolveRequestSpeed({
-          outputTokens: totalOut,
-          durationMs: item.telemetry.modelTimeMs,
-        });
-        const latestWhole = stepSpeeds.at(-1) ?? wholeResolved.wholeTps;
-        const peakWhole = stepSpeeds.length > 0 ? Math.max(...stepSpeeds) : wholeResolved.wholeTps;
-
-        normalizedTelemetry = {
-          ...restTel,
-          ...(resolvedModel && !restTel.model ? { model: resolvedModel } : {}),
-          decodeTimeMs: item.telemetry.modelTimeMs,
-          ...(peakWhole !== undefined ? { peakSpeedTokPerSec: peakWhole } : {}),
-          ...(latestWhole !== undefined ? { latestSpeedTokPerSec: latestWhole } : {}),
-          ...(normalizedSteps ? { steps: normalizedSteps } : {}),
-        };
-      }
+      const normalizedTelemetry = item.telemetry
+        ? sanitizeTaskTelemetry(item.telemetry, {
+            agent: item.agent,
+            usage: item.usage,
+            resolvedModel,
+          })
+        : undefined;
 
       const estimatedCostUsd =
         item.estimatedCostUsd

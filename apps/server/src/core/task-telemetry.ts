@@ -203,20 +203,29 @@ export class TaskTelemetryTracker {
         }
 
         const stepModelMs = Math.max(0, Math.round(this.currentStepModelMs));
+        const isConcurrentUnderTool =
+          (this.runningToolIds.size > 0 || this.pendingApprovals > 0)
+          && this.currentStepFirstTokenAt === undefined;
         const useWholeTurn = this.timingMode === 'whole_turn' || this.hadPostToolModelPhase;
         const stepFirstTokenMs =
-          this.timingMode === 'whole_turn' ? undefined : this.currentStepFirstTokenMs;
+          this.timingMode === 'whole_turn' || isConcurrentUnderTool
+            ? undefined
+            : this.currentStepFirstTokenMs;
         const rawStreamingMs =
-          !useWholeTurn && this.currentStepDecodeMs > 0
+          !useWholeTurn && !isConcurrentUnderTool && this.currentStepDecodeMs > 0
             ? Math.round(this.currentStepDecodeMs)
             : undefined;
-        const speed = resolveRequestSpeed({
-          outputTokens: deltaOutput,
-          ttftMs: stepFirstTokenMs,
-          streamingMs: rawStreamingMs,
-          durationMs: stepModelMs,
-        });
-        const stepDecodeMs = Math.max(0, Math.round(speed.tpsDurationMs ?? stepModelMs));
+        const speed = isConcurrentUnderTool
+          ? { isStreamed: false, bufferedTail: false }
+          : resolveRequestSpeed({
+              outputTokens: deltaOutput,
+              ttftMs: stepFirstTokenMs,
+              streamingMs: rawStreamingMs,
+              durationMs: stepModelMs,
+            });
+        const stepDecodeMs = isConcurrentUnderTool
+          ? 0
+          : Math.max(0, Math.round(speed.tpsDurationMs ?? stepModelMs));
 
         this.totalStepCount += 1;
         this.totalModelTimeMs += stepModelMs;
@@ -233,7 +242,9 @@ export class TaskTelemetryTracker {
         const stepEntry: TaskStepTelemetry = {
           stepIndex: this.totalStepCount,
           startedAt: this.currentStepStartedAt ?? now,
-          ...(this.timingMode !== 'whole_turn' && this.currentStepFirstTokenAt !== undefined
+          ...(this.timingMode !== 'whole_turn'
+          && !isConcurrentUnderTool
+          && this.currentStepFirstTokenAt !== undefined
             ? { firstTokenAt: this.currentStepFirstTokenAt }
             : {}),
           finishedAt: now,
@@ -249,6 +260,7 @@ export class TaskTelemetryTracker {
           ...(speed.tps !== undefined ? { speedTokPerSec: speed.tps } : {}),
           ...(speed.wholeTps !== undefined ? { wholeSpeedTokPerSec: speed.wholeTps } : {}),
           ...(speed.tpsMode !== undefined ? { tpsMode: speed.tpsMode } : {}),
+          ...(isConcurrentUnderTool ? { isAuxiliary: true } : {}),
           ...(this.model ? { model: this.model } : {}),
         };
         this.steps.push(stepEntry);
