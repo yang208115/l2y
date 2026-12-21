@@ -28,13 +28,30 @@ import type {
   ImportMcpJsonInput,
   ImportProfileMemoryInput,
   ImportSkillInput,
+  InstalledPlugin,
+  InstallPluginInput,
   McpServer,
   McpServerTestResult,
   Memory,
   MemoryScope,
   PausedHandoff,
   Persona,
+  PersonalCapabilitiesResponse,
+  PluginConflict,
+  PluginIngressStatus,
+  PluginPreview,
+  PluginRoomEvent,
+  PluginRoomTaskStatsSnapshot,
+  PluginRuntimeLogEntry,
+  PluginRuntimeState,
+  PluginSessionMessage,
+  PluginSessionSummary,
+  PreviewPluginInput,
   ProfileMemoryStatus,
+  ResolvedPluginPanel,
+  TogglePluginActivationInput,
+  UpdatePluginIngressInput,
+  UpdatePluginRuntimeInput,
   ProviderConnectionTestResult,
   ProviderKind,
   ProviderModelOption,
@@ -968,10 +985,232 @@ export async function deleteSkill(id: string): Promise<void> {
   await requestJson<{ ok: boolean }>(`/api/skills/${id}`, { method: 'DELETE' });
 }
 
+// --- Plugins & Personal Capabilities ---
+
+export async function listPlugins(workspacePath?: string): Promise<{
+  plugins: InstalledPlugin[];
+  conflicts: PluginConflict[];
+}> {
+  const qs = workspacePath?.trim()
+    ? `?workspacePath=${encodeURIComponent(workspacePath.trim())}`
+    : '';
+  return requestJson<{ plugins: InstalledPlugin[]; conflicts: PluginConflict[] }>(
+    `/api/plugins${qs}`,
+  );
+}
+
+export async function previewPlugin(input: PreviewPluginInput): Promise<PluginPreview> {
+  return requestJson<PluginPreview>('/api/plugins/preview', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function installPlugin(input: InstallPluginInput): Promise<{
+  plugin: InstalledPlugin;
+  updated: boolean;
+}> {
+  return requestJson<{ plugin: InstalledPlugin; updated: boolean }>('/api/plugins/install', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function setPluginActivation(
+  pluginId: string,
+  input: TogglePluginActivationInput,
+): Promise<InstalledPlugin> {
+  const res = await requestJson<{ plugin: InstalledPlugin }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/activation`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    },
+  );
+  return res.plugin;
+}
+
+export async function uninstallPlugin(pluginId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/plugins/${encodeURIComponent(pluginId)}`, {
+    method: 'DELETE',
+  });
+}
+
+/** Runtime errors arrive with the saved configuration so callers can still refresh their view. */
+export function checkPluginRuntimeResult(plugin: {
+  runtimeState?: Pick<PluginRuntimeState, 'status' | 'lastError'>;
+}): void {
+  if (plugin.runtimeState?.status === 'error') {
+    throw new Error(plugin.runtimeState.lastError || '插件启动失败，请查看运行日志。');
+  }
+}
+
+export async function updatePluginRuntime(
+  pluginId: string,
+  input: UpdatePluginRuntimeInput,
+): Promise<InstalledPlugin> {
+  const res = await requestJson<{ plugin: InstalledPlugin }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/runtime`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    },
+  );
+  return res.plugin;
+}
+
+export async function restartPluginRuntime(pluginId: string): Promise<InstalledPlugin> {
+  const res = await requestJson<{ plugin: InstalledPlugin }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/runtime/restart`,
+    { method: 'POST' },
+  );
+  return res.plugin;
+}
+
+export async function getPluginRuntimeLogs(
+  pluginId: string,
+): Promise<{ state: PluginRuntimeState; logs: PluginRuntimeLogEntry[] }> {
+  return requestJson<{ state: PluginRuntimeState; logs: PluginRuntimeLogEntry[] }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/runtime/logs`,
+  );
+}
+
+export async function getPluginIngress(): Promise<PluginIngressStatus> {
+  const res = await requestJson<{ ingress: PluginIngressStatus }>('/api/plugins/ingress');
+  return res.ingress;
+}
+
+export async function updatePluginIngress(
+  input: UpdatePluginIngressInput,
+): Promise<PluginIngressStatus> {
+  const res = await requestJson<{ ingress: PluginIngressStatus }>('/api/plugins/ingress', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+  return res.ingress;
+}
+
+export async function listPluginSessions(pluginId: string): Promise<PluginSessionSummary[]> {
+  const res = await requestJson<{ sessions: PluginSessionSummary[] }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/runtime/sessions`,
+  );
+  return res.sessions;
+}
+
+export async function getPluginSessionMessages(
+  pluginId: string,
+  sessionKey: string,
+): Promise<PluginSessionMessage[]> {
+  const res = await requestJson<{ messages: PluginSessionMessage[] }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/runtime/sessions/${encodeURIComponent(sessionKey)}`,
+  );
+  return res.messages;
+}
+
+export async function clearPluginSession(pluginId: string, sessionKey: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/runtime/sessions/${encodeURIComponent(sessionKey)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function clearAllPluginSessions(pluginId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/runtime/sessions`,
+    { method: 'DELETE' },
+  );
+}
+
+export function callPluginConsoleApi<T = unknown>(
+  pluginId: string,
+  subPath: string,
+  init?: { method?: string; body?: unknown },
+): Promise<T> {
+  const trimmed = subPath.trim();
+  if (
+    !trimmed.startsWith('/')
+    || trimmed.startsWith('//')
+    || trimmed.includes('..')
+    || trimmed.includes('\\')
+    || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+  ) {
+    return Promise.reject(new Error(`非法的插件控制台路径：${subPath}`));
+  }
+  const method = (init?.method || 'GET').toUpperCase();
+  const hasBody = init?.body !== undefined && method !== 'GET' && method !== 'HEAD';
+  return requestJson<T>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/console-api${trimmed}`,
+    {
+      method,
+      ...(hasBody ? { body: JSON.stringify(init.body) } : {}),
+    },
+  );
+}
+
+export async function getPersonalCapabilities(params?: {
+  workspacePath?: string;
+  personaId?: string;
+}): Promise<PersonalCapabilitiesResponse> {
+  const qs = new URLSearchParams();
+  if (params?.workspacePath?.trim()) qs.set('workspacePath', params.workspacePath.trim());
+  if (params?.personaId?.trim()) qs.set('personaId', params.personaId.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<PersonalCapabilitiesResponse>(`/api/agents/personal/capabilities${suffix}`);
+}
+
+export async function getPluginPanelSnapshot(
+  pluginId: string,
+  panelId: string,
+  roomId: string,
+): Promise<{ panel: ResolvedPluginPanel; snapshot: PluginRoomTaskStatsSnapshot }> {
+  return requestJson<{ panel: ResolvedPluginPanel; snapshot: PluginRoomTaskStatsSnapshot }>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/panels/${encodeURIComponent(panelId)}/rooms/${encodeURIComponent(roomId)}/snapshot`,
+  );
+}
+
+export function subscribePluginPanelEvents(
+  pluginId: string,
+  panelId: string,
+  roomId: string,
+  onEvent: (event: PluginRoomEvent) => void,
+  onError?: (err: Event) => void,
+): () => void {
+  const url = `/api/plugins/${encodeURIComponent(pluginId)}/panels/${encodeURIComponent(panelId)}/rooms/${encodeURIComponent(roomId)}/events`;
+  const source = new EventSource(url);
+  let closed = false;
+  const dispose = () => {
+    if (closed) return;
+    closed = true;
+    source.onerror = null;
+    source.close();
+  };
+  source.addEventListener('plugin_event', (raw) => {
+    if (closed) return;
+    try {
+      const parsed = JSON.parse((raw as MessageEvent).data) as PluginRoomEvent;
+      onEvent(parsed);
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  });
+  source.onerror = (event) => {
+    if (closed) return;
+    // Stop immediately instead of retrying aggressively when revoked/unauthorized.
+    if (source.readyState === EventSource.CLOSED) {
+      dispose();
+    }
+    onError?.(event);
+  };
+  return dispose;
+}
+
 // --- MCP Servers ---
 
-export async function listMcpServers(): Promise<McpServer[]> {
-  const res = await requestJson<{ servers: McpServer[] }>('/api/mcp');
+export async function listMcpServers(workspacePath?: string): Promise<McpServer[]> {
+  const qs = workspacePath?.trim()
+    ? `?workspacePath=${encodeURIComponent(workspacePath.trim())}`
+    : '';
+  const res = await requestJson<{ servers: McpServer[] }>(`/api/mcp${qs}`);
   return res.servers;
 }
 
@@ -1013,8 +1252,11 @@ export async function testMcpServer(id: string, workspacePath?: string): Promise
 
 // --- Custom Agents ---
 
-export async function listCustomAgents(): Promise<CustomAgent[]> {
-  const res = await requestJson<{ agents: CustomAgent[] }>('/api/custom-agents');
+export async function listCustomAgents(workspacePath?: string): Promise<CustomAgent[]> {
+  const qs = workspacePath?.trim()
+    ? `?workspacePath=${encodeURIComponent(workspacePath.trim())}`
+    : '';
+  const res = await requestJson<{ agents: CustomAgent[] }>(`/api/custom-agents${qs}`);
   return res.agents;
 }
 

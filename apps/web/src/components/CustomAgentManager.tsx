@@ -151,9 +151,9 @@ export function CustomAgentManager({
     setError('');
     try {
       const [agentList, skillList, mcpList] = await Promise.all([
-        listCustomAgents(),
+        listCustomAgents(workspacePath || undefined),
         listSkills({ workspacePath: workspacePath || undefined }),
-        listMcpServers(),
+        listMcpServers(workspacePath || undefined),
       ]);
       setAgents(agentList);
       setSkills(skillList);
@@ -698,7 +698,9 @@ export function CustomAgentManager({
           </div>
         ) : (
           <div className="grid gap-2.5">
-            {visibleAgents.map((agent) => (
+            {visibleAgents.map((agent) => {
+            const isPlugin = agent.source === 'plugin';
+            return (
             <section key={agent.id} className="settings-card">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
@@ -710,12 +712,29 @@ export function CustomAgentManager({
                     <code className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-ink)]">
                       @{agent.slug}
                     </code>
+                    {isPlugin && (
+                      <span className="status-pill">插件 · {agent.pluginName ?? agent.pluginId}</span>
+                    )}
                     <span className="status-pill">
-                      {agent.provider && agent.model ? `${agent.provider} · ${agent.model}` : '继承主助手模型'}
+                      {agent.provider && agent.model
+                        ? `${agent.provider} · ${agent.model}`
+                        : agent.modelProfile === 'utility'
+                          ? '辅助 AI 模型档位'
+                          : '继承主助手模型'}
                     </span>
                     <span className="status-pill">{agent.enabledTools.length} 个工具</span>
-                    {!agent.enabled && <span className="status-pill">已停用</span>}
+                    {agent.conflictReason && (
+                      <span className="status-pill text-[var(--danger)]">冲突暂停</span>
+                    )}
+                    {!agent.enabled && !agent.conflictReason && (
+                      <span className="status-pill">已停用</span>
+                    )}
                   </div>
+                  {agent.conflictReason && (
+                    <p className="mt-1 text-[11.5px] text-[var(--danger)]">
+                      {agent.conflictReason}
+                    </p>
+                  )}
                   {agent.description && (
                     <p className="mt-1 text-[12px] text-[var(--ink-secondary)]">
                       {agent.description}
@@ -724,6 +743,10 @@ export function CustomAgentManager({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {isPlugin ? (
+                    <span className="status-pill">由插件管理</span>
+                  ) : (
+                  <>
                   <button
                     type="button"
                     className="btn-secondary px-2 py-1 text-[11.5px]"
@@ -758,10 +781,13 @@ export function CustomAgentManager({
                   >
                     <Trash2 size={13} />
                   </button>
+                  </>
+                  )}
                 </div>
               </div>
             </section>
-          ))}
+            );
+          })}
         </div>
         )
       )}

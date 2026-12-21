@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Cpu,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -32,6 +33,10 @@ interface Props {
   dark: boolean;
   soundEnabled: boolean;
   petsEnabled: boolean;
+  activeView: 'chat' | 'plugin-console';
+  runningRuntimePluginCount: number;
+  hasRuntimePlugins: boolean;
+  onOpenPluginConsole: () => void;
   onToggleWorkspace: (path: string) => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
@@ -259,7 +264,7 @@ export function Sidebar(props: Props) {
       <div className="sidebar-actions">
         <button
           type="button"
-          className={current ? 'new-session-btn' : 'new-session-btn active'}
+          className={current && props.activeView === 'chat' ? 'new-session-btn' : props.activeView === 'chat' ? 'new-session-btn active' : 'new-session-btn'}
           onClick={() => props.onNewChat(activeWorkspacePath)}
         >
           <Plus size={16} />
@@ -276,6 +281,29 @@ export function Sidebar(props: Props) {
           <span>工作区</span>
         </button>
       </div>
+
+      <button
+        type="button"
+        className={props.activeView === 'plugin-console' ? 'sidebar-console-btn active' : 'sidebar-console-btn'}
+        aria-current={props.activeView === 'plugin-console' ? 'page' : undefined}
+        onClick={props.onOpenPluginConsole}
+      >
+        <Cpu size={14} />
+        <span className="truncate">插件控制台</span>
+        {props.hasRuntimePlugins && (
+          <span
+            className={
+              props.runningRuntimePluginCount > 0
+                ? 'sidebar-console-badge running'
+                : 'sidebar-console-badge'
+            }
+          >
+            {props.runningRuntimePluginCount > 0
+              ? `${props.runningRuntimePluginCount} 运行中`
+              : '未运行'}
+          </span>
+        )}
+      </button>
 
       {(rooms.length > 0 || workspaces.length > 0) && (
         <div className="sidebar-search">

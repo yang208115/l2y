@@ -927,6 +927,11 @@ export function MessageComposer({
                               {categoryBadgeLabel(item.category, item.source)}
                             </span>
                           )}
+                          {item.category === 'skill' && item.source?.startsWith('plugin') && (
+                            <span className="composer-autocomplete-badge" data-category="skill">
+                              插件
+                            </span>
+                          )}
                         </span>
                         <span
                           className="min-w-0 flex-1 truncate text-[12px] text-[var(--ink-muted)]"

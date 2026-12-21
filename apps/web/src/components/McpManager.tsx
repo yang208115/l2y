@@ -112,13 +112,13 @@ export function McpManager({
     setLoading(true);
     setError('');
     try {
-      setServers(await listMcpServers());
+      setServers(await listMcpServers(workspacePath || undefined));
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载 MCP 服务列表失败');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [workspacePath]);
 
   useEffect(() => {
     void load();
@@ -613,6 +613,7 @@ export function McpManager({
         ) : (
           <div className="grid gap-2.5">
             {visibleServers.map((server) => {
+            const isPlugin = server.source === 'plugin';
             const testing = Boolean(testingIds[server.id]);
             const testResult = testResults[server.id];
             return (
@@ -624,12 +625,24 @@ export function McpManager({
                         {server.slug}
                       </code>
                       <strong className="text-[13.5px] text-[var(--ink-primary)]">{server.name}</strong>
+                      {isPlugin && (
+                        <span className="status-pill">插件 · {server.pluginName ?? server.pluginId}</span>
+                      )}
                       <span className="status-pill">{server.transport}</span>
                       <span className="status-pill">{APPROVAL_LABELS[server.approvalMode]}</span>
-                      <span className={server.enabled ? 'status-pill good' : 'status-pill'}>
-                        {server.enabled ? '已启用' : '已停用'}
-                      </span>
+                      {server.conflictReason ? (
+                        <span className="status-pill text-[var(--danger)]">冲突暂停</span>
+                      ) : (
+                        <span className={server.enabled ? 'status-pill good' : 'status-pill'}>
+                          {server.enabled ? '已启用' : '已停用'}
+                        </span>
+                      )}
                     </div>
+                    {server.conflictReason && (
+                      <p className="mt-1 text-[11.5px] text-[var(--danger)]">
+                        {server.conflictReason}
+                      </p>
+                    )}
                     <p className="mt-1 truncate text-[12px] text-[var(--ink-muted)]">
                       {server.transport === 'stdio'
                         ? [server.command, ...server.args].filter(Boolean).join(' ')
@@ -643,6 +656,10 @@ export function McpManager({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {isPlugin ? (
+                      <span className="status-pill">由插件管理</span>
+                    ) : (
+                    <>
                     <button
                       type="button"
                       className="btn-secondary px-2 py-1 text-[11.5px]"
@@ -677,6 +694,8 @@ export function McpManager({
                     >
                       <Trash2 size={13} />
                     </button>
+                    </>
+                    )}
                   </div>
                 </div>
 

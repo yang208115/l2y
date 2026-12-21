@@ -21,6 +21,7 @@ import { McpManager } from './McpManager.js';
 import { MemoryManager } from './MemoryManager.js';
 import { Modal } from './Modal.js';
 import { PersonaEditor, type PersonaOptions } from './PersonaEditor.js';
+import { PluginManager } from './PluginManager.js';
 import { SkillManager } from './SkillManager.js';
 import { CollaboratorsPanel, type AgentsHealthState } from './settings/CollaboratorsPanel.js';
 import { GeneralSettings } from './settings/GeneralSettings.js';
@@ -47,6 +48,7 @@ export function SettingsModal({
   onLoadAgyUsage,
   onDeletePersona,
   onExtensionsChanged,
+  onOpenPluginConsole,
   onDefaultPersonaChange,
   defaultApprovalMode,
   safetyGuardReady,
@@ -66,6 +68,7 @@ export function SettingsModal({
   onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
   onDeletePersona?: (id: string, fallbackPersonaId: string) => void;
   onExtensionsChanged?: () => void;
+  onOpenPluginConsole?: (pluginId: string) => void;
   onDefaultPersonaChange?: (personaId: string) => Promise<void> | void;
   defaultApprovalMode?: ApprovalMode;
   safetyGuardReady?: boolean;
@@ -462,6 +465,14 @@ export function SettingsModal({
                   <SkillManager
                     workspacePath={workspacePath}
                     onChanged={onExtensionsChanged}
+                    onSubViewChange={setSubView}
+                  />
+                )}
+                {tab === 'Plugins' && (
+                  <PluginManager
+                    workspacePath={workspacePath}
+                    onChanged={onExtensionsChanged}
+                    onOpenConsole={onOpenPluginConsole}
                     onSubViewChange={setSubView}
                   />
                 )}

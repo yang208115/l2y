@@ -201,3 +201,41 @@ test('parseBtwSubmission and PERSONAL_BUILTIN_COMMANDS handle /btw across agents
   });
   assert.equal(parseBtwSubmission('/plan fix bug', 'agy', true), null);
 });
+
+test('skillToSlashCommand formats plugin skills and matches /<plugin>-<skill> invocations', () => {
+  const pluginSkill: Skill = {
+    id: 'plugin:review:skill:check',
+    slug: 'review-check',
+    name: '改动检查',
+    description: '检查当前改动中的行为回归和缺失测试',
+    content: '只输出评审意见。',
+    scope: 'workspace',
+    workspacePath: '/tmp/ws-a',
+    tags: ['review'],
+    enabled: true,
+    source: 'plugin',
+    pluginId: 'review',
+    pluginName: '代码评审',
+    pluginVersion: '0.1.0',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const cmd = skillToSlashCommand(pluginSkill);
+  assert.equal(cmd.name, 'review-check');
+  assert.equal(cmd.category, 'skill');
+  assert.equal(cmd.source, 'plugin:review');
+  assert.equal(cmd.insertText, '/review-check ');
+
+  const ranked = filterAndRankSlashCommands([cmd], 'review-', '/');
+  assert.deepEqual(ranked.map((c) => c.name), ['review-check']);
+
+  const detected = detectActiveSlashInvocation('/review-check 请评审', 'personal', true, {
+    personal: [...PERSONAL_BUILTIN_COMMANDS, cmd],
+    agy: [],
+    codex: [],
+  });
+  assert.equal(detected?.agent, 'personal');
+  assert.equal(detected?.command.name, 'review-check');
+  assert.equal(detected?.command.source, 'plugin:review');
+});

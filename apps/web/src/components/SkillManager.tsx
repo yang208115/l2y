@@ -92,7 +92,7 @@ export function SkillManager({
   onSubViewChange?: (subView: SettingsSubView | null) => void;
 }) {
   const [skills, setSkills] = useState<Skill[]>([]);
-  const [scopeFilter, setScopeFilter] = useState<'all' | 'global' | 'workspace' | 'filesystem'>('all');
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'global' | 'workspace' | 'filesystem' | 'plugin'>('all');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -260,7 +260,7 @@ export function SkillManager({
   }
 
   async function handleToggleEnabled(skill: Skill) {
-    if (skill.source === 'filesystem') return;
+    if (skill.source === 'filesystem' || skill.source === 'plugin') return;
     setError('');
     try {
       await updateSkill(skill.id, { enabled: !skill.enabled });
@@ -272,7 +272,7 @@ export function SkillManager({
   }
 
   async function handleDelete(skill: Skill) {
-    if (skill.source === 'filesystem') return;
+    if (skill.source === 'filesystem' || skill.source === 'plugin') return;
     setError('');
     try {
       await deleteSkill(skill.id);
@@ -354,11 +354,13 @@ export function SkillManager({
   const globalCount = skills.filter((item) => item.scope === 'global').length;
   const workspaceCount = skills.filter((item) => item.scope === 'workspace').length;
   const filesystemCount = skills.filter((item) => item.source === 'filesystem').length;
+  const pluginCount = skills.filter((item) => item.source === 'plugin').length;
 
   const visibleSkills = skills.filter((item) => {
     if (scopeFilter === 'global') return item.scope === 'global';
     if (scopeFilter === 'workspace') return item.scope === 'workspace';
     if (scopeFilter === 'filesystem') return item.source === 'filesystem';
+    if (scopeFilter === 'plugin') return item.source === 'plugin';
     return true;
   });
 
@@ -390,6 +392,7 @@ export function SkillManager({
                 disabled: !workspacePath,
               },
               { value: 'filesystem', label: '本地发现', count: filesystemCount },
+              { value: 'plugin', label: '插件', count: pluginCount },
             ]}
             actions={
               <>
@@ -658,6 +661,7 @@ export function SkillManager({
           <div className="grid gap-2.5">
             {visibleSkills.map((skill) => {
             const isFs = skill.source === 'filesystem';
+            const isPlugin = skill.source === 'plugin';
             return (
               <section key={skill.id} className="settings-card">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -678,8 +682,23 @@ export function SkillManager({
                           <span>SKILL.md 只读</span>
                         </span>
                       )}
-                      {!skill.enabled && <span className="status-pill">已停用</span>}
+                      {isPlugin && (
+                        <span className="status-pill">
+                          <span>插件 · {skill.pluginName ?? skill.pluginId ?? '未知'}</span>
+                        </span>
+                      )}
+                      {skill.conflictReason && (
+                        <span className="status-pill text-[var(--danger)]">冲突暂停</span>
+                      )}
+                      {!skill.enabled && !skill.conflictReason && (
+                        <span className="status-pill">已停用</span>
+                      )}
                     </div>
+                    {skill.conflictReason && (
+                      <p className="mt-1 text-[11.5px] text-[var(--danger)]">
+                        {skill.conflictReason}
+                      </p>
+                    )}
                     {skill.description && (
                       <p className="mt-1 text-[12px] text-[var(--ink-secondary)]">
                         {skill.description}
@@ -700,7 +719,9 @@ export function SkillManager({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {isFs ? (
+                    {isPlugin ? (
+                      <span className="status-pill">由插件管理</span>
+                    ) : isFs ? (
                       <button
                         type="button"
                         className="btn-secondary px-2 py-1 text-[11.5px]"

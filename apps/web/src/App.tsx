@@ -12,6 +12,7 @@ import {
   type CustomAgent,
   type Persona,
   type ReasoningEffort,
+  type ResolvedPluginPanel,
   type Room,
   type SendMessageInput,
   type Skill,
@@ -40,15 +41,15 @@ import {
   getAgyUsage,
   getCachedAgyUsage,
   getCodexCapabilities,
+  getPersonalCapabilities,
   getSettings,
   getUtilityAiSettings,
   getWorkbenchLocalFile,
   isWorkbenchFilePreviewable,
-  listCustomAgents,
   listPersonas,
+  listPlugins,
   listRoomShares,
   listRooms,
-  listSkills,
   listWorkspaces,
   removeWorkspace,
   resolveApproval,
@@ -75,6 +76,7 @@ import type { LocalFilePreviewOutcome } from './components/MarkdownContent.js';
 import { MessageComposer } from './components/MessageComposer.js';
 import { ConfirmModal } from './components/Modal.js';
 import { PausedHandoffBar } from './components/PausedHandoffBar.js';
+import { PluginConsoleView } from './components/PluginConsoleView.js';
 import { SessionSettingsModal } from './components/SessionSettingsModal.js';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal.js';
 import { Sidebar } from './components/Sidebar.js';
@@ -101,6 +103,8 @@ interface SessionProps {
   defaultPersonaId: string;
   skills: Skill[];
   customAgents: CustomAgent[];
+  pluginPanels: ResolvedPluginPanel[];
+  extensionsRefreshSeq: number;
   selectedAgent: AgentKind;
   hasExplicitAgent: boolean;
   onSelectAgent: (agent: AgentKind) => void;
@@ -155,6 +159,8 @@ function Session({
   defaultPersonaId,
   skills,
   customAgents,
+  pluginPanels,
+  extensionsRefreshSeq,
   selectedAgent,
   hasExplicitAgent,
   onSelectAgent,
@@ -635,7 +641,7 @@ function Session({
         artifacts={artifacts}
         onSettings={() => onSettings('Personas')}
         onOpenSessionSettings={() => setSessionSettingsTarget('stats')}
-        contextRefreshSeq={usageUpdateSeq + messages.length}
+        contextRefreshSeq={usageUpdateSeq + messages.length + extensionsRefreshSeq}
         statsRefreshSeq={usageUpdateSeq + taskUpdateSeq + messages.length}
         liveSpeed={liveSpeed}
         onOpenAgents={() => onSettings('Agents')}
@@ -860,6 +866,8 @@ export default function App() {
   const [defaultId, setDefaultId] = useState('default-personal');
   const [skills, setSkills] = useState<Skill[]>([]);
   const [customAgents, setCustomAgents] = useState<CustomAgent[]>([]);
+  const [pluginPanels, setPluginPanels] = useState<ResolvedPluginPanel[]>([]);
+  const [extensionsRefreshSeq, setExtensionsRefreshSeq] = useState(0);
   const [agentBySession, setAgentBySession] = useState<Record<string, AgentKind>>(readAgentBySession);
   const [agyCaps, setAgyCaps] = useState<AgyCapabilities>();
   const [agyLoading, setAgyLoading] = useState(false);
@@ -886,6 +894,12 @@ export default function App() {
     eventId: 0,
   });
   const [settings, setSettings] = useState<SettingsTab>();
+  const [activeView, setActiveView] = useState<'chat' | 'plugin-console'>('chat');
+  const [consolePluginId, setConsolePluginId] = useState<string | undefined>();
+  const [runtimePluginSummary, setRuntimePluginSummary] = useState<{
+    total: number;
+    running: number;
+  }>({ total: 0, running: 0 });
   const [folder, setFolder] = useState<'workspace' | 'bind'>();
   const [pendingDelete, setPendingDelete] = useState<Room>();
   const [deleting, setDeleting] = useState(false);
@@ -1061,18 +1075,29 @@ export default function App() {
     };
   }, [expandWorkspace, report]);
 
+  const activePersonaId = room?.defaultPersonaId ?? draftPersonaId ?? defaultId;
   const refreshExtensions = useCallback(async () => {
     try {
-      const [skillList, agentList] = await Promise.all([
-        listSkills({ workspacePath: activeWorkspacePath || undefined }),
-        listCustomAgents(),
+      const [capabilities, pluginRes] = await Promise.all([
+        getPersonalCapabilities({
+          workspacePath: activeWorkspacePath || undefined,
+          personaId: activePersonaId || undefined,
+        }),
+        listPlugins(activeWorkspacePath || undefined).catch(() => null),
       ]);
-      setSkills(skillList);
-      setCustomAgents(agentList);
+      setSkills(capabilities.skills);
+      setCustomAgents(capabilities.customAgents);
+      setPluginPanels(capabilities.panels ?? []);
+      if (pluginRes) {
+        const runtimePlugins = pluginRes.plugins.filter((p) => Boolean(p.runtime));
+        const running = runtimePlugins.filter((p) => p.runtimeState?.status === 'running').length;
+        setRuntimePluginSummary({ total: runtimePlugins.length, running });
+      }
+      setExtensionsRefreshSeq((n) => n + 1);
     } catch {
       // Non-fatal background refresh
     }
-  }, [activeWorkspacePath]);
+  }, [activeWorkspacePath, activePersonaId]);
 
   useEffect(() => {
     void refreshExtensions();
@@ -1099,6 +1124,7 @@ export default function App() {
   }, [room?.id, shareRefreshSeq]);
 
   function select(id?: string) {
+    setActiveView('chat');
     setActiveId(id);
     setShareModalOpen(false);
     clearError();
@@ -1112,6 +1138,7 @@ export default function App() {
   }
 
   function startDraft(workspacePath = '') {
+    setActiveView('chat');
     setActiveId(undefined);
     setDraftWorkspacePath(workspacePath);
     setDraftPersonaId(undefined);
@@ -1123,6 +1150,14 @@ export default function App() {
     }
     if (matchMedia('(max-width: 780px)').matches) setCollapsed(true);
   }
+
+  const openPluginConsole = useCallback((pluginId?: string) => {
+    if (pluginId) setConsolePluginId(pluginId);
+    setActiveView('plugin-console');
+    setSettings(undefined);
+    clearError();
+    if (matchMedia('(max-width: 780px)').matches) setCollapsed(true);
+  }, [clearError]);
 
   async function handleCreateShareFromDraft(input: CreateRoomShareInput) {
     clearError();
@@ -1491,6 +1526,10 @@ export default function App() {
             dark={dark}
             soundEnabled={soundEnabled}
             petsEnabled={petsSettings.enabled}
+            activeView={activeView}
+            runningRuntimePluginCount={runtimePluginSummary.running}
+            hasRuntimePlugins={runtimePluginSummary.total > 0}
+            onOpenPluginConsole={() => openPluginConsole()}
             onToggleWorkspace={toggleWorkspace}
             onToggleTheme={toggleTheme}
             onToggleSound={toggleSound}
@@ -1524,60 +1563,77 @@ export default function App() {
           </div>
         )}
 
-        <Session
-          key={room?.id ?? `draft:${draftWorkspacePath}`}
-          room={room}
-          workspacePath={activeWorkspacePath}
-          persona={persona}
-          personas={personas}
-          defaultPersonaId={defaultId}
-          skills={skills}
-          customAgents={customAgents}
-          selectedAgent={selectedAgent}
-          hasExplicitAgent={Boolean(agentBySession[sessionKey])}
-          onSelectAgent={selectAgent}
-          onSelectPersona={selectPersona}
-          agyCaps={agyCaps}
-          agyLoading={agyLoading}
-          agyUsage={agyUsage}
-          agyUsageLoading={agyUsageLoading}
-          agyUsageError={agyUsageError}
-          codexCaps={codex?.caps}
-          codexLoading={codex?.loading}
-          approvalMode={approvalMode}
-          safetyGuardReady={safetyGuardReady}
-          dark={dark}
-          soundEnabled={soundEnabled}
-          collapsed={collapsed}
-          onExpand={() => setCollapsed(false)}
-          onBind={() => setFolder('bind')}
-          onRename={renameCurrentRoom}
-          onUpdateParticipants={updateParticipants}
-          onChangeApprovalMode={changeApprovalMode}
-          onSettings={setSettings}
-          onChangeReasoningEffort={changeReasoningEffort}
-          onLoadAgyModels={loadAgyModels}
-          onUpdateAgyConfig={changeAgyConfig}
-          onLoadAgyUsage={loadAgyUsage}
-          onLoadCodexCapabilities={loadCodexCapabilities}
-          onSelectCodexModel={selectCodexModel}
-          onRoom={replaceRoom}
-          onError={report}
-          onPetSignal={handlePetSignal}
-          onSend={send}
-          utilityAiConfigured={Boolean(utilityAiStatus?.configured)}
-          onGenerateTitle={generateCurrentRoomTitle}
-          onTranslateMessage={handleTranslateMessage}
-          onTranslateDraft={handleTranslateDraft}
-          workbenchOpen={workbenchOpen}
-          workbenchMaximized={workbenchMaximized}
-          onOpenWorkbench={openWorkbench}
-          onToggleWorkbench={toggleWorkbench}
-          onToggleWorkbenchMaximize={() => setWorkbenchMaximized((prev) => !prev)}
-          onOpenShare={() => setShareModalOpen(true)}
-          hasActiveShare={hasActiveShare}
-          onShareUpdate={bumpShareRefresh}
-        />
+        {activeView === 'plugin-console' ? (
+          <PluginConsoleView
+            workspacePath={activeWorkspacePath}
+            personas={personas}
+            dark={dark}
+            collapsed={collapsed}
+            selectedPluginId={consolePluginId}
+            onSelectPlugin={setConsolePluginId}
+            onExpandSidebar={() => setCollapsed(false)}
+            onBackToChat={() => setActiveView('chat')}
+            onOpenPluginSettings={() => setSettings('Plugins')}
+            onExtensionsChanged={() => void refreshExtensions()}
+          />
+        ) : (
+          <Session
+            key={room?.id ?? `draft:${draftWorkspacePath}`}
+            room={room}
+            workspacePath={activeWorkspacePath}
+            persona={persona}
+            personas={personas}
+            defaultPersonaId={defaultId}
+            skills={skills}
+            customAgents={customAgents}
+            pluginPanels={pluginPanels}
+            extensionsRefreshSeq={extensionsRefreshSeq}
+            selectedAgent={selectedAgent}
+            hasExplicitAgent={Boolean(agentBySession[sessionKey])}
+            onSelectAgent={selectAgent}
+            onSelectPersona={selectPersona}
+            agyCaps={agyCaps}
+            agyLoading={agyLoading}
+            agyUsage={agyUsage}
+            agyUsageLoading={agyUsageLoading}
+            agyUsageError={agyUsageError}
+            codexCaps={codex?.caps}
+            codexLoading={codex?.loading}
+            approvalMode={approvalMode}
+            safetyGuardReady={safetyGuardReady}
+            dark={dark}
+            soundEnabled={soundEnabled}
+            collapsed={collapsed}
+            onExpand={() => setCollapsed(false)}
+            onBind={() => setFolder('bind')}
+            onRename={renameCurrentRoom}
+            onUpdateParticipants={updateParticipants}
+            onChangeApprovalMode={changeApprovalMode}
+            onSettings={setSettings}
+            onChangeReasoningEffort={changeReasoningEffort}
+            onLoadAgyModels={loadAgyModels}
+            onUpdateAgyConfig={changeAgyConfig}
+            onLoadAgyUsage={loadAgyUsage}
+            onLoadCodexCapabilities={loadCodexCapabilities}
+            onSelectCodexModel={selectCodexModel}
+            onRoom={replaceRoom}
+            onError={report}
+            onPetSignal={handlePetSignal}
+            onSend={send}
+            utilityAiConfigured={Boolean(utilityAiStatus?.configured)}
+            onGenerateTitle={generateCurrentRoomTitle}
+            onTranslateMessage={handleTranslateMessage}
+            onTranslateDraft={handleTranslateDraft}
+            workbenchOpen={workbenchOpen}
+            workbenchMaximized={workbenchMaximized}
+            onOpenWorkbench={openWorkbench}
+            onToggleWorkbench={toggleWorkbench}
+            onToggleWorkbenchMaximize={() => setWorkbenchMaximized((prev) => !prev)}
+            onOpenShare={() => setShareModalOpen(true)}
+            hasActiveShare={hasActiveShare}
+            onShareUpdate={bumpShareRefresh}
+          />
+        )}
       </main>
 
       {shareModalOpen && (
@@ -1648,6 +1704,7 @@ export default function App() {
             void refreshExtensions();
           }}
           onExtensionsChanged={() => void refreshExtensions()}
+          onOpenPluginConsole={(pluginId) => openPluginConsole(pluginId)}
           onDefaultPersonaChange={changeDefaultPersona}
           defaultApprovalMode={defaultApprovalMode}
           safetyGuardReady={safetyGuardReady}

@@ -4,6 +4,7 @@ import {
   Brain,
   KeyRound,
   Languages,
+  Package,
   Plug,
   SlidersHorizontal,
   Sparkles,
@@ -19,6 +20,7 @@ export const SETTINGS_TABS = [
   'Agents',
   'Collaborators',
   'Skills',
+  'Plugins',
   'MCP',
   'Memory',
 ] as const;
@@ -108,6 +110,12 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         label: '技能',
         description: '管理全局、工作区与本地 SKILL.md 技能目录',
         Icon: Wand2,
+      },
+      {
+        id: 'Plugins',
+        label: '插件',
+        description: '从本地目录安装声明式插件并按工作区启停',
+        Icon: Package,
       },
       {
         id: 'MCP',

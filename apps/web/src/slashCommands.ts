@@ -1,4 +1,10 @@
-import type { AgentKind, AgentSlashCommand, Skill, SlashCommandCategory } from '@l2y/shared';
+import {
+  PERSONAL_BUILTIN_COMMAND_SLUGS,
+  type AgentKind,
+  type AgentSlashCommand,
+  type Skill,
+  type SlashCommandCategory,
+} from '@l2y/shared';
 
 export type ComposerAutocompleteContext =
   | { kind: 'command'; agent: AgentKind; trigger: '/' | '$'; query: string; prefix: string }
@@ -14,11 +20,11 @@ const CATEGORY_PRIORITY: Record<SlashCommandCategory, number> = {
 
 export const PERSONAL_BUILTIN_COMMANDS: readonly AgentSlashCommand[] = [
   {
-    name: 'btw',
+    name: PERSONAL_BUILTIN_COMMAND_SLUGS[0],
     description: 'Ask a side question without interrupting the current task',
     category: 'builtin',
     trigger: '/',
-    insertText: '/btw ',
+    insertText: `/${PERSONAL_BUILTIN_COMMAND_SLUGS[0]} `,
     inputHint: '<question>',
     source: 'l2y-btw',
   },
@@ -115,7 +121,9 @@ export function skillToSlashCommand(skill: Skill): AgentSlashCommand {
     category: 'skill',
     trigger: '/',
     insertText: `/${skill.slug} `,
-    source: skill.source,
+    source: skill.source === 'plugin'
+      ? (skill.pluginId ? `plugin:${skill.pluginId}` : 'plugin')
+      : skill.source,
   };
 }
 

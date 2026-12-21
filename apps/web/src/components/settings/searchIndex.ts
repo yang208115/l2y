@@ -291,6 +291,15 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     kind: 'jump',
   },
   {
+    id: 'extensions-plugins',
+    tab: 'Plugins',
+    categoryLabel: '插件',
+    title: '本地声明式插件',
+    description: '从本地目录预览、安装、按工作区启停或卸载声明式技能插件',
+    keywords: ['插件', 'plugin', 'plugins', '扩展', '安装', '工作区', '冲突'],
+    kind: 'jump',
+  },
+  {
     id: 'memory-manage',
     tab: 'Memory',
     categoryLabel: '长期记忆',
