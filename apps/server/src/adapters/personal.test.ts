@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { convertArrayToReadableStream, MockLanguageModelV4 } from 'ai/test';
-import type { ChatMessage, Persona } from '@l2y/shared';
+import type { AgentEvent, Artifact, ChatMessage, Persona } from '@l2y/shared';
+import type { PersonalRuntimeContextSnapshot } from '../core/context-analysis.js';
 import { ApprovalGate } from '../core/approvals.js';
 import { ArtifactStore } from '../core/artifacts.js';
 import { RoomEventBus } from '../core/events.js';
@@ -2280,5 +2281,489 @@ test('PersonalAgentAdapter emits newSegment when consecutive steps both emit tex
       events.filter((e) => e.type === 'text_delta'),
       [{ type: 'text_delta', delta: 'after tool' }],
     );
+  }
+});
+
+test('steering with image attachment survives retry and delivers inline image exactly once', async (t) => {
+  const { ctx, events } = setup(t);
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+  const imgArtifact: Artifact = {
+    id: 'img-steer-1',
+    roomId: 'room',
+    taskId: 'task',
+    producer: 'user',
+    type: 'uploaded_file',
+    mimeType: 'image/png',
+    title: 'sketch.png',
+    summary: 'PNG image',
+    filePath: path.join(ctx.task.workspacePath, 'sketch.png'),
+    byteSize: pngBytes.byteLength,
+    createdAt: 1,
+  };
+  ctx.artifacts.readBuffer = (art) => (art.id === imgArtifact.id ? pngBytes : undefined);
+
+  let releaseAttempt1!: () => void;
+  let notifyAttempt1Ready!: () => void;
+  const attempt1Ready = new Promise<void>((resolve) => {
+    notifyAttempt1Ready = resolve;
+  });
+  const finish = {
+    type: 'finish' as const,
+    finishReason: { unified: 'stop' as const, raw: 'stop' },
+    usage: {
+      inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 2, text: 2, reasoning: 0 },
+    },
+  };
+
+  let callIdx = 0;
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      const idx = callIdx++;
+      if (idx === 0) {
+        return {
+          stream: new ReadableStream({
+            async start(controller) {
+              controller.enqueue({ type: 'text-start', id: 'img-s1' });
+              controller.enqueue({ type: 'text-delta', id: 'img-s1', delta: 'first' });
+              notifyAttempt1Ready();
+              await new Promise<void>((resolve) => {
+                releaseAttempt1 = resolve;
+              });
+              controller.error(
+                Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+              );
+            },
+          }),
+        };
+      }
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'img-s2' },
+          { type: 'text-delta', id: 'img-s2', delta: 'second' },
+          { type: 'text-end', id: 'img-s2' },
+          finish,
+        ]),
+      };
+    },
+  });
+
+  const adapter = new PersonalAgentAdapter({ resolveModel: () => model, retryBaseDelayMs: 0 });
+  const runPromise = adapter.run(ctx);
+  await attempt1Ready;
+  await t.waitFor(() =>
+    assert.ok(events.some((e) => e.type === 'text_delta' && e.delta === 'first')),
+  );
+
+  const steerRes = await adapter.steer(ctx.task.id, {
+    prompt: '结合这张图',
+    inputArtifacts: [imgArtifact],
+  });
+  assert.equal(steerRes.steered, true);
+  releaseAttempt1();
+  await runPromise;
+
+  assert.equal(await steerRes.delivery, 'delivered');
+  assert.equal(model.doStreamCalls.length, 2);
+  const retryPrompt = model.doStreamCalls[1].prompt;
+  const matchingSteerMsgs = retryPrompt.filter(
+    (msg) => msg.role === 'user' && JSON.stringify(msg.content).includes('结合这张图'),
+  );
+  assert.equal(matchingSteerMsgs.length, 1);
+  const contentParts = Array.isArray(matchingSteerMsgs[0].content) ? matchingSteerMsgs[0].content : [];
+  assert.ok(
+    contentParts.some((part) => part && typeof part === 'object' && 'type' in part && part.type === 'file'),
+    'expected inline image file part in steered user message',
+  );
+  assert.deepEqual(events.at(-1), { type: 'completed', finalText: 'first\n\nsecond' });
+});
+
+test('multi-step tool context snapshot uses pre-step messages before adding step outputTokens', async (t) => {
+  const { ctx } = setup(t, ['read_file']);
+  fs.writeFileSync(path.join(ctx.task.workspacePath, 'note.txt'), 'tiny note', 'utf8');
+  const snapshots: PersonalRuntimeContextSnapshot[] = [];
+
+  const model = new MockLanguageModelV4({
+    doStream: [
+      {
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'huge-0' },
+          { type: 'text-delta', id: 'huge-0', delta: 'A'.repeat(4000) },
+          { type: 'text-end', id: 'huge-0' },
+          {
+            type: 'tool-call',
+            toolName: 'read_file',
+            toolCallId: 'rf-snap',
+            input: JSON.stringify({ path: 'note.txt' }),
+          },
+          {
+            type: 'finish',
+            finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+            usage: {
+              inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 40, text: 40, reasoning: 0 },
+            },
+          },
+        ]),
+      },
+      {
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'final-1' },
+          { type: 'text-delta', id: 'final-1', delta: 'ok' },
+          { type: 'text-end', id: 'final-1' },
+          {
+            type: 'finish',
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 180, noCache: 180, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 30, text: 30, reasoning: 0 },
+            },
+          },
+        ]),
+      },
+    ],
+  });
+
+  await new PersonalAgentAdapter({
+    resolveModel: () => model,
+    onContextSnapshot: (_roomId, snapshot) => snapshots.push(snapshot),
+  }).run(ctx);
+
+  assert.equal(snapshots.length, 2);
+  assert.equal(snapshots[0].usedTokens, 140);
+  assert.equal(snapshots[1].usedTokens, 210);
+  const sum0 = snapshots[0].categories.reduce((acc, item) => acc + item.tokens, 0);
+  const sum1 = snapshots[1].categories.reduce((acc, item) => acc + item.tokens, 0);
+  assert.equal(sum0, 140);
+  assert.equal(sum1, 210);
+  // Step 0 snapshot runs at finish-step (before onStepEnd commits the 4000-char assistant message),
+  // so messages must NOT be inflated by that 4000-char output on top of stepUsage.outputTokens.
+  const msg0 = snapshots[0].categories.find((c) => c.key === 'messages')?.tokens ?? 0;
+  const msg1 = snapshots[1].categories.find((c) => c.key === 'messages')?.tokens ?? 0;
+  assert.ok(msg0 < 70, `expected step 0 messages < 70 (no double-counted 4000-char output), got ${msg0}`);
+  assert.ok(msg1 > msg0, `expected step 1 messages (${msg1}) to reflect committed step 0 output over step 0 (${msg0})`);
+});
+
+test('attempt usage deduplicates finish-step vs finish.totalUsage and falls back on empty step usage', async (t) => {
+  const dummyModel = new MockLanguageModelV4();
+
+  // Case A: Both finish-step and finish report usage -> count finish-step once (15, not 30).
+  {
+    const { ctx, events } = setup(t);
+    const usage = {
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+    };
+    const snapshots: PersonalRuntimeContextSnapshot[] = [];
+    await new PersonalAgentAdapter({
+      resolveModel: () => dummyModel,
+      onContextSnapshot: (_roomId, s) => snapshots.push(s),
+      streamText: () => ({
+        fullStream: (async function* () {
+          yield { type: 'text-delta', id: 'a', text: 'hi' } as never;
+          yield { type: 'finish-step', finishReason: 'stop', usage } as never;
+          yield { type: 'finish', finishReason: 'stop', totalUsage: usage } as never;
+        })(),
+      }),
+    }).run(ctx);
+
+    const usageEvents = events.filter(
+      (e): e is Extract<typeof e, { type: 'usage_updated' }> => e.type === 'usage_updated',
+    );
+    assert.equal(usageEvents.length, 1);
+    assert.equal(usageEvents[0].usage.totalTokens, 15);
+    assert.equal(usageEvents[0].usage.contextUsed, 15);
+    assert.equal(snapshots.length, 1);
+  }
+
+  // Case B: finish-step reports zero usage, finish reports valid totalUsage -> fallback to totalUsage.
+  {
+    const { ctx, events } = setup(t);
+    const zeroUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    };
+    const totalUsage = {
+      inputTokens: 12,
+      outputTokens: 8,
+      totalTokens: 20,
+    };
+    const snapshots: PersonalRuntimeContextSnapshot[] = [];
+    await new PersonalAgentAdapter({
+      resolveModel: () => dummyModel,
+      onContextSnapshot: (_roomId, s) => snapshots.push(s),
+      streamText: () => ({
+        fullStream: (async function* () {
+          yield { type: 'text-delta', id: 'b', text: 'hi' } as never;
+          yield { type: 'finish-step', finishReason: 'stop', usage: zeroUsage } as never;
+          yield { type: 'finish', finishReason: 'stop', totalUsage } as never;
+        })(),
+      }),
+    }).run(ctx);
+
+    const usageEvents = events.filter(
+      (e): e is Extract<typeof e, { type: 'usage_updated' }> => e.type === 'usage_updated',
+    );
+    assert.equal(usageEvents.length, 1);
+    assert.equal(usageEvents[0].usage.totalTokens, 20);
+    assert.equal(usageEvents[0].usage.contextUsed, 20);
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].usedTokens, 20);
+  }
+});
+
+test('ask_question suppresses retry on subsequent disconnect and RoomHub skips auto-handoff', async (t) => {
+  // 1. Adapter refuses to retry a retryable error after questions_asked was emitted.
+  {
+    const { ctx, events } = setup(t, ['ask_question']);
+    let directAttempts = 0;
+    const realAdapter = new PersonalAgentAdapter({
+      resolveModel: () => new MockLanguageModelV4(),
+      retryBaseDelayMs: 0,
+      streamText: (opts) => {
+        directAttempts++;
+        return {
+          fullStream: (async function* () {
+            await opts.tools!.ask_question!.execute!(
+              { questions: [{ question: 'Pick one', options: ['A', 'B'], isMultiSelect: false }] },
+              { toolCallId: 'q-real', messages: [], context: undefined },
+            );
+            throw Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
+          })(),
+        };
+      },
+    });
+    await assert.rejects(() => realAdapter.run(ctx), /other side closed/);
+    assert.equal(directAttempts, 1);
+    assert.equal(events.some((e) => e.type === 'questions_asked'), true);
+  }
+
+  // 2. RoomHub does not trigger trailing @codex auto-handoff when ask_question was emitted.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-ask-no-handoff-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const config = {
+      dataDir: dir,
+      artifactsDir: path.join(dir, 'artifacts'),
+      dbPath: ':memory:',
+      host: '127.0.0.1',
+      port: 4321,
+      defaultModel: 'test-model',
+      defaultProvider: 'openai' as const,
+    };
+    fs.mkdirSync(config.artifactsDir, { recursive: true });
+    const db = initDatabase(config);
+    t.after(() => db.close());
+    const repos = createRepositories(db);
+    const bus = new RoomEventBus();
+    const approvals = new ApprovalGate(repos.approvals, bus);
+    const artifacts = new ArtifactStore(config, repos.artifacts, bus);
+    const adapters = new AdapterRegistry();
+    let codexRuns = 0;
+    adapters.register({
+      kind: 'personal',
+      healthCheck: async () => ({ kind: 'personal', ok: true }),
+      cancel: async () => {},
+      run: async (runCtx) => {
+        runCtx.emit({
+          type: 'questions_asked',
+          prompt: {
+            toolCallId: 'q-hub',
+            questions: [{ question: 'Proceed?', options: ['Yes', 'No'], isMultiSelect: false }],
+          },
+        });
+        runCtx.emit({ type: 'completed', finalText: '请确认后再继续\n@codex check this' });
+      },
+    });
+    adapters.register({
+      kind: 'codex',
+      healthCheck: async () => ({ kind: 'codex', ok: true }),
+      cancel: async () => {},
+      run: async () => {
+        codexRuns++;
+      },
+    });
+    const hub = new RoomHub(repos, bus, approvals, artifacts, adapters);
+    const room = repos.rooms.create(
+      { title: 'AskNoHandoff', workspacePath: dir, participants: ['personal', 'codex'] },
+      'default-personal',
+    );
+    hub.dispatchMessage(room.id, { content: '帮我决策', targetAgent: 'personal', inputArtifactIds: [] });
+    await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+    assert.equal(codexRuns, 0);
+  }
+});
+
+test('SDK abort and unrecoverable error after mutation settle pending steering and preserve artifact capture', async (t) => {
+  // Case A: SDK part.type === 'abort' while AbortSignal is not aborted -> no completed event, pending steer settles not_delivered.
+  {
+    const { ctx, events } = setup(t);
+    let emitAbortPart!: () => void;
+    let notifyReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      notifyReady = resolve;
+    });
+    const adapter = new PersonalAgentAdapter({
+      resolveModel: () => new MockLanguageModelV4(),
+      streamText: () => ({
+        fullStream: (async function* () {
+          yield { type: 'text-delta', id: 'ab1', text: 'partial' } as never;
+          notifyReady();
+          await new Promise<void>((resolve) => {
+            emitAbortPart = resolve;
+          });
+          yield { type: 'abort' } as never;
+        })(),
+      }),
+    });
+
+    const runPromise = adapter.run(ctx);
+    await ready;
+    await t.waitFor(() =>
+      assert.ok(events.some((e) => e.type === 'text_delta' && e.delta === 'partial')),
+    );
+    const steerRes = await adapter.steer(ctx.task.id, { prompt: 'never delivered', inputArtifacts: [] });
+    assert.equal(steerRes.steered, true);
+    emitAbortPart();
+    await runPromise;
+
+    assert.equal(await steerRes.delivery, 'not_delivered');
+    assert.equal(events.some((e) => e.type === 'completed'), false);
+    const postAbortSteer = await adapter.steer(ctx.task.id, { prompt: 'after exit', inputArtifacts: [] });
+    assert.equal(postAbortSteer.steered, false);
+  }
+
+  // Case B: Unrecoverable error after an approved mutation -> error propagates, captureChanges runs, steer settles not_delivered.
+  {
+    const { ctx, events } = setup(t, ['write_file']);
+    ctx.requestApproval = async () => true;
+    let capturedDiff = false;
+    const origCapture = ctx.artifacts.captureGitDiff;
+    ctx.artifacts.captureGitDiff = async (...args) => {
+      capturedDiff = true;
+      return origCapture(...args);
+    };
+
+    let releaseErr!: () => void;
+    let notifyReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      notifyReady = resolve;
+    });
+    let step = 0;
+    const adapter = new PersonalAgentAdapter({
+      resolveModel: () => new MockLanguageModelV4(),
+      retryBaseDelayMs: 0,
+      streamText: (opts) => {
+        step++;
+        if (step === 1) {
+          return {
+            fullStream: (async function* () {
+              await opts.tools!.write_file!.execute!(
+                { path: 'mutated.txt', content: 'hello' },
+                { toolCallId: 'w-1', messages: [], context: undefined },
+              );
+              notifyReady();
+              await new Promise<void>((resolve) => {
+                releaseErr = resolve;
+              });
+              throw Object.assign(new Error('invalid_request_error: bad payload'), { statusCode: 400 });
+            })(),
+          };
+        }
+        throw new Error('should not retry non-retryable 400');
+      },
+    });
+
+    const runPromise = adapter.run(ctx);
+    await ready;
+    const steerRes = await adapter.steer(ctx.task.id, { prompt: 'late steer', inputArtifacts: [] });
+    assert.equal(steerRes.steered, true);
+    releaseErr();
+    await assert.rejects(() => runPromise, /invalid_request_error/);
+
+    assert.equal(step, 1);
+    assert.equal(capturedDiff, true);
+    assert.equal(events.some((e) => e.type === 'artifact_created'), true);
+    assert.equal(await steerRes.delivery, 'not_delivered');
+    assert.equal((await adapter.steer(ctx.task.id, { prompt: 'gone', inputArtifacts: [] })).steered, false);
+  }
+});
+
+test('default-personal inherits settings.openaiBaseUrl over stale OPENAI_BASE_URL while custom persona keeps its baseUrl', async (t) => {
+  const prevKey = process.env.OPENAI_API_KEY;
+  const prevBase = process.env.OPENAI_BASE_URL;
+  t.after(() => {
+    if (prevKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevKey;
+    if (prevBase === undefined) delete process.env.OPENAI_BASE_URL;
+    else process.env.OPENAI_BASE_URL = prevBase;
+  });
+
+  process.env.OPENAI_API_KEY = 'sk-test-base-url';
+  process.env.OPENAI_BASE_URL = 'https://stale-env.example.com/v1';
+
+  const db = initDatabase({
+    dataDir: os.tmpdir(),
+    artifactsDir: os.tmpdir(),
+    dbPath: ':memory:',
+    host: '127.0.0.1',
+    port: 4321,
+    defaultModel: 'test',
+    defaultProvider: 'openai',
+  });
+  t.after(() => db.close());
+  const repos = createRepositories(db);
+  repos.settings.setMany({ openaiBaseUrl: 'https://settings-proxy.example.com/v1' });
+
+  const requestedUrls: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requestedUrls.push(String(input instanceof Request ? input.url : input));
+    return new Response('data: [DONE]\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  // 1. default-personal whose baseUrl matches stale env URL should use settings.openaiBaseUrl.
+  {
+    const { ctx } = setup(t);
+    ctx.persona = {
+      id: 'default-personal',
+      name: 'Default',
+      systemPrompt: 'hi',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      baseUrl: 'https://stale-env.example.com/v1',
+      enabledTools: [],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await new PersonalAgentAdapter({ settings: repos.settings }).run(ctx).catch(() => {});
+    assert.ok(requestedUrls[0]?.startsWith('https://settings-proxy.example.com/v1'), `got ${requestedUrls[0]}`);
+  }
+
+  // 2. Custom persona with explicit baseUrl matching the env URL keeps its explicit baseUrl.
+  {
+    requestedUrls.length = 0;
+    const { ctx } = setup(t);
+    ctx.persona = {
+      id: 'custom-persona',
+      name: 'Custom',
+      systemPrompt: 'hi',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      baseUrl: 'https://stale-env.example.com/v1',
+      enabledTools: [],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await new PersonalAgentAdapter({ settings: repos.settings }).run(ctx).catch(() => {});
+    assert.ok(requestedUrls[0]?.startsWith('https://stale-env.example.com/v1'), `got ${requestedUrls[0]}`);
   }
 });

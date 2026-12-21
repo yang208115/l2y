@@ -1,8 +1,3 @@
-import crypto from 'node:crypto';
-import { createAnthropic } from '@ai-sdk/anthropic';
-import { createGoogle } from '@ai-sdk/google';
-import { createOpenAI } from '@ai-sdk/openai';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import {
   addTokenUsage,
   DEFAULT_PERSONAL_MAX_STEPS,
@@ -11,24 +6,20 @@ import {
   truncateToolOutput,
   type AgentHealth,
   type CustomAgent,
-  type McpServer,
   type Persona,
   type ProviderSettings,
   type Skill,
   type TokenUsage,
 } from '@l2y/shared';
 import {
-  experimental_createSteering,
   hasToolCall,
   jsonSchema,
-  stepCountIs,
   streamText,
   tool,
   type LanguageModel,
   type ModelMessage,
   type TextStreamPart,
   type ToolSet,
-  type UserModelMessage,
 } from 'ai';
 import { resolveProviderSettings } from '../core/provider-settings.js';
 import {
@@ -43,23 +34,24 @@ import type {
   CustomAgentRepo,
   McpServerRepo,
   MemoryRepo,
+  PluginRepo,
   SettingsRepo,
   SkillRepo,
 } from '../db/repos.js';
+import { extractLeadingSlashSlug, resolvePersonalCapabilities } from '../core/personal-capabilities.js';
 import { McpManager, normalizeMcpInputSchema, type McpRuntimeSummary, type ResolvedMcpTool } from '../mcp/manager.js';
-import { createSiwcFetch, type SiwcAuthManager } from '../siwc/index.js';
-import { extractSlashSkillInvocation, resolveAvailableSkills } from '../skills/loader.js';
+import type { SiwcAuthManager } from '../siwc/index.js';
+import { createProviderLanguageModel, ensureSiwcAccessToken } from '../core/provider-model.js';
+import { createUtilityLanguageModel, resolveUtilityAiConfig } from '../core/utility-ai.js';
+import { runPluginAgentLoop } from '../plugins/agent-runner.js';
+import { extractSlashSkillInvocation } from '../skills/loader.js';
 import { executeToolWithApproval, TOOL_REGISTRY, type ToolExecContext } from '../tools/registry.js';
 import {
-  buildContinuationPrompt,
-  computeStreamRetryDelayMs,
-  createContinuationOverlapDeduper,
   DEFAULT_MAX_STREAM_RETRIES,
   DEFAULT_MAX_TOTAL_STREAM_RETRIES,
   DEFAULT_RETRY_BASE_DELAY_MS,
-  isRetryableStreamError,
-  sleepWithSignal,
 } from './personal-stream-retry.js';
+import { AgentSteerController, runAgentLoop } from '../core/agent-loop.js';
 import { captureChanges } from './process.js';
 import {
   buildPersonalInstructions,
@@ -97,6 +89,7 @@ interface PersonalAgentOptions {
   profileMemory?: ProfileMemoryService;
   capsuleRouter?: (params: RouteCapsulesParams) => Promise<CapsuleRouteResult>;
   skills?: SkillRepo;
+  plugins?: PluginRepo;
   mcpServers?: McpServerRepo;
   mcpManager?: McpManager;
   customAgents?: CustomAgentRepo;
@@ -107,6 +100,7 @@ interface PersonalAgentOptions {
   maxStreamRetries?: number;
   maxTotalStreamRetries?: number;
   retryBaseDelayMs?: number;
+  pluginAgentTimeoutMs?: number;
   resolveModel?: (persona: Persona | undefined, settings: ProviderSettings) => LanguageModel;
   streamText?: (options: Parameters<typeof streamText<ToolSet>>[0]) => {
     fullStream: AsyncIterable<TextStreamPart<ToolSet>>;
@@ -118,8 +112,10 @@ function resolveEffectivePersona(
   customAgent: CustomAgent | undefined,
 ): Persona | undefined {
   if (!customAgent) return basePersona;
-  const provider = customAgent.provider ?? basePersona?.provider;
-  const model = customAgent.model ?? basePersona?.model;
+  // Plugin agents always inherit host persona provider/model/baseUrl (never custom endpoints).
+  const isPlugin = customAgent.source === 'plugin';
+  const provider = isPlugin ? basePersona?.provider : (customAgent.provider ?? basePersona?.provider);
+  const model = isPlugin ? basePersona?.model : (customAgent.model ?? basePersona?.model);
   if (!provider || !model) return undefined;
   return {
     id: `custom:${customAgent.id}`,
@@ -128,10 +124,14 @@ function resolveEffectivePersona(
     systemPrompt: customAgent.systemPrompt,
     provider,
     model,
-    baseUrl: customAgent.provider ? customAgent.baseUrl : (customAgent.baseUrl ?? basePersona?.baseUrl),
-    reasoningEffort: customAgent.reasoningEffort ?? basePersona?.reasoningEffort,
-    temperature: customAgent.temperature ?? basePersona?.temperature,
-    maxSteps: customAgent.maxSteps ?? basePersona?.maxSteps ?? MAX_SUBAGENT_STEPS_DEFAULT,
+    baseUrl: isPlugin
+      ? basePersona?.baseUrl
+      : (customAgent.provider ? customAgent.baseUrl : (customAgent.baseUrl ?? basePersona?.baseUrl)),
+    reasoningEffort: isPlugin ? basePersona?.reasoningEffort : (customAgent.reasoningEffort ?? basePersona?.reasoningEffort),
+    temperature: isPlugin ? basePersona?.temperature : (customAgent.temperature ?? basePersona?.temperature),
+    maxSteps: isPlugin
+      ? Math.min(Math.max(1, customAgent.maxSteps ?? MAX_SUBAGENT_STEPS_DEFAULT), 20)
+      : (customAgent.maxSteps ?? basePersona?.maxSteps ?? MAX_SUBAGENT_STEPS_DEFAULT),
     enabledTools: customAgent.enabledTools,
     enabledSkills: customAgent.enabledSkills,
     enabledMcpServerIds: customAgent.enabledMcpServerIds,
@@ -148,14 +148,12 @@ function resolveModel(
   if (!persona) throw new Error('Please select a personal agent persona for this room.');
   const { provider, model } = persona;
   if (provider === 'chatgpt-oauth') {
-    if (!siwc) {
-      throw new Error('Sign in with ChatGPT is not available in this server configuration.');
-    }
-    return createOpenAI({
-      apiKey: 'siwc-oauth',
-      baseURL: siwc.getResponsesBaseUrl('siwc:active'),
-      fetch: createSiwcFetch(siwc, 'siwc:active'),
-    }).responses(model);
+    return createProviderLanguageModel({
+      provider,
+      model,
+      siwc,
+      siwcMissingMessage: 'Sign in with ChatGPT is not available in this server configuration.',
+    });
   }
   const keyName = provider === 'anthropic' ? 'ANTHROPIC_API_KEY'
     : provider === 'google' ? 'GOOGLE_GENERATIVE_AI_API_KEY' : 'OPENAI_API_KEY';
@@ -167,37 +165,14 @@ function resolveModel(
   // Older installs copied OPENAI_BASE_URL into the built-in persona when seeding.
   const inherited = persona.id === 'default-personal' && baseURL === process.env.OPENAI_BASE_URL?.trim();
   const openAIBaseURL = (!inherited && baseURL) || settings.openaiBaseUrl || undefined;
-  switch (provider) {
-    case 'anthropic': return createAnthropic({ apiKey, baseURL })(model);
-    case 'google': return createGoogle({ apiKey, baseURL })(model);
-    case 'openai': return createOpenAI({ apiKey, baseURL: openAIBaseURL })(model);
-    case 'openai-compatible':
-      return createOpenAICompatible({
-        name: provider, apiKey, baseURL: openAIBaseURL ?? 'https://api.openai.com/v1',
-      })(model);
-  }
-}
-
-function filterServersByAllowlist(
-  servers: readonly McpServer[],
-  allowlist?: readonly string[],
-): McpServer[] {
-  if (allowlist === undefined) return [...servers];
-  const allowed = new Set(allowlist.map((item) => item.trim().toLowerCase()).filter(Boolean));
-  return servers.filter(
-    (s) => allowed.has(s.id.toLowerCase()) || allowed.has(s.slug.toLowerCase()),
-  );
-}
-
-function filterCustomAgentsByAllowlist(
-  agents: readonly CustomAgent[],
-  allowlist?: readonly string[],
-): CustomAgent[] {
-  if (allowlist === undefined) return [...agents];
-  const allowed = new Set(allowlist.map((item) => item.trim().toLowerCase()).filter(Boolean));
-  return agents.filter(
-    (a) => allowed.has(a.id.toLowerCase()) || allowed.has(a.slug.toLowerCase()),
-  );
+  return createProviderLanguageModel({
+    provider,
+    model,
+    apiKey,
+    baseUrl: provider === 'openai' || provider === 'openai-compatible' ? openAIBaseURL : baseURL,
+    openAiCompatibleName: 'openai-compatible',
+    siwc,
+  });
 }
 
 interface BuildToolsParams {
@@ -205,6 +180,7 @@ interface BuildToolsParams {
   effectivePersona: Persona | undefined;
   memories: MemoryRepo | undefined;
   profileMemory?: ProfileMemoryService;
+  plugins?: PluginRepo;
   siwc?: SiwcAuthManager;
   artifactsRepo?: ArtifactRepo;
   availableSkills: readonly Skill[];
@@ -222,6 +198,7 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
     effectivePersona,
     memories,
     profileMemory,
+    plugins,
     siwc,
     artifactsRepo,
     availableSkills,
@@ -354,6 +331,28 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
           signal.throwIfAborted();
           const args = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
 
+          // Re-check plugin activation & MCP authorization before every call so deactivating
+          // a plugin immediately blocks already-mounted tool wrappers.
+          if (resolved.server.id.startsWith('plugin:') && plugins) {
+            const parts = resolved.server.id.split(':');
+            const pluginId = parts[1];
+            const mcpId = parts[3];
+            const rawGrants = pluginId && task.workspacePath
+              ? plugins.getRawActivationGrants(pluginId, task.workspacePath)
+              : undefined;
+            const stillAuthorized = Boolean(
+              rawGrants
+              && mcpId
+              && (rawGrants.authorizedMcpIds.includes(mcpId)
+                || rawGrants.authorizedMcpIds.includes(resolved.server.id)),
+            );
+            if (!stillAuthorized) {
+              throw new Error(
+                `插件 MCP 服务 "${resolved.server.slug}" 已停用或取消授权，拒绝调用。`,
+              );
+            }
+          }
+
           if (mcpManager.shouldRequireApproval(resolved.server, resolved.tool)) {
             const approved = await ctx.requestApproval({
               roomId: task.roomId,
@@ -404,128 +403,6 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
   return Object.keys(tools).length > 0 ? tools : undefined;
 }
 
-interface SteerEntry {
-  id: string;
-  userMessage: UserModelMessage;
-  delivered: boolean;
-  settled: boolean;
-  resolveDelivery: (status: 'delivered' | 'not_delivered') => void;
-  deliveryPromise: Promise<'delivered' | 'not_delivered'>;
-}
-
-/**
- * Coordinates mid-turn steering across stream retry attempts for a single task.
- * AI SDK steering instances cannot be reused across calls, so each attempt binds
- * a fresh instance while preserving pending steer deliveries across retries.
- */
-class TaskSteerSession {
-  private currentSteering: ReturnType<typeof experimental_createSteering> | undefined;
-  private readonly entries: SteerEntry[] = [];
-  private finished = false;
-
-  constructor(readonly ctx: AdapterRunContext) {}
-
-  attachAttemptSteering(steering: ReturnType<typeof experimental_createSteering>): void {
-    this.currentSteering = steering;
-    for (const entry of this.entries) {
-      if (entry.delivered || entry.settled) continue;
-      const outcomePromise = steering.steer(entry.userMessage, { id: entry.id });
-      void outcomePromise.then((outcome) => {
-        if (outcome.type === 'delivered' && !entry.settled) {
-          entry.delivered = true;
-          entry.settled = true;
-          entry.resolveDelivery('delivered');
-        }
-      });
-    }
-  }
-
-  detachAttemptSteering(): void {
-    this.currentSteering = undefined;
-  }
-
-  consumeDeliveredUncommitted(committedSteerIds: Set<string>): UserModelMessage[] {
-    const messages: UserModelMessage[] = [];
-    for (const entry of this.entries) {
-      if (entry.delivered && !committedSteerIds.has(entry.id)) {
-        committedSteerIds.add(entry.id);
-        messages.push(entry.userMessage);
-      }
-    }
-    return messages;
-  }
-
-  async steer(userMessage: UserModelMessage): Promise<AdapterSteerResult> {
-    if (this.finished || this.ctx.signal.aborted) {
-      return { steered: false, reason: 'No active Personal task to steer.' };
-    }
-
-    let resolveDelivery!: (status: 'delivered' | 'not_delivered') => void;
-    const deliveryPromise = new Promise<'delivered' | 'not_delivered'>((resolve) => {
-      resolveDelivery = resolve;
-    });
-    const entry: SteerEntry = {
-      id: crypto.randomUUID(),
-      userMessage,
-      delivered: false,
-      settled: false,
-      resolveDelivery,
-      deliveryPromise,
-    };
-
-    if (this.currentSteering) {
-      const outcomePromise = this.currentSteering.steer(userMessage, { id: entry.id });
-      const immediate = await Promise.race([
-        outcomePromise,
-        Promise.resolve('pending' as const),
-      ]);
-      if (immediate !== 'pending' && immediate.type === 'not-delivered') {
-        if (immediate.reason !== 'error') {
-          entry.settled = true;
-          entry.resolveDelivery('not_delivered');
-          return {
-            steered: false,
-            reason: `Steering not delivered (${immediate.reason}).`,
-          };
-        }
-      } else {
-        void outcomePromise.then((outcome) => {
-          if (outcome.type === 'delivered' && !entry.settled) {
-            entry.delivered = true;
-            entry.settled = true;
-            entry.resolveDelivery('delivered');
-          }
-        });
-      }
-    }
-
-    if (this.finished || this.ctx.signal.aborted) {
-      if (!entry.settled) {
-        entry.settled = true;
-        entry.resolveDelivery('not_delivered');
-      }
-      return { steered: false, reason: 'No active Personal task to steer.' };
-    }
-
-    this.entries.push(entry);
-    return {
-      steered: true,
-      delivery: entry.deliveryPromise,
-    };
-  }
-
-  finish(): void {
-    this.finished = true;
-    this.currentSteering = undefined;
-    for (const entry of this.entries) {
-      if (!entry.settled) {
-        entry.settled = true;
-        entry.resolveDelivery('not_delivered');
-      }
-    }
-  }
-}
-
 function estimateModelMessagesTokens(messages: readonly ModelMessage[]): number {
   let total = 0;
   for (const msg of messages) {
@@ -559,7 +436,10 @@ function estimateModelMessagesTokens(messages: readonly ModelMessage[]): number 
 export class PersonalAgentAdapter implements AgentAdapter {
   readonly kind = 'personal' as const;
   private readonly ownMcpManager = new McpManager();
-  private readonly activeSteerings = new Map<string, TaskSteerSession>();
+  private readonly activeSteerings = new Map<
+    string,
+    { controller: AgentSteerController; artifacts: AdapterRunContext['artifacts'] }
+  >();
 
   constructor(private readonly options: PersonalAgentOptions = {}) {}
 
@@ -611,12 +491,32 @@ export class PersonalAgentAdapter implements AgentAdapter {
   private async resolveModelForPersona(
     persona: Persona | undefined,
     signal: AbortSignal,
+    customAgent?: CustomAgent,
   ): Promise<LanguageModel> {
-    if (persona?.provider === 'chatgpt-oauth' && !this.options.resolveModel) {
-      if (!this.options.siwc) {
-        throw new Error('Sign in with ChatGPT is not available in this server configuration.');
+    if (
+      customAgent?.source === 'plugin'
+      && customAgent.modelProfile === 'utility'
+      && !this.options.resolveModel
+    ) {
+      if (!this.options.settings) {
+        throw new Error('Utility AI model profile is not configured.');
       }
-      await this.options.siwc.getAccessToken('siwc:active', signal);
+      const config = resolveUtilityAiConfig(this.options.settings, this.options.siwc);
+      if (config.provider === 'chatgpt-oauth') {
+        await ensureSiwcAccessToken(
+          this.options.siwc,
+          signal,
+          '当前服务端未启用 ChatGPT 订阅授权',
+        );
+      }
+      return createUtilityLanguageModel(config, this.options.siwc);
+    }
+    if (persona?.provider === 'chatgpt-oauth' && !this.options.resolveModel) {
+      await ensureSiwcAccessToken(
+        this.options.siwc,
+        signal,
+        'Sign in with ChatGPT is not available in this server configuration.',
+      );
     }
     return this.options.resolveModel
       ? this.options.resolveModel(persona, resolveProviderSettings(this.options.settings))
@@ -634,38 +534,61 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const { parentCtx, parentToolCtx, availableAgents, input, onMutation } = params;
     const { signal } = parentCtx;
     const needle = input.agent.trim().toLowerCase().replace(/^@+/, '');
-    const target = availableAgents.find(
+
+    // Re-resolve live capabilities so a plugin deactivated mid-parent-turn cannot be delegated to.
+    const freshAgents =
+      this.options.customAgents || this.options.plugins
+        ? resolvePersonalCapabilities({
+            workspacePath: parentCtx.task.workspacePath,
+            persona: parentCtx.persona,
+            repos: {
+              skills: this.options.skills,
+              plugins: this.options.plugins,
+              customAgents: this.options.customAgents,
+              mcpServers: this.options.mcpServers,
+            },
+            dataDir: this.options.dataDir,
+          }).customAgents
+        : availableAgents;
+
+    const target = freshAgents.find(
       (a) =>
         a.slug.toLowerCase() === needle
         || a.id.toLowerCase() === needle
         || a.name.toLowerCase() === needle,
     );
     if (!target) {
-      const list = availableAgents.map((a) => `@${a.slug} (${a.name})`).join(', ');
-      throw new Error(`Custom agent "${input.agent}" was not found. Available custom agents: ${list}`);
+      const list = freshAgents.map((a) => `@${a.slug} (${a.name})`).join(', ');
+      throw new Error(`Custom agent "${input.agent}" was not found or is disabled. Available custom agents: ${list}`);
     }
 
     parentToolCtx.onOutput?.(`▶ 启动子智能体 ${target.name} (@${target.slug})...\n`);
 
     const subPersona = resolveEffectivePersona(parentCtx.persona, target);
-    const model = await this.resolveModelForPersona(subPersona, signal);
+    const model = await this.resolveModelForPersona(subPersona, signal, target);
     const memories = this.options.memories?.listForContext(parentCtx.task.workspacePath, 12) ?? [];
 
-    const subSkills = resolveAvailableSkills({
-      repo: this.options.skills,
-      dataDir: this.options.dataDir,
+    const subCapabilities = resolvePersonalCapabilities({
       workspacePath: parentCtx.task.workspacePath,
-      allowlist: target.enabledSkills,
-      enabledOnly: true,
+      persona: subPersona,
+      customAgent: target,
+      repos: {
+        skills: this.options.skills,
+        plugins: this.options.plugins,
+        mcpServers: this.options.mcpServers,
+      },
+      dataDir: this.options.dataDir,
     });
+    const subSkills = subCapabilities.skills;
 
     const mcpManager = this.getMcpManager();
-    const allMcp = this.options.mcpServers?.list({ enabledOnly: true }) ?? [];
-    const allowedMcp = filterServersByAllowlist(allMcp, target.enabledMcpServerIds);
-    const { tools: mcpTools, summaries: mcpSummaries } = await mcpManager.collectTools(allowedMcp, {
-      workspacePath: parentCtx.task.workspacePath,
-      signal,
-    });
+    const { tools: mcpTools, summaries: mcpSummaries } = await mcpManager.collectTools(
+      subCapabilities.mcpServers,
+      {
+        workspacePath: parentCtx.task.workspacePath,
+        signal,
+      },
+    );
 
     const subCtx: AdapterRunContext = {
       ...parentCtx,
@@ -686,6 +609,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
       ctx: parentCtx,
       effectivePersona: subPersona,
       memories: this.options.memories,
+      plugins: this.options.plugins,
       siwc: this.options.siwc,
       artifactsRepo: this.options.artifactsRepo,
       availableSkills: subSkills,
@@ -700,63 +624,26 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const sdkReasoning =
       subPersona?.reasoningEffort === 'ultra' ? 'max' : subPersona?.reasoningEffort;
     const maxSteps = subPersona?.maxSteps ?? MAX_SUBAGENT_STEPS_DEFAULT;
-    const { maxStreamRetries, maxTotalStreamRetries, retryBaseDelayMs } = this.getRetryLimits();
+    const retryLimits = this.getRetryLimits();
 
-    let subText = '';
-    let committedMessages: ModelMessage[] = [{ role: 'user', content: subPrompt }];
-    let completedSteps = 0;
-    let interruptedStepText = '';
-    let stepRetries = 0;
-    let totalRetries = 0;
-
-    while (!signal.aborted) {
-      const isContinuing = interruptedStepText.length > 0;
-      const attemptBaseMessages: ModelMessage[] = isContinuing
-        ? [
-            ...committedMessages,
-            { role: 'assistant', content: interruptedStepText },
-            { role: 'user', content: buildContinuationPrompt(interruptedStepText) },
-          ]
-        : [...committedMessages];
-      const attemptCommittedMessages: ModelMessage[] = [...attemptBaseMessages];
-      let deduper = isContinuing
-        ? createContinuationOverlapDeduper(interruptedStepText)
-        : undefined;
-      let stepStartedToolCall = false;
-      let sawSubAttemptFinishStep = false;
-      const remainingSteps = Math.max(1, maxSteps - completedSteps);
-
-      const emitSubText = (delta: string) => {
-        subText += delta;
-        interruptedStepText += delta;
-        parentToolCtx.onOutput?.(delta);
-      };
-      const flushSubDeduper = () => {
-        if (!deduper) return;
-        const flushed = deduper.flush();
-        if (flushed) emitSubText(flushed);
-      };
-
-      const result = (this.options.streamText ?? streamText)({
-        model,
-        instructions: instructions || undefined,
-        messages: attemptBaseMessages,
-        tools: subTools,
-        stopWhen: stepCountIs(remainingSteps),
-        abortSignal: signal,
-        maxRetries: 0,
-        onError: () => {},
-        onStepEnd: (stepResult) => {
-          if (stepResult.finishReason === 'error') return;
-          if (stepResult.response.messages.length > 0) {
-            attemptCommittedMessages.push(...stepResult.response.messages);
-          }
-          committedMessages = [...attemptCommittedMessages];
-          completedSteps++;
-          stepRetries = 0;
-        },
+    const runLoop = target.source === 'plugin' ? runPluginAgentLoop : runAgentLoop;
+    const loopResult = await runLoop({
+      model,
+      instructions: instructions || undefined,
+      messages: [{ role: 'user', content: subPrompt }],
+      tools: subTools,
+      signal,
+      maxSteps,
+      retry: retryLimits,
+      streamText: this.options.streamText,
+      ...(target.source === 'plugin' && this.options.pluginAgentTimeoutMs !== undefined
+        ? { timeoutMs: this.options.pluginAgentTimeoutMs }
+        : {}),
+      generation: {
         ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
-        ...(subPersona?.temperature !== undefined && !isSiwc ? { temperature: subPersona.temperature } : {}),
+        ...(subPersona?.temperature !== undefined && !isSiwc
+          ? { temperature: subPersona.temperature }
+          : {}),
         ...(isSiwc
           ? {
               providerOptions: {
@@ -767,90 +654,42 @@ export class PersonalAgentAdapter implements AgentAdapter {
               },
             }
           : {}),
-      });
-
-      try {
-        for await (const part of result.fullStream) {
-          if (signal.aborted || part.type === 'abort') break;
-          switch (part.type) {
-            case 'text-delta': {
-              if (deduper) {
-                const out = deduper.push(part.text);
-                if (out) emitSubText(out);
-              } else {
-                emitSubText(part.text);
-              }
-              break;
+      },
+      onEvent: (event) => {
+        switch (event.type) {
+          case 'text_delta':
+            parentToolCtx.onOutput?.(event.delta);
+            break;
+          case 'tool_start':
+            parentToolCtx.onOutput?.(`\n[${target.slug} -> ${event.toolName}]\n`);
+            break;
+          case 'tool_end':
+            if (event.isError) {
+              parentToolCtx.onOutput?.(`\n[${target.slug} ! ${event.toolName}: ${event.outputText}]\n`);
             }
-            case 'tool-call':
-              flushSubDeduper();
-              stepStartedToolCall = true;
-              parentToolCtx.onOutput?.(`\n[${target.slug} -> ${part.toolName}]\n`);
-              break;
-            case 'tool-result':
-            case 'tool-error':
-              if (part.type === 'tool-error') {
-                const msg = part.error instanceof Error ? part.error.message : String(part.error);
-                parentToolCtx.onOutput?.(`\n[${target.slug} ! ${part.toolName}: ${msg}]\n`);
-              }
-              break;
-            case 'finish-step': {
-              flushSubDeduper();
-              interruptedStepText = '';
-              deduper = undefined;
-              stepStartedToolCall = false;
-              stepRetries = 0;
-              const stepUsage = normalizeAiSdkUsage(part.usage, { includeContextUsed: false });
-              if (stepUsage) {
-                sawSubAttemptFinishStep = true;
-                params.onUsage?.(stepUsage);
-              }
-              break;
-            }
-            case 'finish': {
-              flushSubDeduper();
-              if (!sawSubAttemptFinishStep) {
-                const total = normalizeAiSdkUsage(part.totalUsage, { includeContextUsed: false });
-                if (total) {
-                  params.onUsage?.(total);
-                }
-              }
-              break;
-            }
-            case 'error':
-              throw part.error;
+            break;
+          case 'step_usage':
+          case 'attempt_usage': {
+            const subUsage = normalizeAiSdkUsage(event.rawUsage, { includeContextUsed: false });
+            if (subUsage) params.onUsage?.(subUsage);
+            break;
           }
+          case 'retry':
+            console.warn(
+              `[l2y-server] Personal subagent stream interrupted (task=${parentCtx.task.id}, agent=${target.slug}), retrying ${event.attempt}/${event.maxAttempts}:`,
+              event.error instanceof Error ? event.error.message : String(event.error),
+            );
+            if (!event.continuing) {
+              parentToolCtx.onOutput?.(
+                `\n[${target.slug} · 连接中断，正在自动重试 (${event.attempt}/${event.maxAttempts})...]\n`,
+              );
+            }
+            break;
         }
-        flushSubDeduper();
-        break;
-      } catch (error) {
-        if (signal.aborted) break;
-        const canRetry =
-          !stepStartedToolCall
-          && stepRetries < maxStreamRetries
-          && totalRetries < maxTotalStreamRetries
-          && isRetryableStreamError(error);
-        if (!canRetry) throw error;
+      },
+    });
 
-        stepRetries++;
-        totalRetries++;
-        console.warn(
-          `[l2y-server] Personal subagent stream interrupted (task=${parentCtx.task.id}, agent=${target.slug}), retrying ${stepRetries}/${maxStreamRetries}:`,
-          error instanceof Error ? error.message : String(error),
-        );
-        if (interruptedStepText.length === 0) {
-          parentToolCtx.onOutput?.(
-            `\n[${target.slug} · 连接中断，正在自动重试 (${stepRetries}/${maxStreamRetries})...]\n`,
-          );
-        }
-        await sleepWithSignal(
-          computeStreamRetryDelayMs(error, stepRetries, retryBaseDelayMs),
-          signal,
-        );
-      }
-    }
-
-    return `[Custom Agent: ${target.name} (@${target.slug})]\n${subText.trim() || '(completed with empty output)'}`;
+    return `[Custom Agent: ${target.name} (@${target.slug})]\n${loopResult.text.trim() || '(completed with empty output)'}`;
   }
 
   async run(ctx: AdapterRunContext): Promise<void> {
@@ -858,38 +697,47 @@ export class PersonalAgentAdapter implements AgentAdapter {
     if (signal.aborted) return;
 
     const effectivePersona = resolveEffectivePersona(persona, customAgent);
-    const model = await this.resolveModelForPersona(effectivePersona, signal);
+    const model = await this.resolveModelForPersona(effectivePersona, signal, customAgent);
 
     const contextMemories = this.options.memories?.listForContext(ctx.task.workspacePath, 20) ?? [];
-    const availableSkills = resolveAvailableSkills({
-      repo: this.options.skills,
-      dataDir: this.options.dataDir,
+    const capabilities = resolvePersonalCapabilities({
       workspacePath: ctx.task.workspacePath,
-      allowlist: effectivePersona?.enabledSkills,
-      enabledOnly: true,
+      persona: effectivePersona,
+      customAgent,
+      repos: {
+        skills: this.options.skills,
+        plugins: this.options.plugins,
+        customAgents: this.options.customAgents,
+        mcpServers: this.options.mcpServers,
+      },
+      dataDir: this.options.dataDir,
     });
+    const availableSkills = capabilities.skills;
 
     const slashActivation = extractSlashSkillInvocation(ctx.task.prompt, availableSkills);
+    if (!slashActivation) {
+      const leadingSlug = extractLeadingSlashSlug(ctx.task.prompt);
+      const conflict = leadingSlug
+        ? capabilities.conflicts.find((item) => item.slug.toLowerCase() === leadingSlug)
+        : undefined;
+      if (conflict) {
+        throw new Error(
+          `插件命令 "/${leadingSlug}" 因与本地技能冲突已暂停（${conflict.conflictingLabel}），请在「设置 → 插件」中解决冲突后再试。`,
+        );
+      }
+    }
     const activatedSkills = slashActivation ? [slashActivation.skill] : [];
 
-    const allEnabledAgents = !customAgent && this.options.customAgents
-      ? this.options.customAgents.list({ enabledOnly: true })
-      : [];
-    const availableCustomAgents = filterCustomAgentsByAllowlist(
-      allEnabledAgents,
-      effectivePersona?.enabledAgentIds,
-    );
+    const availableCustomAgents = capabilities.customAgents;
 
     const mcpManager = this.getMcpManager();
-    const allEnabledMcp = this.options.mcpServers?.list({ enabledOnly: true }) ?? [];
-    const allowedMcp = filterServersByAllowlist(
-      allEnabledMcp,
-      effectivePersona?.enabledMcpServerIds,
+    const { tools: mcpTools, summaries: mcpSummaries } = await mcpManager.collectTools(
+      capabilities.mcpServers,
+      {
+        workspacePath: ctx.task.workspacePath,
+        signal,
+      },
     );
-    const { tools: mcpTools, summaries: mcpSummaries } = await mcpManager.collectTools(allowedMcp, {
-      workspacePath: ctx.task.workspacePath,
-      signal,
-    });
 
     const profileCore = !customAgent && this.options.profileMemory
       ? this.options.profileMemory.getCoreProfile()
@@ -963,7 +811,6 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const maxSteps = effectivePersona?.maxSteps ?? DEFAULT_PERSONAL_MAX_STEPS;
     const { maxStreamRetries, maxTotalStreamRetries, retryBaseDelayMs } = this.getRetryLimits();
     let mutated = false;
-    let finalText = '';
     let mainStepsUsage: TokenUsage | undefined;
     let subAgentsUsage: TokenUsage | undefined;
     let lastEmittedUsage: TokenUsage | undefined;
@@ -1014,6 +861,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
       effectivePersona,
       memories: this.options.memories,
       profileMemory: customAgent ? undefined : this.options.profileMemory,
+      plugins: this.options.plugins,
       siwc: this.options.siwc,
       artifactsRepo: this.options.artifactsRepo,
       availableSkills,
@@ -1044,8 +892,11 @@ export class PersonalAgentAdapter implements AgentAdapter {
         : undefined,
     });
 
-    const steerSession = new TaskSteerSession(ctx);
-    this.activeSteerings.set(ctx.task.id, steerSession);
+    const steerController = new AgentSteerController(signal);
+    this.activeSteerings.set(ctx.task.id, {
+      controller: steerController,
+      artifacts: ctx.artifacts,
+    });
 
     const l0MemoryTokens = estimateTokens(instructionSections.profileCore);
     const l1MemoryTokens = estimateTokens(relevantMemoryBlock);
@@ -1201,92 +1052,30 @@ export class PersonalAgentAdapter implements AgentAdapter {
       });
     };
 
-    let committedMessages: ModelMessage[] = buildPersonalModelMessages(effectiveCtx, {
+    const initialMessages = buildPersonalModelMessages(effectiveCtx, {
       ...(relevantMemoryBlock ? { relevantMemoryBlock } : {}),
     });
-    let completedSteps = 0;
-    let interruptedStepText = '';
-    let stepRetries = 0;
-    let totalRetries = 0;
-    const committedSteerIds = new Set<string>();
-    const textSegmentState: { lastKind: 'text' | 'other'; pendingNew: boolean } = {
-      lastKind: 'other',
-      pendingNew: false,
-    };
+    const retryLimits = this.getRetryLimits();
+    let loopResult: Awaited<ReturnType<typeof runAgentLoop>>;
 
     try {
-      while (!signal.aborted) {
-        const isContinuing = interruptedStepText.length > 0;
-        const attemptBaseMessages: ModelMessage[] = isContinuing
-          ? [
-              ...committedMessages,
-              { role: 'assistant', content: interruptedStepText },
-              { role: 'user', content: buildContinuationPrompt(interruptedStepText) },
-            ]
-          : [...committedMessages];
-        const attemptCommittedMessages: ModelMessage[] = [...attemptBaseMessages];
-
-        const attemptSteering = experimental_createSteering();
-        steerSession.attachAttemptSteering(attemptSteering);
-
-        let isContinuationStep = isContinuing;
-        let deduper = isContinuationStep
-          ? createContinuationOverlapDeduper(interruptedStepText)
-          : undefined;
-        let stepStartedToolCall = false;
-        let sawAttemptFinishStep = false;
-        let currentStepSteeringMessages: ModelMessage[] = [];
-        const seenAttemptSteerIds = new Set<string>();
-        const remainingSteps = Math.max(1, maxSteps - completedSteps);
-
-        const emitTextDelta = (delta: string) => {
-          const newSegment = textSegmentState.pendingNew;
-          textSegmentState.pendingNew = false;
-          textSegmentState.lastKind = 'text';
-          finalText += delta;
-          interruptedStepText += delta;
-          emit({
-            type: 'text_delta',
-            delta,
-            ...(newSegment ? { newSegment: true } : {}),
-          });
-        };
-
-        const flushDeduper = () => {
-          if (!deduper) return;
-          const flushed = deduper.flush();
-          if (flushed) emitTextDelta(flushed);
-        };
-
-        ctx.telemetry?.markRequestStart();
-        const result = (this.options.streamText ?? streamText)({
-          model,
-          instructions: instructions || undefined,
-          messages: attemptBaseMessages,
-          tools,
-          stopWhen: customAgent
-            ? stepCountIs(remainingSteps)
-            : [stepCountIs(remainingSteps), hasToolCall('ask_question')],
-          abortSignal: signal,
-          maxRetries: 0,
-          onError: () => {},
-          experimental_steering: attemptSteering,
-          onStepEnd: (stepResult) => {
-            if (stepResult.finishReason === 'error') return;
-            if (stepResult.experimental_steeringMessages?.length) {
-              attemptCommittedMessages.push(...stepResult.experimental_steeringMessages);
-            }
-            if (stepResult.response.messages.length > 0) {
-              attemptCommittedMessages.push(...stepResult.response.messages);
-            }
-            for (const steerId of seenAttemptSteerIds) {
-              committedSteerIds.add(steerId);
-            }
-            seenAttemptSteerIds.clear();
-            committedMessages = [...attemptCommittedMessages];
-            completedSteps++;
-            stepRetries = 0;
-          },
+      const runLoop = customAgent?.source === 'plugin' ? runPluginAgentLoop : runAgentLoop;
+      loopResult = await runLoop({
+        model,
+        instructions: instructions || undefined,
+        messages: initialMessages,
+        tools,
+        signal,
+        maxSteps,
+        retry: retryLimits,
+        steering: steerController,
+        extraStopConditions: customAgent ? undefined : [hasToolCall('ask_question')],
+        canRetry: () => !askedQuestion,
+        streamText: this.options.streamText,
+        ...(customAgent?.source === 'plugin' && this.options.pluginAgentTimeoutMs !== undefined
+          ? { timeoutMs: this.options.pluginAgentTimeoutMs }
+          : {}),
+        generation: {
           ...(sdkReasoning ? { reasoning: sdkReasoning } : {}),
           ...(effectivePersona?.temperature !== undefined && !isSiwc
             ? { temperature: effectivePersona.temperature }
@@ -1298,170 +1087,91 @@ export class PersonalAgentAdapter implements AgentAdapter {
                 },
               }
             : {}),
-        });
-
-        try {
-          for await (const part of result.fullStream) {
-            if (signal.aborted || part.type === 'abort') return;
-            switch (part.type) {
-              case 'start-step':
-                ctx.telemetry?.markRequestStart();
-                break;
-              case 'steering-message':
-                flushDeduper();
-                currentStepSteeringMessages.push(part.message);
-                seenAttemptSteerIds.add(part.id);
-                isContinuationStep = false;
-                deduper = undefined;
-                interruptedStepText = '';
-                textSegmentState.lastKind = 'other';
-                textSegmentState.pendingNew = false;
-                if (finalText.length > 0 && !finalText.endsWith('\n')) {
-                  finalText += '\n\n';
-                  emit({ type: 'text_delta', delta: '\n\n' });
-                }
-                break;
-              case 'reasoning-delta':
-                // Suppress continuation reasoning chunks so mid-sentence retries do not split the active text segment.
-                if (!isContinuationStep) {
-                  textSegmentState.lastKind = 'other';
-                  textSegmentState.pendingNew = false;
-                  emit({ type: 'reasoning_delta', delta: part.text });
-                }
-                break;
-              case 'text-delta':
-                if (deduper) {
-                  const out = deduper.push(part.text);
-                  if (out) emitTextDelta(out);
-                } else {
-                  emitTextDelta(part.text);
-                }
-                break;
-              case 'tool-call':
-                flushDeduper();
-                stepStartedToolCall = true;
-                textSegmentState.lastKind = 'other';
-                textSegmentState.pendingNew = false;
-                if (part.toolName === 'ask_question') {
-                  askedQuestion = true;
-                }
-                emit({ type: 'tool_start', toolCallId: part.toolCallId, toolName: part.toolName, input: part.input });
-                break;
-              case 'tool-result':
-              case 'tool-error': {
-                if (part.type === 'tool-result' && part.preliminary) break;
-                // SDK tool errors (including approval denials) go back to the model for the next step.
-                const output = part.type === 'tool-error' ? part.error : part.output;
-                emit({
-                  type: 'tool_end', toolCallId: part.toolCallId, toolName: part.toolName,
-                  isError: part.type === 'tool-error',
-                  outputSummary: truncateToolOutput(output instanceof Error ? output.message : String(output)),
-                });
-                break;
+        },
+        onEvent: (event) => {
+          switch (event.type) {
+            case 'request_start':
+              ctx.telemetry?.markRequestStart();
+              break;
+            case 'text_delta':
+              emit({
+                type: 'text_delta',
+                delta: event.delta,
+                ...(event.newSegment ? { newSegment: true } : {}),
+              });
+              break;
+            case 'reasoning_delta':
+              emit({ type: 'reasoning_delta', delta: event.delta });
+              break;
+            case 'tool_start':
+              if (event.toolName === 'ask_question') {
+                askedQuestion = true;
               }
-              case 'finish-step': {
-                flushDeduper();
-                if (textSegmentState.lastKind === 'text') {
-                  textSegmentState.pendingNew = true;
-                }
-                interruptedStepText = '';
-                isContinuationStep = false;
-                deduper = undefined;
-                stepStartedToolCall = false;
-                currentStepSteeringMessages = [];
-                stepRetries = 0;
-                const stepUsage = normalizeAiSdkUsage(part.usage, { includeContextUsed: true });
-                if (stepUsage) {
-                  sawAttemptFinishStep = true;
-                  mainStepsUsage = mainStepsUsage ? addTokenUsage(mainStepsUsage, stepUsage) : stepUsage;
-                  recordRuntimeSnapshot(stepUsage, attemptCommittedMessages);
-                  emitCombinedUsage();
-                }
-                break;
+              emit({
+                type: 'tool_start',
+                toolCallId: event.toolCallId,
+                toolName: event.toolName,
+                input: event.input,
+              });
+              break;
+            case 'tool_end':
+              emit({
+                type: 'tool_end',
+                toolCallId: event.toolCallId,
+                toolName: event.toolName,
+                isError: event.isError,
+                outputSummary: truncateToolOutput(event.outputText),
+              });
+              break;
+            case 'step_usage': {
+              const stepUsage = normalizeAiSdkUsage(event.rawUsage, { includeContextUsed: true });
+              if (stepUsage) {
+                mainStepsUsage = mainStepsUsage
+                  ? addTokenUsage(mainStepsUsage, stepUsage)
+                  : stepUsage;
+                recordRuntimeSnapshot(stepUsage, event.inputMessagesSnapshot);
+                emitCombinedUsage();
               }
-              case 'finish': {
-                flushDeduper();
-                if (!sawAttemptFinishStep) {
-                  const total = normalizeAiSdkUsage(part.totalUsage, { includeContextUsed: true });
-                  if (total) {
-                    mainStepsUsage = mainStepsUsage
-                      ? addTokenUsage(mainStepsUsage, total)
-                      : total;
-                    if (total.contextUsed === undefined && mainStepsUsage.contextUsed === undefined) {
-                      delete mainStepsUsage.contextUsed;
-                    }
-                    recordRuntimeSnapshot(total, attemptCommittedMessages);
-                    emitCombinedUsage();
-                  }
-                }
-                break;
-              }
-              case 'error':
-                throw part.error;
+              break;
             }
-          }
-          flushDeduper();
-          steerSession.detachAttemptSteering();
-          break;
-        } catch (error) {
-          steerSession.detachAttemptSteering();
-          if (signal.aborted) return;
-
-          if (currentStepSteeringMessages.length > 0) {
-            committedMessages = [...attemptCommittedMessages, ...currentStepSteeringMessages];
-            for (const steerId of seenAttemptSteerIds) {
-              committedSteerIds.add(steerId);
+            case 'attempt_usage': {
+              const total = normalizeAiSdkUsage(event.rawUsage, { includeContextUsed: true });
+              if (total) {
+                mainStepsUsage = mainStepsUsage
+                  ? addTokenUsage(mainStepsUsage, total)
+                  : total;
+                if (total.contextUsed === undefined && mainStepsUsage.contextUsed === undefined) {
+                  delete mainStepsUsage.contextUsed;
+                }
+                recordRuntimeSnapshot(total, event.inputMessagesSnapshot);
+                emitCombinedUsage();
+              }
+              break;
             }
-            seenAttemptSteerIds.clear();
-            currentStepSteeringMessages = [];
+            case 'retry':
+              console.warn(
+                `[l2y-server] Personal stream interrupted (task=${ctx.task.id}), retrying ${event.attempt}/${event.maxAttempts}:`,
+                event.error instanceof Error ? event.error.message : String(event.error),
+              );
+              emit({
+                type: 'status',
+                status: 'running',
+                detail: event.continuing
+                  ? `连接中断，正在自动重试续接 (${event.attempt}/${event.maxAttempts})...`
+                  : `连接中断，正在自动重试 (${event.attempt}/${event.maxAttempts})...`,
+              });
+              break;
           }
-
-          const canRetry =
-            !stepStartedToolCall
-            && !askedQuestion
-            && stepRetries < maxStreamRetries
-            && totalRetries < maxTotalStreamRetries
-            && isRetryableStreamError(error);
-          if (!canRetry) throw error;
-
-          // Flush microtasks so any synchronously delivered steer outcome settles before building retry messages.
-          await Promise.resolve();
-          const extraDelivered = steerSession.consumeDeliveredUncommitted(committedSteerIds);
-          if (extraDelivered.length > 0) {
-            committedMessages = [...committedMessages, ...extraDelivered];
-            isContinuationStep = false;
-            deduper = undefined;
-            interruptedStepText = '';
-          }
-
-          stepRetries++;
-          totalRetries++;
-          console.warn(
-            `[l2y-server] Personal stream interrupted (task=${ctx.task.id}), retrying ${stepRetries}/${maxStreamRetries}:`,
-            error instanceof Error ? error.message : String(error),
-          );
-          emit({
-            type: 'status',
-            status: 'running',
-            detail: interruptedStepText.length > 0
-              ? `连接中断，正在自动重试续接 (${stepRetries}/${maxStreamRetries})...`
-              : `连接中断，正在自动重试 (${stepRetries}/${maxStreamRetries})...`,
-          });
-
-          await sleepWithSignal(
-            computeStreamRetryDelayMs(error, stepRetries, retryBaseDelayMs),
-            signal,
-          );
-        }
-      }
-    } catch (error) {
-      if (!signal.aborted) throw error;
+        },
+      });
     } finally {
-      steerSession.finish();
+      steerController.finish();
       this.activeSteerings.delete(ctx.task.id);
       if (mutated && ctx.task.workspacePath) await captureChanges(ctx);
     }
-    if (!signal.aborted) emit({ type: 'completed', finalText });
+    if (!signal.aborted && !loopResult.aborted) {
+      emit({ type: 'completed', finalText: loopResult.text });
+    }
   }
 
   async steer(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult> {
@@ -1472,9 +1182,9 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const userMessage = buildPersonalUserMessage(
       input.prompt,
       input.inputArtifacts,
-      session.ctx.artifacts,
+      session.artifacts,
     );
-    return session.steer(userMessage);
+    return session.controller.steer(userMessage);
   }
 
   async askSideQuestion(ctx: AdapterSideQuestionContext): Promise<string> {

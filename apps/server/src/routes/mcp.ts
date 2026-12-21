@@ -5,16 +5,37 @@ import {
   type McpServer,
 } from '@l2y/shared';
 import { Hono } from 'hono';
-import type { McpServerRepo } from '../db/repos.js';
+import { resolvePersonalCapabilities } from '../core/personal-capabilities.js';
+import type { McpServerRepo, PluginRepo, SkillRepo } from '../db/repos.js';
 import { type McpManager, parseMcpJsonImport } from '../mcp/manager.js';
+
+export interface McpRouteOptions {
+  plugins?: PluginRepo;
+  skills?: SkillRepo;
+  dataDir?: string;
+}
 
 export function createMcpRoutes(
   mcpServers: McpServerRepo,
   mcpManager: McpManager,
+  options: McpRouteOptions = {},
 ): Hono {
   const app = new Hono();
 
   app.get('/', (c) => {
+    const workspacePath = c.req.query('workspacePath')?.trim() || undefined;
+    if (workspacePath && options.plugins) {
+      const capabilities = resolvePersonalCapabilities({
+        workspacePath,
+        repos: {
+          mcpServers,
+          plugins: options.plugins,
+          skills: options.skills,
+        },
+        dataDir: options.dataDir,
+      });
+      return c.json({ servers: capabilities.allMcpServers });
+    }
     return c.json({ servers: mcpServers.list() });
   });
 

@@ -36,6 +36,8 @@ import type {
   TranslateMessageInput,
   UpdateQueuedMessageInput,
 } from '@l2y/shared';
+import { extractSlashSkillInvocation } from '../skills/loader.js';
+import { resolvePersonalCapabilities } from './personal-capabilities.js';
 import { firstString, object } from '../adapters/process.js';
 import {
   collectIncrementalRoomHistory,
@@ -274,6 +276,7 @@ export class RoomHub {
     private readonly maxHandoffsOverride?: number,
     private readonly utilityAi?: UtilityAiService,
     private readonly safetyGuard?: SafetyGuardService,
+    private readonly dataDir?: string,
   ) {
     this.continuations = new Continuations(repos);
   }
@@ -285,6 +288,26 @@ export class RoomHub {
       ?? this.repos.personas.getById(defaultPersonaId)
       ?? this.repos.personas.list()[0]
     );
+  }
+
+  private resolvePluginSkillRefsForPrompt(
+    room: Room,
+    content: string,
+    customAgent: CustomAgent | undefined,
+  ): string[] {
+    const persona = this.resolveRoomPersona(room);
+    const capabilities = resolvePersonalCapabilities({
+      workspacePath: room.workspacePath || undefined,
+      persona,
+      customAgent,
+      repos: this.repos,
+      dataDir: this.dataDir,
+    });
+    const match = extractSlashSkillInvocation(content, capabilities.skills);
+    if (match && match.skill.source === 'plugin') {
+      return [match.skill.id];
+    }
+    return [];
   }
 
   private readonly continuations: Continuations;
@@ -313,11 +336,21 @@ export class RoomHub {
     content: string,
     explicitTarget?: AgentKind,
     explicitCustomAgentId?: string,
+    room?: Room,
   ): CustomAgent | undefined {
+    const capabilities = resolvePersonalCapabilities({
+      workspacePath: room?.workspacePath || undefined,
+      persona: room ? this.resolveRoomPersona(room) : undefined,
+      repos: this.repos,
+      dataDir: this.dataDir,
+    });
+
     if (explicitCustomAgentId) {
-      const found = this.repos.customAgents.getById(explicitCustomAgentId);
-      if (!found || !found.enabled) {
-        throw new Error(`Custom agent not found or disabled: ${explicitCustomAgentId}`);
+      const found = capabilities.customAgents.find((a) => a.id === explicitCustomAgentId);
+      if (!found) {
+        throw new Error(
+          `Custom agent not found, disabled, or not authorized for this workspace/persona: ${explicitCustomAgentId}`,
+        );
       }
       return found;
     }
@@ -330,8 +363,17 @@ export class RoomHub {
     if (slug === 'personal' || slug === 'codex' || slug === 'agy') {
       return undefined;
     }
-    const found = this.repos.customAgents.getBySlug(slug);
-    return found?.enabled ? found : undefined;
+    const found = capabilities.customAgents.find((a) => a.slug.toLowerCase() === slug);
+    if (found) return found;
+    const conflict = capabilities.conflicts.find(
+      (c) => c.kind === 'agent' && c.slug.toLowerCase() === slug,
+    );
+    if (conflict) {
+      throw new Error(
+        `插件智能体 "@${slug}" 因与本地智能体冲突已暂停（${conflict.conflictingLabel}），请在「设置 → 插件」中解决冲突。`,
+      );
+    }
+    return undefined;
   }
 
   verifyHookToken(taskId: string, token: string | undefined): boolean {
@@ -1050,7 +1092,7 @@ export class RoomHub {
     targetAgent?: AgentKind,
     customAgentId?: string,
   ): { targetAgent: AgentKind; customAgent?: CustomAgent } {
-    const customAgent = this.resolveCustomAgentTarget(content, targetAgent, customAgentId);
+    const customAgent = this.resolveCustomAgentTarget(content, targetAgent, customAgentId, room);
     const resolved = customAgent ? 'personal' : this.resolveTargetAgent(content, targetAgent);
     if (!room.workspacePath && resolved !== 'personal') {
       throw new Error(`Bind a local project workspace folder before using @${resolved}.`);
@@ -1125,12 +1167,17 @@ export class RoomHub {
       return { queued: false, ...dispatched };
     }
 
+    const pluginRefs =
+      resolved.targetAgent === 'personal'
+        ? this.resolvePluginSkillRefsForPrompt(room, content, resolved.customAgent)
+        : [];
     const queuedMessage = this.repos.queuedMessages.create({
       roomId,
       content,
       targetAgent: resolved.targetAgent,
       customAgentId: resolved.customAgent?.id,
       inputArtifactIds: input.inputArtifactIds,
+      pluginRefs,
     });
     if (this.repos.roomShares.resetWakeCounterForRoom(roomId)) {
       this.bus.emit(roomId, { type: 'share_updated', roomId });
@@ -1165,7 +1212,7 @@ export class RoomHub {
       ? (nextBuiltInMatch[1].toLowerCase() as AgentKind)
       : undefined;
     const nextCustomFromText = !nextBuiltInPrefix
-      ? this.resolveCustomAgentTarget(nextContent)
+      ? this.resolveCustomAgentTarget(nextContent, undefined, undefined, room)
       : undefined;
 
     let candidateCustomId: string | undefined;
@@ -1204,11 +1251,16 @@ export class RoomHub {
       candidateCustomId,
     );
 
+    const pluginRefs =
+      resolved.targetAgent === 'personal'
+        ? this.resolvePluginSkillRefsForPrompt(room, nextContent, resolved.customAgent)
+        : [];
     const updated = this.repos.queuedMessages.update(queuedId, {
       content: nextContent,
       targetAgent: resolved.targetAgent,
       customAgentId: resolved.customAgent?.id ?? null,
       inputArtifactIds: nextArtifactIds,
+      pluginRefs,
     });
     if (!updated) {
       throw new Error(`Queued message not found: ${queuedId}`);
@@ -1410,6 +1462,27 @@ export class RoomHub {
       fresh.item.customAgentId,
     );
 
+    if (fresh.item.pluginRefs && fresh.item.pluginRefs.length > 0) {
+      const persona =
+        this.repos.personas.getById(freshRoom.defaultPersonaId)
+        ?? this.repos.personas.getById(this.repos.settings.get('defaultPersonaId') ?? 'default-personal')
+        ?? this.repos.personas.list()[0];
+      const capabilities = resolvePersonalCapabilities({
+        workspacePath: freshRoom.workspacePath || undefined,
+        persona,
+        customAgent: resolved.customAgent,
+        repos: this.repos,
+        dataDir: this.dataDir,
+      });
+      const activeIds = new Set(capabilities.skills.map((s) => s.id));
+      const missing = fresh.item.pluginRefs.filter((ref) => !activeIds.has(ref));
+      if (missing.length > 0) {
+        throw new Error(
+          `排队消息引用的插件技能已停用、卸载或存在冲突（${missing.join(', ')}），请重新启用后再发送。`,
+        );
+      }
+    }
+
     this.repos.queuedMessages.delete(fresh.item.id);
     this.emitQueueUpdated(roomId);
 
@@ -1543,8 +1616,13 @@ export class RoomHub {
           }
           continue;
         }
-        const custom = this.repos.customAgents.getBySlug(slug);
-        if (custom?.enabled && room.participants.includes('personal')) {
+        const custom = resolvePersonalCapabilities({
+          workspacePath: room.workspacePath || undefined,
+          persona: this.resolveRoomPersona(room),
+          repos: this.repos,
+          dataDir: this.dataDir,
+        }).customAgents.find((a) => a.slug.toLowerCase() === slug);
+        if (custom && room.participants.includes('personal')) {
           return { targetAgent: 'personal', customAgent: custom };
         }
       }
@@ -1734,9 +1812,14 @@ export class RoomHub {
       if (!room.participants.includes(next.targetAgent)) continue;
       if (!room.workspacePath && next.targetAgent !== 'personal') continue;
       const customAgent = next.customAgentId
-        ? this.repos.customAgents.getById(next.customAgentId)
+        ? resolvePersonalCapabilities({
+            workspacePath: room.workspacePath || undefined,
+            persona: this.resolveRoomPersona(room),
+            repos: this.repos,
+            dataDir: this.dataDir,
+          }).customAgents.find((a) => a.id === next.customAgentId)
         : undefined;
-      if (next.customAgentId && (!customAgent || !customAgent.enabled)) continue;
+      if (next.customAgentId && !customAgent) continue;
       return { room, trigger, customAgent, wake: next };
     }
   }
@@ -1880,6 +1963,7 @@ export class RoomHub {
       trimmed,
       nextTargetAgent,
       input.customAgentId,
+      room,
     );
     const resolvedAgent = customAgent
       ? 'personal'
@@ -2043,10 +2127,17 @@ export class RoomHub {
         ?? this.repos.personas.list()[0])
       : undefined;
     const customAgent = task.customAgentId
-      ? this.repos.customAgents.getById(task.customAgentId)
+      ? resolvePersonalCapabilities({
+          workspacePath: room?.workspacePath || task.workspacePath || undefined,
+          persona,
+          repos: this.repos,
+          dataDir: this.dataDir,
+        }).customAgents.find((a) => a.id === task.customAgentId)
       : undefined;
-    if (task.customAgentId && (!customAgent || !customAgent.enabled)) {
-      throw new Error(`Custom agent not found or disabled: ${task.customAgentId}`);
+    if (task.customAgentId && !customAgent) {
+      throw new Error(
+        `Custom agent not found, disabled, or not authorized for this workspace/persona: ${task.customAgentId}`,
+      );
     }
     const resolvedHandoff = this.resolveHandoffContext(task);
     const excludedHistoryIds = [
@@ -2492,7 +2583,7 @@ export class RoomHub {
         ...(historyOverflowRefs ? { historyOverflowRefs } : {}),
         triggerMessageId: runOptions.triggerMessageId,
         handoff: resolvedHandoff,
-        collaboration,
+        collaboration: customAgent?.allowAutoHandoff === false ? undefined : collaboration,
         inputArtifacts,
         artifacts: this.artifacts,
         hookToken: crypto.randomBytes(24).toString('hex'),
@@ -2678,7 +2769,11 @@ export class RoomHub {
               telemetry: finalTelemetry,
               finishedAt: now,
             });
-            if (!signal.aborted && !handle!.draft.questions?.questions.length) {
+            if (
+              !signal.aborted
+              && !handle!.draft.questions?.questions.length
+              && customAgent?.allowAutoHandoff !== false
+            ) {
               const directive = parseHandoffDirective(finalText);
               if (directive) {
                 if (directive.targetAgent === task.agent) {

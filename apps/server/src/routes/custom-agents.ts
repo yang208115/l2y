@@ -1,11 +1,36 @@
 import { CreateCustomAgentInputSchema, UpdateCustomAgentInputSchema } from '@l2y/shared';
 import { Hono } from 'hono';
-import type { CustomAgentRepo } from '../db/repos.js';
+import { resolvePersonalCapabilities } from '../core/personal-capabilities.js';
+import type { CustomAgentRepo, McpServerRepo, PluginRepo, SkillRepo } from '../db/repos.js';
 
-export function createCustomAgentRoutes(customAgents: CustomAgentRepo): Hono {
+export interface CustomAgentRouteOptions {
+  plugins?: PluginRepo;
+  skills?: SkillRepo;
+  mcpServers?: McpServerRepo;
+  dataDir?: string;
+}
+
+export function createCustomAgentRoutes(
+  customAgents: CustomAgentRepo,
+  options: CustomAgentRouteOptions = {},
+): Hono {
   const app = new Hono();
 
   app.get('/', (c) => {
+    const workspacePath = c.req.query('workspacePath')?.trim() || undefined;
+    if (workspacePath && options.plugins) {
+      const capabilities = resolvePersonalCapabilities({
+        workspacePath,
+        repos: {
+          customAgents,
+          plugins: options.plugins,
+          skills: options.skills,
+          mcpServers: options.mcpServers,
+        },
+        dataDir: options.dataDir,
+      });
+      return c.json({ agents: capabilities.allCustomAgents });
+    }
     return c.json({ agents: customAgents.list() });
   });
 

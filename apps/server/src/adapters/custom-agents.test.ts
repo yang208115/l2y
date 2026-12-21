@@ -245,3 +245,130 @@ test('RoomHub routes @<custom-slug> directly to CustomAgent and persists customA
   assert.equal(patchRes.status, 200);
   assert.equal(repos.customAgents.getById(custom.id)?.name, '高级审查员');
 });
+
+test('Direct @custom-agent supports steering while omitting ask_question, context snapshots, and promptCacheKey', async (t) => {
+  const { ctx, events } = fixture(t, 'personal');
+  const persona: Persona = {
+    id: 'p-base',
+    name: 'Base',
+    systemPrompt: 'Base prompt',
+    provider: 'openai',
+    model: 'gpt-4o-mini',
+    enabledTools: ['ask_question', 'read_file'],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  ctx.persona = persona;
+  ctx.customAgent = {
+    id: 'ca-direct',
+    slug: 'reviewer',
+    name: 'Reviewer',
+    description: 'Direct reviewer',
+    systemPrompt: 'Review directly.',
+    enabledTools: ['ask_question', 'read_file'],
+    enabled: true,
+    source: 'db',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  let snapshotCalled = false;
+  let seenTools: string[] = [];
+  let seenOpenAiOptions: unknown;
+  let releaseStream!: () => void;
+  let notifyReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    notifyReady = resolve;
+  });
+
+  let callIdx = 0;
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      const idx = callIdx++;
+      if (idx === 0) {
+        return {
+          stream: new ReadableStream({
+            async start(controller) {
+              controller.enqueue({ type: 'text-start', id: 'd1' });
+              controller.enqueue({ type: 'text-delta', id: 'd1', delta: 'initial' });
+              notifyReady();
+              await new Promise<void>((resolve) => {
+                releaseStream = resolve;
+              });
+              controller.enqueue({ type: 'text-end', id: 'd1' });
+              controller.enqueue({
+                type: 'finish',
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 4, noCache: 4, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 2, text: 2, reasoning: 0 },
+                },
+              });
+              controller.close();
+            },
+          }),
+        };
+      }
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'd2' },
+          { type: 'text-delta', id: 'd2', delta: 'steered reply' },
+          { type: 'text-end', id: 'd2' },
+          {
+            type: 'finish',
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 6, noCache: 6, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 3, text: 3, reasoning: 0 },
+            },
+          },
+        ]),
+      };
+    },
+  });
+
+  const realAdapter = new PersonalAgentAdapter({
+    resolveModel: () => model,
+    onContextSnapshot: () => {
+      snapshotCalled = true;
+    },
+  });
+
+  const runPromise = realAdapter.run(ctx);
+  await ready;
+  await t.waitFor(() =>
+    assert.ok(events.some((e) => e.type === 'text_delta' && e.delta === 'initial')),
+  );
+  const steerRes = await realAdapter.steer(ctx.task.id, {
+    prompt: '补充关注边界条件',
+    inputArtifacts: [],
+  });
+  assert.equal(steerRes.steered, true);
+  releaseStream();
+  await runPromise;
+
+  assert.equal(await steerRes.delivery, 'delivered');
+  assert.equal(snapshotCalled, false);
+
+  // Also assert tool filtering & absent promptCacheKey via streamText spy.
+  const spyAdapter = new PersonalAgentAdapter({
+    resolveModel: () => model,
+    onContextSnapshot: () => {
+      snapshotCalled = true;
+    },
+    streamText: (opts) => {
+      seenTools = Object.keys(opts.tools ?? {});
+      seenOpenAiOptions = opts.providerOptions?.openai;
+      return {
+        fullStream: (async function* () {
+          yield { type: 'text-delta', id: 's', text: 'ok' } as never;
+        })(),
+      };
+    },
+  });
+  await spyAdapter.run(ctx);
+  assert.equal(seenTools.includes('ask_question'), false);
+  assert.equal(seenTools.includes('read_file'), true);
+  assert.equal(seenOpenAiOptions, undefined);
+  assert.equal(snapshotCalled, false);
+});

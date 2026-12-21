@@ -8,17 +8,18 @@ import {
   UpdateSkillInputSchema,
 } from '@l2y/shared';
 import { Hono } from 'hono';
-import type { SkillRepo } from '../db/repos.js';
+import { resolvePersonalCapabilities } from '../core/personal-capabilities.js';
+import type { PluginRepo, SkillRepo } from '../db/repos.js';
 import {
   normalizeSkillSlug,
   parseSkillMarkdown,
-  resolveAvailableSkills,
   scanSkillDirectory,
 } from '../skills/loader.js';
 
 export interface SkillRouteOptions {
   dataDir?: string;
   allowLocalFilesystem?: boolean;
+  plugins?: PluginRepo;
 }
 
 const MAX_IMPORT_FILE_BYTES = 256 * 1024;
@@ -45,13 +46,12 @@ export function createSkillRoutes(
       scopeFilter = parsed.data;
     }
 
-    let list = resolveAvailableSkills({
-      repo: skills,
-      dataDir: options.dataDir,
+    let list = resolvePersonalCapabilities({
       workspacePath,
-      enabledOnly: false,
-      includeFilesystem: includeFs,
-    });
+      repos: { skills, plugins: options.plugins },
+      dataDir: options.dataDir,
+      includeFilesystemSkills: includeFs,
+    }).allSkills;
 
     if (scopeFilter) {
       list = list.filter((s) => s.scope === scopeFilter);

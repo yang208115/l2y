@@ -15,8 +15,6 @@ import {
   type ContextBreakdownItem,
   type ContextCacheBreakdown,
   type ContextCategoryKey,
-  type CustomAgent,
-  type McpServer,
   type PerformanceRequestSample,
   type Persona,
   type ProviderKind,
@@ -36,9 +34,10 @@ import {
 import type { Repositories } from '../db/repos.js';
 import { McpManager, normalizeMcpInputSchema, type McpRuntimeSummary, type ResolvedMcpTool } from '../mcp/manager.js';
 import type { SiwcAuthManager } from '../siwc/index.js';
-import { parseSkillMarkdown, resolveAvailableSkills } from '../skills/loader.js';
+import { parseSkillMarkdown } from '../skills/loader.js';
 import { TOOL_REGISTRY } from '../tools/registry.js';
 import { readAgyConversationTelemetry, type AgyConversationTelemetry } from './agy-session-telemetry.js';
+import { resolvePersonalCapabilities } from './personal-capabilities.js';
 import type { ProfileMemoryService } from './profile-memory.js';
 
 const MAX_JSONL_BYTES = 24 * 1024 * 1024;
@@ -334,28 +333,6 @@ function isInsideDir(baseRealPath: string, candidateRealPath: string): boolean {
   return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
-function filterServersByAllowlist(
-  servers: readonly McpServer[],
-  allowlist?: readonly string[],
-): McpServer[] {
-  if (allowlist === undefined) return [...servers];
-  const allowed = new Set(allowlist.map((item) => item.trim().toLowerCase()).filter(Boolean));
-  return servers.filter(
-    (s) => allowed.has(s.id.toLowerCase()) || allowed.has(s.slug.toLowerCase()),
-  );
-}
-
-function filterCustomAgentsByAllowlist(
-  agents: readonly CustomAgent[],
-  allowlist?: readonly string[],
-): CustomAgent[] {
-  if (allowlist === undefined) return [...agents];
-  const allowed = new Set(allowlist.map((item) => item.trim().toLowerCase()).filter(Boolean));
-  return agents.filter(
-    (a) => allowed.has(a.id.toLowerCase()) || allowed.has(a.slug.toLowerCase()),
-  );
-}
-
 function estimateBudgetedRoomMessagesTokens(messages: readonly ChatMessage[]): number {
   const visible = messages.filter(
     (msg) =>
@@ -496,20 +473,15 @@ export class ContextAnalysisService {
     const profileEnabled = Boolean(profileMemory?.isEnabled());
     const profileCore = profileMemory?.getCoreProfile() ?? '';
     const contextMemories = repos.memories.listForContext(workspacePath, 20);
-    const availableSkills = resolveAvailableSkills({
-      repo: repos.skills,
-      dataDir,
+    const capabilities = resolvePersonalCapabilities({
       workspacePath: workspacePath || undefined,
-      allowlist: persona?.enabledSkills,
-      enabledOnly: true,
+      persona,
+      repos,
+      dataDir,
     });
-    const allEnabledAgents = repos.customAgents.list({ enabledOnly: true });
-    const availableCustomAgents = filterCustomAgentsByAllowlist(
-      allEnabledAgents,
-      persona?.enabledAgentIds,
-    );
-    const allEnabledMcp = repos.mcpServers.list({ enabledOnly: true });
-    const allowedMcp = filterServersByAllowlist(allEnabledMcp, persona?.enabledMcpServerIds);
+    const availableSkills = capabilities.skills;
+    const availableCustomAgents = capabilities.customAgents;
+    const allowedMcp = capabilities.mcpServers;
     const cachedMcp = mcpManager
       ? mcpManager.getCachedTools(allowedMcp, workspacePath || undefined)
       : { tools: [] as ResolvedMcpTool[], summaries: [] as McpRuntimeSummary[] };

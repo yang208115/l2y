@@ -12,8 +12,9 @@ import type { AgyAcpAdapter } from '../adapters/agy-acp.js';
 import { buildCodexHookConfigSnippet, type CodexAdapter } from '../adapters/codex.js';
 import type { AdapterRegistry } from '../adapters/types.js';
 import { REPO_ROOT } from '../config.js';
+import { resolvePersonalCapabilities } from '../core/personal-capabilities.js';
 import { resolveProviderSettings } from '../core/provider-settings.js';
-import type { SettingsRepo } from '../db/repos.js';
+import type { Repositories, SettingsRepo } from '../db/repos.js';
 import { listSiwcModels, type SiwcAuthManager, type SiwcModelsService } from '../siwc/index.js';
 import { listRegisteredToolNames, listToolMetadata } from '../tools/registry.js';
 
@@ -170,8 +171,46 @@ export function createAgentRoutes(
   siwc?: SiwcAuthManager,
   modelsService?: SiwcModelsService,
   codex?: Pick<CodexAdapter, 'getCapabilities' | 'updateConfig'>,
+  personalCapabilitiesDeps?: { repos: Repositories; dataDir?: string },
 ): Hono {
   const app = new Hono();
+
+  app.get('/personal/capabilities', (c) => {
+    const workspacePath = c.req.query('workspacePath')?.trim() || undefined;
+    const personaId = c.req.query('personaId')?.trim() || undefined;
+    if (!personalCapabilitiesDeps) {
+      return c.json({
+        workspacePath: workspacePath ?? '',
+        personaId,
+        skills: [],
+        customAgents: [],
+        mcpServers: [],
+        panels: [],
+        conflicts: [],
+      });
+    }
+    const { repos, dataDir } = personalCapabilitiesDeps;
+    const defaultId = repos.settings.get('defaultPersonaId') ?? 'default-personal';
+    const persona =
+      (personaId ? repos.personas.getById(personaId) : undefined)
+      ?? repos.personas.getById(defaultId)
+      ?? repos.personas.list()[0];
+    const capabilities = resolvePersonalCapabilities({
+      workspacePath,
+      persona,
+      repos,
+      dataDir,
+    });
+    return c.json({
+      workspacePath: capabilities.workspacePath,
+      personaId: persona?.id,
+      skills: capabilities.skills,
+      customAgents: capabilities.customAgents,
+      mcpServers: capabilities.mcpServers,
+      panels: capabilities.panels,
+      conflicts: capabilities.conflicts,
+    });
+  });
 
   app.get('/health', async (c) => {
     const checks = await Promise.all(
