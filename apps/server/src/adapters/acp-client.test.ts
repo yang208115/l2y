@@ -251,6 +251,33 @@ lines.on('line', (line) => {
       return;
     }
     promptId = id;
+    if (scenario === 'terminal-tool-call') {
+      update('tool_call', {
+        toolCallId: 'call_fast_read',
+        name: 'read_file',
+        status: 'completed',
+        title: 'File apps/server/src/adapters/personal.ts',
+        rawInput: { Path: '/tmp/personal.ts' },
+        rawOutput: 'Showing lines 1-10',
+      });
+      // Duplicate follow-up terminal update must be ignored idempotently
+      update('tool_call_update', {
+        toolCallId: 'call_fast_read',
+        name: 'read_file',
+        status: 'completed',
+        rawOutput: 'Showing lines 1-10',
+      });
+      update('tool_call', {
+        toolCallId: 'call_bad_cmd',
+        name: ' run_command',
+        status: 'failed',
+        title: 'Run  run_command',
+        rawInput: { CommandLine: 'ls' },
+        rawOutput: 'unknown tool: " run_command"',
+      });
+      update('agent_message_chunk', { content: { type: 'text', text: 'done' } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
     if (scenario === 'compact-empty') {
       update('usage_update', {
         used: 505887,
@@ -1242,4 +1269,41 @@ test('AgyAcpAdapter handles /compact cleanly without empty response or pre-compa
       .join('');
     assert.equal(textDeltas, completed?.type === 'completed' ? completed.finalText : '');
   }
+});
+
+test('ACP emits tool_end immediately for single-frame terminal tool_call events without leaking running tools', { timeout: 5000 }, async (t) => {
+  const { ctx, events, adapter } = setup(t, 'terminal-tool-call');
+  await adapter.run(ctx);
+
+  const toolEvents = events.filter(
+    (e) => e.type === 'tool_start' || e.type === 'tool_end' || e.type === 'tool_output',
+  );
+  assert.deepEqual(toolEvents, [
+    {
+      type: 'tool_start',
+      toolCallId: 'call_fast_read',
+      toolName: 'read_file',
+      input: { Path: '/tmp/personal.ts' },
+    },
+    {
+      type: 'tool_end',
+      toolCallId: 'call_fast_read',
+      toolName: 'read_file',
+      isError: false,
+      outputSummary: 'Showing lines 1-10',
+    },
+    {
+      type: 'tool_start',
+      toolCallId: 'call_bad_cmd',
+      toolName: ' run_command',
+      input: { CommandLine: 'ls' },
+    },
+    {
+      type: 'tool_end',
+      toolCallId: 'call_bad_cmd',
+      toolName: ' run_command',
+      isError: true,
+      outputSummary: 'unknown tool: " run_command"',
+    },
+  ]);
 });

@@ -413,6 +413,7 @@ export class AcpClient {
   private readonly tools = new Map<string, string>();
   private readonly emittedQuestions = new Set<string>();
   private readonly emittedPlanExits = new Map<string, string>();
+  private readonly finishedTools = new Set<string>();
   private readonly activePrompts = new Set<Promise<void>>();
   private nextId = 1;
   private closing?: Promise<void>;
@@ -1017,8 +1018,38 @@ export class AcpClient {
           break;
         }
         if (this.handleExitPlanMode(update, toolCallId, toolName, rawName)) break;
-        this.tools.set(toolCallId, toolName);
+        if (toolCallId && this.finishedTools.has(toolCallId)) break;
+        const status = firstString(update.status);
+        const isTerminal = ['completed', 'failed', 'finished'].includes(status);
+        if (toolCallId && !isTerminal) {
+          this.tools.set(toolCallId, toolName);
+        }
         this.ctx.emit({ type: 'tool_start', toolCallId, toolName, input: update.rawInput ?? update.args ?? {} });
+        if (isTerminal) {
+          if (toolCallId) {
+            this.tools.delete(toolCallId);
+            this.finishedTools.add(toolCallId);
+          }
+          const extracted = extractToolOutput(update);
+          this.ctx.emit({
+            type: 'tool_end',
+            toolCallId,
+            toolName,
+            isError: status === 'failed',
+            outputSummary: truncateToolOutput(extracted || firstString(update.title, status)),
+          });
+        } else {
+          const liveOutput = extractToolOutput(update);
+          if (liveOutput) {
+            this.ctx.emit({
+              type: 'tool_output',
+              toolCallId,
+              toolName,
+              output: truncateToolOutput(liveOutput),
+              mode: 'replace',
+            });
+          }
+        }
         break;
       }
       case 'tool_call_update': {
@@ -1042,6 +1073,7 @@ export class AcpClient {
           break;
         }
         if (this.handleExitPlanMode(update, toolCallId, toolName, rawName)) break;
+        if (toolCallId && this.finishedTools.has(toolCallId)) break;
         const status = firstString(update.status);
         if (!['completed', 'failed', 'finished'].includes(status)) {
           const liveOutput = extractToolOutput(update);
@@ -1056,7 +1088,10 @@ export class AcpClient {
           }
           return;
         }
-        this.tools.delete(toolCallId);
+        if (toolCallId) {
+          this.tools.delete(toolCallId);
+          this.finishedTools.add(toolCallId);
+        }
         const extracted = extractToolOutput(update);
         this.ctx.emit({
           type: 'tool_end',
