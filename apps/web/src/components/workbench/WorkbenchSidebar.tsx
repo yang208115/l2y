@@ -7,154 +7,33 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import type {
-  AgentKind,
-  AgyCapabilities,
-  Artifact,
-  BtwState,
-  ChatMessage,
-  CodexCapabilities,
-  LiveSpeedReading,
-  Persona,
-  ResolvedPluginPanel,
-  Room,
-  StreamingDraft,
-} from '@l2y/shared';
-import {
-  Activity,
-  BarChart3,
-  Clock,
-  File,
-  Files,
-  Gauge,
-  Maximize2,
-  MessageSquarePlus,
-  Minimize2,
-  Package,
-  PanelLeft,
-  PanelRight,
-  Plus,
-  Sparkles,
-  SquareTerminal,
-  X,
-} from 'lucide-react';
+import type { WorkbenchFilePayload } from '../../api/client.js';
 import { ArtifactsPane, type ArtifactSelectRequest } from './ArtifactsPane.js';
 import { FilePane } from './FilePane.js';
 import { PluginRoomTaskStatsPane } from './PluginRoomTaskStatsPane.js';
 import { ReviewPane } from './ReviewPane.js';
 import { SideQuestionPane, resolveBtwThreadTitle } from './SideQuestionPane.js';
 import { TerminalPane } from './TerminalPane.js';
-import { WorkbenchLauncher, type WorkbenchToolKind } from './WorkbenchLauncher.js';
+import { WorkbenchLauncher } from './WorkbenchLauncher.js';
 import {
   buildWorkbenchToolRegistry,
   findWorkbenchTool,
   type WorkbenchTabKind,
-  type WorkbenchToolDescriptor,
 } from './registry.js';
-import type { WorkbenchFilePayload } from '../../api/client.js';
-import type { ParsedLocalFileUrl } from '../../localFileUrl.js';
-import type { LocalFilePreviewOutcome } from '../MarkdownContent.js';
+import { WorkbenchTopChrome } from './sidebar/TabChrome.js';
+import {
+  MAX_WIDTH_RATIO,
+  MIN_WIDTH,
+  WIDTH_STORAGE_KEY,
+  isDomTabRendered,
+  makeTabId,
+  readStoredWidth,
+  type WorkbenchOpenRequest,
+  type WorkbenchSidebarProps,
+  type WorkbenchTab,
+} from './sidebar/types-and-helpers.js';
 
-export type { WorkbenchTabKind };
-
-interface WorkbenchTab {
-  id: string;
-  kind: WorkbenchTabKind;
-  title: string;
-  btwThreadId?: string;
-  roomId?: string;
-}
-
-const WIDTH_STORAGE_KEY = 'l2y.workbench.width';
-const DEFAULT_WIDTH = 560;
-const MIN_WIDTH = 380;
-const MAX_WIDTH_RATIO = 0.78;
-
-function readStoredWidth(): number {
-  try {
-    const val = Number(localStorage.getItem(WIDTH_STORAGE_KEY));
-    if (Number.isFinite(val) && val >= MIN_WIDTH) return val;
-  } catch {
-    /* Ignore storage access errors. */
-  }
-  return DEFAULT_WIDTH;
-}
-
-function TabIcon({ descriptor }: { descriptor?: WorkbenchToolDescriptor }) {
-  switch (descriptor?.icon) {
-    case 'files':
-      return <Files size={13.5} className="shrink-0" />;
-    case 'file':
-      return <File size={13.5} className="shrink-0" />;
-    case 'terminal':
-      return <SquareTerminal size={13.5} className="shrink-0" />;
-    case 'side_question':
-      return <MessageSquarePlus size={13.5} className="shrink-0" />;
-    case 'package':
-      return <Package size={13.5} className="shrink-0" />;
-    case 'activity':
-      return <Activity size={13.5} className="shrink-0" />;
-    case 'bar_chart':
-      return <BarChart3 size={13.5} className="shrink-0" />;
-    case 'clock':
-      return <Clock size={13.5} className="shrink-0" />;
-    case 'gauge':
-      return <Gauge size={13.5} className="shrink-0" />;
-    case 'sparkles':
-    default:
-      return <Sparkles size={13.5} className="shrink-0" />;
-  }
-}
-
-let nextTabCounter = 1;
-function makeTabId(): string {
-  return `wb-tab-${nextTabCounter++}`;
-}
-
-export interface WorkbenchOpenRequest {
-  seq: number;
-  kind: WorkbenchTabKind;
-  filePath?: string;
-  line?: number;
-  endLine?: number;
-  payload?: WorkbenchFilePayload;
-  btwThreadId?: string;
-  artifactId?: string;
-  title?: string;
-}
-
-interface Props {
-  open: boolean;
-  maximized: boolean;
-  room?: Room;
-  roomId?: string;
-  workspacePath: string;
-  dark: boolean;
-  refreshKey?: number;
-  messages: ChatMessage[];
-  streaming: StreamingDraft | null;
-  artifacts: Artifact[];
-  btwThreads?: readonly BtwState[];
-  selectedAgent?: AgentKind;
-  persona?: Persona;
-  agyCaps?: AgyCapabilities;
-  codexCaps?: CodexCapabilities;
-  liveSpeed?: LiveSpeedReading | null;
-  pluginPanels?: readonly ResolvedPluginPanel[];
-  openRequest?: WorkbenchOpenRequest | null;
-  onToggleMaximize: () => void;
-  onClose: () => void;
-  onBindWorkspace: () => void;
-  onSendArtifactToAgent?: (artifact: Artifact, targetAgent?: AgentKind) => void;
-  onOpenPluginSettings?: () => void;
-  onAskBtw?: (question: string, targetAgent: AgentKind, threadId?: string) => Promise<BtwState>;
-  onCancelBtw?: (threadId: string) => Promise<void>;
-  onDismissBtw?: (threadId: string) => Promise<void>;
-  onPromoteBtw?: (threadId: string) => Promise<void>;
-  onShowAnchor?: (messageId: string) => void;
-  onInsertToMainChat?: (text: string, agent: AgentKind) => void;
-  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
-}
+export type { WorkbenchOpenRequest, WorkbenchTabKind };
 
 export function WorkbenchSidebar({
   open,
@@ -187,7 +66,7 @@ export function WorkbenchSidebar({
   onShowAnchor,
   onInsertToMainChat,
   onPreviewLocalFile,
-}: Props) {
+}: WorkbenchSidebarProps) {
   const baseDomId = useId();
   const toolRegistry = useMemo(
     () => buildWorkbenchToolRegistry(pluginPanels ?? []),
@@ -582,90 +461,20 @@ export function WorkbenchSidebar({
         />
       )}
 
-      {/* Top Panel Chrome Bar matching Image 1 & Image 3 */}
-      <header className="wb-top-chrome">
-        {isSingleLauncher ? (
-          <div className="wb-chrome-left">
-            <span className="wb-chrome-menu-badge" aria-hidden="true">
-              <PanelLeft size={14} />
-            </span>
-          </div>
-        ) : (
-          <div className="wb-chrome-tabs-wrap">
-            <div role="tablist" aria-label="Workbench tabs" className="wb-tablist">
-              {tabs.map((tab) => {
-                const isSelected = tab.id === activeTab?.id;
-                const tabDomId = `${baseDomId}-tab-${tab.id}`;
-                return (
-                  <div
-                    key={tab.id}
-                    className="wb-tab-pill-wrap"
-                    data-selected={isSelected ? 'true' : undefined}
-                  >
-                    <button
-                      ref={(el) => {
-                        tabButtonRefs.current[tab.id] = el;
-                      }}
-                      id={tabDomId}
-                      type="button"
-                      role="tab"
-                      aria-selected={isSelected}
-                      className="wb-tab-pill"
-                      onClick={() => setActiveTabId(tab.id)}
-                    >
-                      <TabIcon descriptor={findWorkbenchTool(toolRegistry, tab.kind)} />
-                      <span className="wb-tab-pill-label">{tab.title}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="wb-tab-pill-close"
-                      title={`关闭 ${tab.title}`}
-                      aria-label={`关闭 ${tab.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(tab.id);
-                      }}
-                    >
-                      <X size={11.5} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              className="wb-icon-btn"
-              title="新建标签页"
-              aria-label="新建标签页"
-              onClick={addLauncherTab}
-            >
-              <Plus size={15} />
-            </button>
-          </div>
-        )}
-
-        <div className="wb-chrome-right">
-          <button
-            type="button"
-            className="wb-icon-btn"
-            title={maximized ? '还原侧边栏宽度' : '最大化工作台侧边栏'}
-            aria-label={maximized ? '还原侧边栏宽度' : '最大化工作台侧边栏'}
-            onClick={onToggleMaximize}
-          >
-            {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
-          <button
-            type="button"
-            className="wb-icon-btn"
-            title="收起右侧工作台"
-            aria-label="收起右侧工作台"
-            onClick={onClose}
-          >
-            <PanelRight size={15} />
-          </button>
-        </div>
-      </header>
+      <WorkbenchTopChrome
+        isSingleLauncher={isSingleLauncher}
+        tabs={tabs}
+        activeTabId={activeTab?.id}
+        baseDomId={baseDomId}
+        maximized={maximized}
+        toolRegistry={toolRegistry}
+        tabButtonRefs={tabButtonRefs}
+        onSelectTab={setActiveTabId}
+        onCloseTab={(tabId) => closeTab(tabId)}
+        onAddLauncherTab={addLauncherTab}
+        onToggleMaximize={onToggleMaximize}
+        onClose={onClose}
+      />
 
       {/* Mounted Tab Panels (preserving PTY xterm state and editor scroll positions across tab switches) */}
       <div className="wb-panels-stage">
@@ -815,8 +624,4 @@ export function WorkbenchSidebar({
       </div>
     </aside>
   );
-}
-
-function isDomTabRendered(isSingleLauncher: boolean): boolean {
-  return !isSingleLauncher;
 }

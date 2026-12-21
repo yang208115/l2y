@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { restartServer, subscribeRoomEvents } from '../src/api/client.ts';
+import { fileURLToPath } from 'node:url';
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      specifier.endsWith('.js') &&
+      context.parentURL?.startsWith('file:')
+    ) {
+      const tsSpecifier = `${specifier.slice(0, -3)}.ts`;
+      if (existsSync(fileURLToPath(new URL(tsSpecifier, context.parentURL)))) {
+        return nextResolve(tsSpecifier, context);
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { restartServer, subscribeRoomEvents } = await import('../src/api/client.ts');
 
 function health(instanceId?: string) {
   return Response.json({ name: 'l2y-server', ok: true, instanceId });

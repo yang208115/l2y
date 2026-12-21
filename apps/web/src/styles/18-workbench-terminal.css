@@ -1,0 +1,334 @@
+/* Image 3: Replicated Interactive Terminal + Terminals/Background Tasks Rail */
+.wb-terminal-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+  background: #111113;
+  color: #e4e4e7;
+}
+
+.wb-terminal-subheader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  block-size: 36px;
+  padding-inline: 14px 10px;
+  background: #121215;
+  border-block-end: 1px solid #202026;
+  flex-shrink: 0;
+}
+
+.wb-terminal-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.wb-term-icon-btn {
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border-radius: 6px;
+  color: #a1a1aa;
+}
+
+.wb-term-icon-btn:hover:not(:disabled) {
+  background: #232329;
+  color: #f4f4f5;
+}
+
+.wb-term-circle-btn {
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border-radius: 9999px;
+  background: #232329;
+  color: #d4d4d8;
+}
+
+.wb-term-circle-btn:hover {
+  background: #2e2e36;
+  color: #ffffff;
+}
+
+.wb-terminal-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.wb-terminal-stage {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+  background: #111113;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.wb-xterm-host {
+  inline-size: 100%;
+  block-size: 100%;
+  padding: 6px 4px 4px 10px;
+  overflow: hidden;
+}
+
+.wb-xterm-host .xterm {
+  block-size: 100%;
+}
+
+.wb-xterm-host .xterm-viewport {
+  scrollbar-width: thin;
+  scrollbar-color: #32323a transparent;
+}
+
+.wb-terminal-fallback {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+
+.wb-term-retry-btn {
+  block-size: 30px;
+  padding-inline: 12px;
+  border-radius: 7px;
+  background: #24242b;
+  border: 1px solid #34343e;
+  color: #e4e4e7;
+  font-size: 12.5px;
+}
+
+.wb-term-retry-btn:hover {
+  background: #2e2e37;
+}
+
+.wb-terminal-rail {
+  inline-size: 234px;
+  flex-shrink: 0;
+  border-inline-start: 1px solid #202026;
+  background: #121215;
+  padding: 10px 8px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wb-term-rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-term-rail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 8px 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #7c7c88;
+}
+
+.wb-term-rail-add {
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border-radius: 5px;
+  color: #7c7c88;
+}
+
+.wb-term-rail-add:hover:not(:disabled) {
+  background: #232329;
+  color: #f4f4f5;
+}
+
+.wb-term-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-term-rail-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+  color: #a1a1aa;
+}
+
+.wb-term-rail-row:hover {
+  background: #1c1c21;
+  color: #e4e4e7;
+}
+
+.wb-term-rail-row[data-active="true"] {
+  background: #25252b;
+  color: #f4f4f5;
+}
+
+.wb-term-rail-btn {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  block-size: 31px;
+  padding-inline: 9px 24px;
+  border-radius: 8px;
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 450;
+  color: inherit;
+  text-align: left;
+}
+
+.wb-term-rail-close {
+  position: absolute;
+  inset-inline-end: 5px;
+  inline-size: 18px;
+  block-size: 18px;
+  padding: 0;
+  border-radius: 5px;
+  color: #8b8b97;
+  opacity: 0;
+}
+
+.wb-term-rail-row:hover .wb-term-rail-close,
+.wb-term-rail-row:focus-within .wb-term-rail-close {
+  opacity: 1;
+}
+
+.wb-term-rail-close:hover {
+  background: #32323b;
+  color: #ffffff;
+}
+
+.wb-term-rail-empty {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: #63636e;
+}
+
+.wb-bgtask-view {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.wb-bgtask-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-block-end: 1px solid #202026;
+  background: #16161a;
+  flex-shrink: 0;
+}
+
+.wb-bgtask-status {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #24242b;
+  color: #a1a1aa;
+  flex-shrink: 0;
+}
+
+.wb-bgtask-status[data-status="running"] {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.16);
+}
+
+.wb-bgtask-status[data-status="completed"] {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.15);
+}
+
+.wb-bgtask-status[data-status="error"] {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.wb-bgtask-output {
+  flex: 1 1 auto;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-family: 'JetBrainsMono Nerd Font', 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #d4d4d8;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@container workbench (inline-size >= 680px) {
+  .wb-artifacts-body {
+    flex-direction: row;
+  }
+
+  .wb-artifacts-list {
+    inline-size: 200px;
+    max-block-size: none;
+    border-block-end: 0;
+    border-inline-end: 1px solid var(--wb-border);
+  }
+}
+
+@container workbench (inline-size >= 980px) {
+  .wb-artifacts-list {
+    inline-size: 224px;
+  }
+}
+
+@container workbench (max-width: 500px) {
+  .wb-file-tree,
+  .wb-terminal-rail,
+  .wb-right-rail {
+    inline-size: 172px;
+  }
+
+  .wb-minimap {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .wb-panel[data-open="true"] {
+    position: absolute;
+    inset: 0;
+    z-index: 25;
+    inline-size: 100% !important;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    border-inline-start: 0;
+  }
+
+  .wb-resize-handle {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -1,0 +1,240 @@
+:root {
+  color-scheme: light;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+
+  /* Surfaces & Warm Rice-White Canvas */
+  --bg-canvas: light-dark(#faf7f2, #1a1714);
+  --bg-rail: light-dark(#f3efe7, #141210);
+  --bg-surface: light-dark(#fffdf9, #231f1b);
+  --bg-subtle: light-dark(#efeae0, #2c2722);
+  --bg-hover: light-dark(#e8e1d4, #352f29);
+  --bg-user: light-dark(#f0eadf, #2d2721);
+
+  /* Ink */
+  --ink-primary: light-dark(#2b2620, #f3ede3);
+  --ink-secondary: light-dark(#5e564b, #c4b9aa);
+  --ink-muted: light-dark(#8f8679, #8f8476);
+
+  /* Borders */
+  --border-subtle: light-dark(#e8e2d6, #312b25);
+  --border-strong: light-dark(#d9d0c1, #433b33);
+
+  /* Agent & Brand Accents */
+  --accent: light-dark(#a66a3e, #d49b6a);
+  --accent-strong: light-dark(#8e5730, #c18654);
+  --accent-soft: light-dark(#f4e9dd, #31251b);
+  --accent-ink: light-dark(#824f2a, #e6b88d);
+  --on-accent: light-dark(#fffdf9, #1a1511);
+
+  --codex: light-dark(#4c6289, #8fa9d6);
+  --codex-soft: light-dark(#eaeff6, #1d2533);
+
+  --agy: light-dark(#557356, #8eb890);
+  --agy-soft: light-dark(#ebf2ea, #1d291e);
+
+  /* Semantic Feedback */
+  --good: light-dark(#3d7a5a, #6cc494);
+  --good-soft: light-dark(#e8f3ec, #192b20);
+
+  --warn: light-dark(#b87324, #eab063);
+  --warn-soft: light-dark(#fdf3e3, #2f2314);
+  --warn-border: light-dark(#ebd0a4, #594121);
+
+  --danger: light-dark(#b8424b, #e87a82);
+  --danger-soft: light-dark(#faecee, #331c1e);
+
+  /* Diff Highlighting */
+  --diff-add-bg: light-dark(#eaf5ee, #182b20);
+  --diff-add-ink: light-dark(#256442, #84d9a7);
+  --diff-del-bg: light-dark(#faeef0, #331c20);
+  --diff-del-ink: light-dark(#a3323c, #f09aa2);
+  --diff-hunk-bg: light-dark(#edf1f8, #1d2636);
+  --diff-hunk-ink: light-dark(#3e5782, #9db9e8);
+
+  /* Elevation */
+  --shadow-composer: light-dark(
+    0 12px 32px -12px rgba(74, 58, 38, 0.09),
+    0 16px 40px -12px rgba(0, 0, 0, 0.45)
+  );
+  --shadow-dialog: light-dark(
+    0 24px 64px -16px rgba(43, 35, 25, 0.16),
+    0 28px 72px -12px rgba(0, 0, 0, 0.65)
+  );
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  pre,
+  code,
+  kbd {
+    font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
+  }
+
+  button,
+  summary,
+  select {
+    cursor: pointer;
+  }
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    border-radius: 9px;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .lucide {
+    flex-shrink: 0;
+    stroke-width: 1.85;
+  }
+
+  .lucide[width="24"] {
+    width: 18px;
+    height: 18px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+/* Utilities & Shared Feedback */
+.muted {
+  color: var(--ink-muted);
+}
+
+.success {
+  color: var(--good);
+}
+
+.danger,
+[role="alert"] {
+  color: var(--danger);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Avatar */
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: 28%;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  font-weight: 650;
+  overflow: hidden;
+  user-select: none;
+}
+
+.avatar :is(img, svg) {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.brand-mark {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.brand-mark svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.brand-mark-tile {
+  fill: light-dark(#2b241d, #2e261f);
+  stroke: light-dark(#3f352b, #524538);
+  stroke-width: 1.4;
+}
+
+.brand-mark-side {
+  stroke: #faf7f2;
+}
+
+.brand-mark-two {
+  stroke: light-dark(#dfa06b, #e6b280);
+}
+
+.agent-badge-icon {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: 28%;
+  border: 1px solid transparent;
+}
+
+.agent-badge-icon[data-agent="codex"] {
+  background: var(--codex-soft);
+  color: var(--codex);
+  border-color: color-mix(in srgb, var(--codex) 20%, transparent);
+}
+
+.agent-badge-icon[data-agent="agy"] {
+  background: var(--agy-soft);
+  color: var(--agy);
+  border-color: color-mix(in srgb, var(--agy) 22%, transparent);
+}
+
+.agent-badge-icon[data-agent="external"] {
+  background: light-dark(color-mix(in srgb, #1d6f6a 12%, transparent), color-mix(in srgb, #58bfb7 16%, transparent));
+  color: light-dark(#1d6f6a, #58bfb7);
+  border-color: light-dark(color-mix(in srgb, #1d6f6a 26%, transparent), color-mix(in srgb, #58bfb7 30%, transparent));
+}

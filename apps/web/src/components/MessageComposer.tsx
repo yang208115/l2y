@@ -4,204 +4,29 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ClipboardEvent,
-  type DragEvent,
   type FormEvent,
 } from 'react';
-import {
-  MAX_UPLOAD_FILES_PER_REQUEST,
-  MAX_UPLOAD_FILE_BYTES,
-  MAX_UPLOAD_TOTAL_BYTES,
-  type AgentKind,
-  type AgentSlashCommand,
-  type AgyCapabilities,
-  type AgyUsageSnapshot,
-  type ApprovalMode,
-  type Artifact,
-  type CodexCapabilities,
-  type CustomAgent,
-  type LiveSpeedReading,
-  type Persona,
-  type QueuedMessage,
-  type ReasoningEffort,
-  type Room,
-  type Skill,
-  type SlashCommandCategory,
-  type UpdateAgyConfigInput,
-} from '@l2y/shared';
-import {
-  ArrowUp,
-  BookOpen,
-  CodeXml,
-  FileCode2,
-  FileDiff,
-  FileJson,
-  FileText,
-  FolderOpen,
-  FolderPlus,
-  GitBranch,
-  Image as ImageIcon,
-  Lightbulb,
-  Paperclip,
-  PenLine,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-  Square,
-  TerminalSquare,
-  Upload,
-  X,
-} from 'lucide-react';
-import { folderName, formatBytes } from '../format.js';
+import type { AgentKind, AgentSlashCommand } from '@l2y/shared';
+import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import {
   detectActiveSlashInvocation,
-  filterAndRankSlashCommands,
   formatCommandDisplay,
-  formatCommandInsert,
   parseBtwSubmission,
   parseComposerAutocomplete,
   PERSONAL_BUILTIN_COMMANDS,
   skillToSlashCommand,
 } from '../slashCommands.js';
-import shioriWelcomeUrl from '../assets/mascot/shiori-welcome.webp';
-import { AgentModelPicker } from './AgentModelPicker.js';
-import { ContextUsagePopover } from './ContextUsagePopover.js';
-import { PersonaPicker } from './PersonaPicker.js';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel.js';
-import { ReasoningSlider } from './ReasoningSlider.js';
-import { SessionSpeedPopover } from './SessionSpeedPopover.js';
-
-interface Props {
-  room?: Room;
-  workspacePath: string;
-  persona?: Persona;
-  personas: Persona[];
-  defaultPersonaId: string;
-  skills?: Skill[];
-  customAgents?: CustomAgent[];
-  selectedAgent: AgentKind;
-  onSelectAgent: (agent: AgentKind) => void;
-  onSelectPersona: (personaId: string) => Promise<void> | void;
-  agyCaps?: AgyCapabilities;
-  agyLoading?: boolean;
-  agyUsage?: AgyUsageSnapshot | null;
-  agyUsageLoading?: boolean;
-  agyUsageError?: string;
-  codexCaps?: CodexCapabilities;
-  codexLoading?: boolean;
-  approvalMode?: ApprovalMode;
-  onChangeApprovalMode?: (next: ApprovalMode) => Promise<void> | void;
-  onAskBtw?: (question: string, targetAgent: AgentKind) => Promise<void>;
-  empty: boolean;
-  artifacts: Artifact[];
-  onSettings: () => void;
-  onOpenSessionSettings?: () => void;
-  contextRefreshSeq?: number;
-  statsRefreshSeq?: number;
-  liveSpeed?: LiveSpeedReading | null;
-  onOpenAgents?: () => void;
-  onOpenSkills?: () => void;
-  onOpenMcp?: () => void;
-  onOpenMemory: () => void;
-  onOpenCollaborators: () => void;
-  onBind: () => void;
-  onChangeReasoningEffort?: (effort: ReasoningEffort | '') => Promise<void>;
-  onLoadAgyModels?: (refresh?: boolean) => Promise<void>;
-  onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
-  onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
-  onLoadCodexCapabilities?: (refresh?: boolean) => Promise<void>;
-  onSelectCodexModel: (model: string | null) => Promise<void>;
-  onCancel?: () => Promise<void>;
-  runningAgent?: AgentKind;
-  queuedMessages?: QueuedMessage[];
-  onEnqueue?: (
-    content: string,
-    targetAgent: AgentKind | undefined,
-    artifactIds: string[],
-    files: File[],
-  ) => Promise<void>;
-  onSendQueuedNow?: (queuedId: string) => Promise<void>;
-  onEditQueued?: (queuedId: string, content: string) => Promise<void>;
-  onDeleteQueued?: (queuedId: string) => Promise<void>;
-  restoreDraft?: { id: number; content: string; artifactIds: string[] };
-  onSend: (
-    content: string,
-    targetAgent: AgentKind | undefined,
-    artifactIds: string[],
-    files: File[],
-  ) => Promise<void>;
-}
-
-interface PendingFile {
-  id: string;
-  file: File;
-  previewUrl?: string;
-}
-
-const SAFE_PREVIEW_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-
-function normalizePastedFile(file: File, index: number): File {
-  const name = file.name.trim();
-  const isGenericImage = !name || /^image\.(png|jpe?g|webp|gif)$/i.test(name);
-  if (!isGenericImage) return file;
-  const now = new Date();
-  const stamp = [
-    String(now.getHours()).padStart(2, '0'),
-    String(now.getMinutes()).padStart(2, '0'),
-    String(now.getSeconds()).padStart(2, '0'),
-  ].join('');
-  const extMatch = /\.([a-z0-9]+)$/i.exec(name) || /image\/(png|jpeg|webp|gif)/i.exec(file.type);
-  const ext = extMatch ? extMatch[1].replace('jpeg', 'jpg') : 'bin';
-  const nextName = file.type.startsWith('image/')
-    ? `pasted-image-${stamp}-${index + 1}.${ext}`
-    : `pasted-file-${stamp}-${index + 1}.${ext}`;
-  return new File([file], nextName, { type: file.type, lastModified: file.lastModified });
-}
-
-const chatStarters = [
-  [PenLine, '撰写文案', '润色笔记、文档或清晰的消息。', '请帮我起草 '],
-  [Lightbulb, '头脑风暴', '发散思路、权衡方案与梳理结构。', '请帮我头脑风暴一下：'],
-  [BookOpen, '通俗讲解', '循序渐进拆解一个概念。', '请一步步给我讲清楚：'],
-  [CodeXml, '编写代码', '快速实现一个代码片段或算法。', '请帮我写一段代码实现：'],
-] as const;
-
-const workspaceStarters = [
-  [GitBranch, '查看变更', '总结当前 git 状态与未提交的代码改动。', '请查看当前工作区的 git 状态并总结未提交的改动。'],
-  [CodeXml, '梳理架构', '梳理核心模块、入口文件与数据流。', '请探索当前工作区，梳理整体架构和核心入口。'],
-  [TerminalSquare, '派给 @codex', '把具体的代码实现或 Bug 修复交给 @codex。', '@codex '],
-  [Lightbulb, '派给 @agy', '把工作区分析或多步重构交给 @agy。', '@agy '],
-] as const;
-
-function artifactTypeIcon(type: Artifact['type'], mimeType?: string) {
-  switch (type) {
-    case 'git_diff':
-      return FileDiff;
-    case 'command_log':
-      return TerminalSquare;
-    case 'structured_json':
-      return FileJson;
-    case 'file_snapshot':
-      return FileCode2;
-    case 'uploaded_file':
-      return mimeType?.startsWith('image/') ? ImageIcon : FileText;
-    default:
-      return FileText;
-  }
-}
-
-function categoryBadgeLabel(category: SlashCommandCategory, source?: string): string {
-  if (source === 'codex-plugin') return 'Plugin';
-  switch (category) {
-    case 'builtin':
-      return '内置';
-    case 'prompt':
-      return 'Prompt';
-    case 'workflow':
-      return '工作流';
-    case 'skill':
-      return '技能';
-  }
-}
+import { AutocompletePopover } from './composer/AutocompletePopover.js';
+import { ComposerAttachmentTray, ComposerWelcomeHero } from './composer/ComposerAttachments.js';
+import { ComposerToolbar } from './composer/ComposerToolbar.js';
+import {
+  buildAutocompleteItems,
+  chatStarters,
+  workspaceStarters,
+  type MessageComposerProps,
+} from './composer/helpers.js';
+import { useComposerFiles } from './composer/useComposerFiles.js';
 
 export function MessageComposer({
   room,
@@ -252,21 +77,16 @@ export function MessageComposer({
   onLoadCodexCapabilities,
   onSelectCodexModel,
   restoreDraft,
-}: Props) {
+}: MessageComposerProps) {
   const formRef = useRef<HTMLFormElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const acListRef = useRef<HTMLDivElement>(null);
   const acActiveRef = useRef<HTMLButtonElement | null>(null);
-  const dragDepthRef = useRef(0);
-  const previewUrlsRef = useRef<Set<string>>(new Set());
   const agyUsageWarmRef = useRef(false);
   const prevRunningAgentRef = useRef<AgentKind | undefined>(runningAgent);
   const inputId = useId();
   const [content, setContent] = useState('');
   const [ids, setIds] = useState<string[]>([]);
-  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
-  const [dragging, setDragging] = useState(false);
   const [picker, setPicker] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -275,13 +95,19 @@ export function MessageComposer({
   const [acIndex, setAcIndex] = useState(0);
   const [acBelowCount, setAcBelowCount] = useState(0);
 
-  useEffect(() => {
-    const urls = previewUrlsRef.current;
-    return () => {
-      for (const url of urls) URL.revokeObjectURL(url);
-      urls.clear();
-    };
-  }, []);
+  const {
+    fileInputRef,
+    pendingFiles,
+    dragging,
+    addFiles,
+    removePendingFile,
+    clearPendingFiles,
+    handlePaste,
+    handleDragEnter,
+    handleDragOver,
+    handleDragLeave,
+    handleDrop,
+  } = useComposerFiles(busy, setHint);
 
   const bound = Boolean(workspacePath);
   const stashKey = 'l2y.draft.' + (room?.id ?? (workspacePath ? `ws:${workspacePath}` : 'new'));
@@ -320,67 +146,13 @@ export function MessageComposer({
     ? parseComposerAutocomplete(content, activeAgent, bound)
     : null;
 
-  interface AutocompleteItem {
-    key: string;
-    value: string;
-    title: string;
-    hint?: string;
-    subtitle?: string;
-    category?: SlashCommandCategory;
-    source?: string;
-  }
-
-  const acItems: AutocompleteItem[] = [];
-  let acTotalCount = 0;
-
-  if (acContext?.kind === 'command') {
-    const sourceCommands = commandsByAgent[acContext.agent] ?? [];
-    const filtered = filterAndRankSlashCommands(sourceCommands, acContext.query, acContext.trigger);
-    acTotalCount = !acContext.query
-      ? filtered.length
-      : acContext.trigger === '$'
-        ? sourceCommands.filter((c) => c.trigger === '$').length
-        : sourceCommands.length;
-    for (const cmd of filtered) {
-      const display = formatCommandDisplay(cmd);
-      acItems.push({
-        key: `${acContext.agent}:${cmd.trigger}:${cmd.name}`,
-        value: `${acContext.prefix}${formatCommandInsert(cmd)}`,
-        title: display,
-        hint: cmd.inputHint,
-        subtitle: cmd.description,
-        category: cmd.category,
-        source: cmd.source,
-      });
-    }
-  } else if (acContext?.kind === 'agent') {
-    const q = acContext.query.toLowerCase();
-    const builtIns: Array<{ slug: string; label: string; desc: string }> = [
-      { slug: 'personal', label: persona?.name || '个人助手', desc: '当前个人助手' },
-      ...(bound
-        ? [
-            { slug: 'codex', label: 'Codex', desc: '本地 Codex CLI 编码协作' },
-            { slug: 'agy', label: 'Agy', desc: '本地 Agy ACP 编码协作' },
-          ]
-        : []),
-    ];
-    for (const b of builtIns) {
-      if (!q || b.slug.includes(q) || b.label.toLowerCase().includes(q)) {
-        acItems.push({ key: `agent-${b.slug}`, value: `@${b.slug} `, title: `@${b.slug}`, subtitle: b.desc });
-      }
-    }
-    for (const ca of enabledCustomAgents) {
-      if (!q || ca.slug.toLowerCase().includes(q) || ca.name.toLowerCase().includes(q)) {
-        acItems.push({
-          key: `agent-${ca.slug}`,
-          value: `@${ca.slug} `,
-          title: `@${ca.slug}`,
-          subtitle: `${ca.name}${ca.description ? ` · ${ca.description}` : ''}`,
-        });
-      }
-    }
-    acTotalCount = builtIns.length + enabledCustomAgents.length;
-  }
+  const { items: acItems, totalCount: acTotalCount } = buildAutocompleteItems({
+    acContext,
+    commandsByAgent,
+    personaName: persona?.name,
+    bound,
+    enabledCustomAgents,
+  });
 
   const acCommandLoading =
     acContext?.kind === 'command'
@@ -511,116 +283,6 @@ export function MessageComposer({
     }
   }
 
-  function addFiles(incoming: File[]) {
-    if (incoming.length === 0 || busy) return;
-    setPendingFiles((prev) => {
-      const next = [...prev];
-      let currentTotal = prev.reduce((sum, item) => sum + item.file.size, 0);
-      const warnings: string[] = [];
-
-      for (let i = 0; i < incoming.length; i++) {
-        const file = normalizePastedFile(incoming[i], i);
-        if (next.length >= MAX_UPLOAD_FILES_PER_REQUEST) {
-          warnings.push(`单次最多附加 ${MAX_UPLOAD_FILES_PER_REQUEST} 个文件`);
-          break;
-        }
-        if (file.size > MAX_UPLOAD_FILE_BYTES) {
-          warnings.push(`「${file.name}」超过 ${Math.round(MAX_UPLOAD_FILE_BYTES / (1024 * 1024))} MiB 限制`);
-          continue;
-        }
-        if (currentTotal + file.size > MAX_UPLOAD_TOTAL_BYTES) {
-          warnings.push(`附件总大小超过 ${Math.round(MAX_UPLOAD_TOTAL_BYTES / (1024 * 1024))} MiB 限制`);
-          break;
-        }
-        currentTotal += file.size;
-        const mime = file.type.toLowerCase();
-        const previewUrl = SAFE_PREVIEW_IMAGE_MIMES.has(mime) ? URL.createObjectURL(file) : undefined;
-        if (previewUrl) previewUrlsRef.current.add(previewUrl);
-        next.push({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          file,
-          previewUrl,
-        });
-      }
-
-      if (warnings.length > 0) {
-        setHint(warnings[0]);
-      } else {
-        setHint('');
-      }
-      return next;
-    });
-  }
-
-  function removePendingFile(id: string) {
-    setPendingFiles((prev) => {
-      const target = prev.find((item) => item.id === id);
-      if (target?.previewUrl) {
-        URL.revokeObjectURL(target.previewUrl);
-        previewUrlsRef.current.delete(target.previewUrl);
-      }
-      return prev.filter((item) => item.id !== id);
-    });
-  }
-
-  function clearPendingFiles() {
-    setPendingFiles((prev) => {
-      for (const item of prev) {
-        if (item.previewUrl) {
-          URL.revokeObjectURL(item.previewUrl);
-          previewUrlsRef.current.delete(item.previewUrl);
-        }
-      }
-      return [];
-    });
-  }
-
-  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (busy) return;
-    const directFiles = Array.from(event.clipboardData.files ?? []);
-    const itemFiles =
-      directFiles.length > 0
-        ? directFiles
-        : Array.from(event.clipboardData.items ?? [])
-            .filter((item) => item.kind === 'file')
-            .map((item) => item.getAsFile())
-            .filter((f): f is File => f !== null);
-    if (itemFiles.length === 0) return;
-    event.preventDefault();
-    addFiles(itemFiles);
-  }
-
-  function handleDragEnter(event: DragEvent<HTMLFormElement>) {
-    if (!Array.from(event.dataTransfer.types ?? []).includes('Files')) return;
-    event.preventDefault();
-    dragDepthRef.current++;
-    setDragging(true);
-  }
-
-  function handleDragOver(event: DragEvent<HTMLFormElement>) {
-    if (!Array.from(event.dataTransfer.types ?? []).includes('Files')) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
-  }
-
-  function handleDragLeave(event: DragEvent<HTMLFormElement>) {
-    if (!Array.from(event.dataTransfer.types ?? []).includes('Files')) return;
-    event.preventDefault();
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setDragging(false);
-    }
-  }
-
-  function handleDrop(event: DragEvent<HTMLFormElement>) {
-    if (!Array.from(event.dataTransfer.types ?? []).includes('Files')) return;
-    event.preventDefault();
-    dragDepthRef.current = 0;
-    setDragging(false);
-    const dropped = Array.from(event.dataTransfer.files ?? []);
-    if (dropped.length > 0) addFiles(dropped);
-  }
-
   function toggleArtifact(id: string) {
     setIds((old) => (old.includes(id) ? old.filter((item) => item !== id) : [...old, id]));
   }
@@ -696,42 +358,12 @@ export function MessageComposer({
     <div className={empty ? 'composer-wrap welcome' : 'composer-wrap'}>
       <div className="composer-inner">
         {empty && (
-          <div className="welcome-hero">
-            <div className="welcome-hero-copy">
-              <h1>{bound ? '工作区已就绪' : '今天想聊点什么？'}</h1>
-              <p className="welcome-mascot-quote">
-                {bound
-                  ? '欢迎回来。这间房的书签都还夹在原处。'
-                  : '欢迎回来。要从某个工作区开始，还是先随便聊聊？'}
-              </p>
-              <div className="welcome-sub">
-                {bound && workspacePath ? (
-                  <span className="inline-flex items-center gap-1.5 font-mono text-[12.5px] text-[var(--accent-ink)]">
-                    <FolderOpen size={14} />
-                    <span>{folderName(workspacePath)}</span>
-                  </span>
-                ) : (
-                  <>
-                    <span>正在与 {persona?.name || '个人助手'} 对话</span>
-                    <button type="button" className="welcome-bind-btn" onClick={onBind}>
-                      <FolderPlus size={13} />
-                      <span>绑定本地目录</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-            <div className="welcome-hero-figure" aria-hidden="true">
-              <img
-                className="welcome-hero-img"
-                src={shioriWelcomeUrl}
-                alt=""
-                width={640}
-                height={720}
-                decoding="async"
-              />
-            </div>
-          </div>
+          <ComposerWelcomeHero
+            bound={bound}
+            workspacePath={workspacePath}
+            persona={persona}
+            onBind={onBind}
+          />
         )}
 
         {queuedMessages && queuedMessages.length > 0 && onSendQueuedNow && onEditQueued && onDeleteQueued && (
@@ -771,192 +403,33 @@ export function MessageComposer({
             }}
           />
 
-          {picker && artifacts.length > 0 && (
-            <div className="artifact-picker" role="group" aria-label="附加产物">
-              {artifacts.map((art) => {
-                const Icon = artifactTypeIcon(art.type, art.mimeType);
-                return (
-                  <label key={art.id}>
-                    <input
-                      type="checkbox"
-                      checked={ids.includes(art.id)}
-                      onChange={() => toggleArtifact(art.id)}
-                    />
-                    <Icon size={13} className="shrink-0 text-[var(--ink-muted)]" />
-                    <span className="min-w-0 flex-1 truncate">{art.title}</span>
-                    <span className="agent-tag shrink-0" data-agent={art.producer}>
-                      {art.producer}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          )}
-
-          {(pendingFiles.length > 0 || ids.length > 0) && (
-            <div className="attached-pills">
-              {pendingFiles.map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  className="attached-pill pending-file-pill"
-                  onClick={() => removePendingFile(item.id)}
-                  title={`移除「${item.file.name}」(${formatBytes(item.file.size)})`}
-                >
-                  {item.previewUrl ? (
-                    <img src={item.previewUrl} alt="" className="pending-file-thumb" />
-                  ) : (
-                    <FileText size={12} className="shrink-0" />
-                  )}
-                  <span className="max-w-[160px] truncate">{item.file.name}</span>
-                  <span className="text-[10.5px] opacity-75">{formatBytes(item.file.size)}</span>
-                  <X size={12} className="shrink-0" />
-                </button>
-              ))}
-              {ids.map((id) => (
-                <button
-                  type="button"
-                  key={id}
-                  className="attached-pill"
-                  onClick={() => toggleArtifact(id)}
-                  title="移除附件"
-                >
-                  <span className="max-w-[160px] truncate">
-                    {artifacts.find((a) => a.id === id)?.title ?? id}
-                  </span>
-                  <X size={12} />
-                </button>
-              ))}
-            </div>
-          )}
+          <ComposerAttachmentTray
+            picker={picker}
+            artifacts={artifacts}
+            ids={ids}
+            pendingFiles={pendingFiles}
+            onToggleArtifact={toggleArtifact}
+            onRemovePendingFile={removePendingFile}
+          />
 
           {acOpen && (
-            <div className="composer-autocomplete" aria-label="快捷指令补全">
-              <div className="composer-autocomplete-header">
-                <span className="truncate font-medium text-[var(--ink-secondary)]">
-                  {acContext?.kind === 'agent'
-                    ? '提及智能体'
-                    : acContext?.agent === 'personal'
-                      ? '@personal 技能'
-                      : acContext?.trigger === '$'
-                        ? '@codex 技能 ($)'
-                        : `@${acContext?.agent} ${acContext?.query ? '斜杠命令与技能' : '斜杠命令'}`}
-                </span>
-                <div className="flex items-center gap-2">
-                  {acTotalCount > 0 && (
-                    <span className="font-mono text-[11px] text-[var(--ink-muted)]">
-                      {acItems.length === acTotalCount ? `${acTotalCount} 项` : `${acItems.length} / ${acTotalCount}`}
-                    </span>
-                  )}
-                  {acContext?.kind === 'command' && acContext.agent === 'agy' && onLoadAgyModels && (
-                    <button
-                      type="button"
-                      className="icon-btn !h-5 !w-5"
-                      title="刷新 @agy 命令列表"
-                      aria-label="刷新 @agy 命令列表"
-                      disabled={Boolean(agyLoading)}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => void onLoadAgyModels(true)}
-                    >
-                      <RefreshCw size={11} className={agyLoading ? 'animate-spin' : ''} />
-                    </button>
-                  )}
-                  {acContext?.kind === 'command' && acContext.agent === 'codex' && onLoadCodexCapabilities && (
-                    <button
-                      type="button"
-                      className="icon-btn !h-5 !w-5"
-                      title="刷新 @codex 命令与技能列表"
-                      aria-label="刷新 @codex 命令与技能列表"
-                      disabled={Boolean(codexLoading)}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => void onLoadCodexCapabilities(true)}
-                    >
-                      <RefreshCw size={11} className={codexLoading ? 'animate-spin' : ''} />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {acItems.length > 0 ? (
-                <div
-                  ref={acListRef}
-                  className="composer-autocomplete-list"
-                  role="listbox"
-                  aria-label="可用命令列表"
-                  onScroll={updateAcBelowCount}
-                >
-                  {acItems.map((item, idx) => {
-                    const active = idx === safeAcIndex;
-                    return (
-                      <button
-                        key={item.key}
-                        ref={active ? (el) => { acActiveRef.current = el; } : undefined}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        className="composer-autocomplete-item"
-                        data-active={active ? 'true' : undefined}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          acceptAutocomplete(item.value);
-                        }}
-                      >
-                        <span className="composer-autocomplete-cmd-col">
-                          <span className="composer-autocomplete-caret" aria-hidden="true">
-                            {active ? '>' : ''}
-                          </span>
-                          <code className="truncate font-semibold text-[var(--accent-ink)]">
-                            {item.title}
-                          </code>
-                          {item.hint && (
-                            <span className="truncate font-mono text-[11px] text-[var(--ink-muted)] opacity-75">
-                              {item.hint}
-                            </span>
-                          )}
-                          {item.category && item.category !== 'skill' && (
-                            <span className="composer-autocomplete-badge" data-category={item.category}>
-                              {categoryBadgeLabel(item.category, item.source)}
-                            </span>
-                          )}
-                          {item.category === 'skill' && item.source?.startsWith('plugin') && (
-                            <span className="composer-autocomplete-badge" data-category="skill">
-                              插件
-                            </span>
-                          )}
-                        </span>
-                        <span
-                          className="min-w-0 flex-1 truncate text-[12px] text-[var(--ink-muted)]"
-                          title={item.subtitle}
-                        >
-                          {item.subtitle || ''}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="composer-autocomplete-empty">
-                  {acCommandLoading ? (
-                    <span className="text-[12px] text-[var(--ink-muted)]">
-                      正在读取 @{acContext?.kind === 'command' ? acContext.agent : ''} 可用指令与技能...
-                    </span>
-                  ) : acCommandError ? (
-                    <span className="text-[12px] text-[var(--danger)]">{acCommandError}</span>
-                  ) : (
-                    <span className="text-[12px] text-[var(--ink-muted)]">暂无匹配的指令</span>
-                  )}
-                </div>
-              )}
-
-              <div className="composer-autocomplete-footer">
-                <span className="font-mono text-[11px] text-[var(--ink-muted)]">
-                  {acBelowCount > 0 ? `↓ 还有 ${acBelowCount} 项` : `共 ${acItems.length} 项`}
-                </span>
-                <span className="text-[11px] text-[var(--ink-muted)]">
-                  ↑↓ 选择 · Tab / Enter 补全 · Esc 关闭
-                </span>
-              </div>
-            </div>
+            <AutocompletePopover
+              acContext={acContext}
+              acItems={acItems}
+              acTotalCount={acTotalCount}
+              safeAcIndex={safeAcIndex}
+              acBelowCount={acBelowCount}
+              acCommandLoading={acCommandLoading}
+              acCommandError={acCommandError}
+              agyLoading={agyLoading}
+              codexLoading={codexLoading}
+              onLoadAgyModels={onLoadAgyModels}
+              onLoadCodexCapabilities={onLoadCodexCapabilities}
+              acListRef={acListRef}
+              acActiveRef={acActiveRef}
+              onScrollList={updateAcBelowCount}
+              onSelect={acceptAutocomplete}
+            />
           )}
 
           <label htmlFor={inputId} className="sr-only">
@@ -1029,174 +502,58 @@ export function MessageComposer({
             }}
           />
 
-          <div className="composer-toolbar">
-            {bound ? (
-              <div className="agent-switcher" role="group" aria-label="目标智能体">
-                {participants.map((kind) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    className="agent-option"
-                    data-agent={kind}
-                    aria-pressed={activeAgent === kind}
-                    onClick={() => onSelectAgent(kind)}
-                  >
-                    @{kind}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <span className="agent-tag" data-agent="personal">
-                @personal
-              </span>
-            )}
-
-            <div className="composer-right">
-              {activeAgent === 'personal' && (
-                <>
-                  {persona && onChangeReasoningEffort && (
-                    <ReasoningSlider
-                      effort={persona.reasoningEffort}
-                      modelName={persona.model || 'Configure model'}
-                      onChange={(val) => onChangeReasoningEffort(val as ReasoningEffort | '')}
-                      onOpenModelSettings={onSettings}
-                    />
-                  )}
-                  <PersonaPicker
-                    personas={personas}
-                    activePersona={persona}
-                    defaultId={defaultPersonaId}
-                    onSelectPersona={onSelectPersona}
-                    onOpenPersonas={onSettings}
-                    onOpenAgents={onOpenAgents}
-                    onOpenSkills={onOpenSkills}
-                    onOpenMcp={onOpenMcp}
-                    onOpenMemory={onOpenMemory}
-                  />
-                </>
-              )}
-
-              {activeAgent === 'agy' && (
-                <>
-                  {agyEffortStops && agyEffortStops.length > 0 && onUpdateAgyConfig && (
-                    <ReasoningSlider
-                      effort={agyCaps?.selectedThoughtLevel || agyCaps?.defaultThoughtLevel}
-                      stops={agyEffortStops}
-                      modelName={activeAgyModel?.name || 'AGY'}
-                      onChange={(thoughtLevel) => onUpdateAgyConfig({ thoughtLevel })}
-                      onOpenModelSettings={onOpenCollaborators}
-                    />
-                  )}
-                  <AgentModelPicker
-                    agent="agy"
-                    capabilities={agyCaps}
-                    loading={agyLoading}
-                    usage={agyUsage}
-                    usageLoading={agyUsageLoading}
-                    usageError={agyUsageError}
-                    onLoadUsage={onLoadAgyUsage}
-                    onSelect={(model) =>
-                      onUpdateAgyConfig ? onUpdateAgyConfig({ model }) : Promise.resolve()
-                    }
-                    onRefresh={() =>
-                      onLoadAgyModels ? onLoadAgyModels(true) : Promise.resolve()
-                    }
-                  />
-                </>
-              )}
-
-              {activeAgent === 'codex' && (
-                <AgentModelPicker
-                  agent="codex"
-                  capabilities={codexCaps}
-                  loading={codexLoading}
-                  onSelect={(model) => onSelectCodexModel(model || null)}
-                  onRefresh={() => onLoadCodexCapabilities?.(true) ?? Promise.resolve()}
-                />
-              )}
-
-              <ContextUsagePopover
-                roomId={room?.id}
-                workspacePath={workspacePath}
-                personaId={persona?.id ?? room?.defaultPersonaId ?? defaultPersonaId}
-                activeAgent={activeAgent}
-                participants={participants}
-                refreshSeq={contextRefreshSeq}
-                onOpenSessionStats={onOpenSessionSettings}
-              />
-
-              <SessionSpeedPopover
-                roomId={room?.id}
-                activeAgent={activeAgent}
-                runningAgent={runningAgent}
-                participants={participants}
-                refreshSeq={statsRefreshSeq ?? contextRefreshSeq}
-                liveSpeed={liveSpeed}
-                onOpenMoreStats={onOpenSessionSettings}
-              />
-
-              <button
-                type="button"
-                className="attach-btn"
-                title="添加本地文件（支持 Ctrl+V 粘贴或拖拽）"
-                aria-label="添加本地文件"
-                disabled={busy}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload size={14} />
-                {pendingFiles.length > 0 && <span>{pendingFiles.length}</span>}
-              </button>
-
-              {artifacts.length > 0 && (
-                <button
-                  type="button"
-                  className="attach-btn"
-                  title="引用会话产物"
-                  aria-expanded={picker}
-                  onClick={() => setPicker((prev) => !prev)}
-                >
-                  <Paperclip size={14} />
-                  {ids.length > 0 && <span>{ids.length}</span>}
-                </button>
-              )}
-
-              {onCancel && (
-                <button
-                  type="button"
-                  className="send-btn stop"
-                  title="停止任务"
-                  aria-label="停止任务"
-                  disabled={cancelling}
-                  onClick={() => void handleCancel()}
-                >
-                  <Square size={14} fill="currentColor" />
-                </button>
-              )}
-              {(!onCancel || onEnqueue || Boolean(btwSubmission)) && (
-                <button
-                  type="submit"
-                  className="send-btn"
-                  title={
-                    btwSubmission
-                      ? '发送 /btw 旁路提问（不打断当前任务）'
-                      : isRunning
-                        ? '加入排队（当前任务完成后自动发送）'
-                        : '发送消息'
-                  }
-                  aria-label={
-                    btwSubmission
-                      ? '发送旁路提问'
-                      : isRunning
-                        ? '加入排队发送'
-                        : '发送消息'
-                  }
-                  disabled={busy || !canSubmit}
-                >
-                  <ArrowUp size={17} strokeWidth={2.4} />
-                </button>
-              )}
-            </div>
-          </div>
+          <ComposerToolbar
+            bound={bound}
+            participants={participants}
+            activeAgent={activeAgent}
+            onSelectAgent={onSelectAgent}
+            persona={persona}
+            personas={personas}
+            defaultPersonaId={defaultPersonaId}
+            onSelectPersona={onSelectPersona}
+            onChangeReasoningEffort={onChangeReasoningEffort}
+            onSettings={onSettings}
+            onOpenAgents={onOpenAgents}
+            onOpenSkills={onOpenSkills}
+            onOpenMcp={onOpenMcp}
+            onOpenMemory={onOpenMemory}
+            onOpenCollaborators={onOpenCollaborators}
+            agyEffortStops={agyEffortStops}
+            agyCaps={agyCaps}
+            agyLoading={agyLoading}
+            agyUsage={agyUsage}
+            agyUsageLoading={agyUsageLoading}
+            agyUsageError={agyUsageError}
+            activeAgyModelName={activeAgyModel?.name}
+            onLoadAgyModels={onLoadAgyModels}
+            onUpdateAgyConfig={onUpdateAgyConfig}
+            onLoadAgyUsage={onLoadAgyUsage}
+            codexCaps={codexCaps}
+            codexLoading={codexLoading}
+            onSelectCodexModel={onSelectCodexModel}
+            onLoadCodexCapabilities={onLoadCodexCapabilities}
+            room={room}
+            workspacePath={workspacePath}
+            contextRefreshSeq={contextRefreshSeq}
+            statsRefreshSeq={statsRefreshSeq}
+            runningAgent={runningAgent}
+            liveSpeed={liveSpeed}
+            onOpenSessionSettings={onOpenSessionSettings}
+            busy={busy}
+            fileInputRef={fileInputRef}
+            pendingFilesCount={pendingFiles.length}
+            artifacts={artifacts}
+            picker={picker}
+            onTogglePicker={() => setPicker((prev) => !prev)}
+            attachedArtifactCount={ids.length}
+            onCancel={onCancel}
+            cancelling={cancelling}
+            onHandleCancel={() => void handleCancel()}
+            hasEnqueue={Boolean(onEnqueue)}
+            hasBtwSubmission={Boolean(btwSubmission)}
+            isRunning={isRunning}
+            canSubmit={canSubmit}
+          />
         </form>
 
         <div className="composer-hint">

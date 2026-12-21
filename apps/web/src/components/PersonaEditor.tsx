@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Copy, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { Copy, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
-  DEFAULT_PERSONAL_MAX_STEPS,
   DEFAULT_PERSONAL_TOOLS,
   MAX_PERSONAL_MAX_STEPS,
   MIN_PERSONAL_MAX_STEPS,
@@ -14,7 +13,6 @@ import {
   type SiwcAuthStatus,
   type SiwcModel,
   type Skill,
-  type ToolMetadata,
 } from '@l2y/shared';
 import {
   createPersona,
@@ -29,94 +27,16 @@ import {
   listSkills,
   updatePersona,
 } from '../api/client.js';
-import { REASONING_EFFORT_OPTIONS } from '../reasoning.js';
 import { Avatar } from './Avatar.js';
-import { ToolPermissionGroups } from './settings/ToolPermissionGroups.js';
+import { CapabilityScopesSection } from './persona-editor/CapabilityScopesSection.js';
+import { ProviderModelFields } from './persona-editor/ProviderModelFields.js';
+import {
+  PERSONA_TEMPLATES,
+  type PersonaOptions,
+  type PersonaTemplate,
+} from './persona-editor/templates.js';
 
-const providerLabels: ReadonlyArray<[ProviderKind, string]> = [
-  ['chatgpt-oauth', 'ChatGPT 订阅 (OAuth)'],
-  ['openai-compatible', 'OpenAI 兼容接口 (openai-compatible)'],
-  ['openai', 'OpenAI API (openai)'],
-  ['anthropic', 'Anthropic (anthropic)'],
-  ['google', 'Google Gemini (google)'],
-];
-
-interface PersonaTemplate {
-  id: string;
-  label: string;
-  name: string;
-  avatar: string;
-  systemPrompt: string;
-  temperature?: number;
-  maxSteps?: number;
-  tools: string[];
-}
-
-const PERSONA_TEMPLATES: ReadonlyArray<PersonaTemplate> = [
-  {
-    id: 'general',
-    label: '全能助手',
-    name: '全能助手',
-    avatar: '✨',
-    systemPrompt:
-      '你是主人的全能个人助手。清晰、诚实、有条理地协助日常思考、写作与本地工作区任务；善用长期记忆记录重要偏好，遇到关键分歧时用 ask_question 确认。',
-    maxSteps: 20,
-    tools: [...DEFAULT_PERSONAL_TOOLS],
-  },
-  {
-    id: 'architect',
-    label: '代码架构师',
-    name: '架构师',
-    avatar: '🛠️',
-    systemPrompt:
-      '你是主人的本地工程架构师。分析代码库时先通过 find_files、search_text、read_file 掌握上下文，局部改动优先使用 edit_file，并主动把大型编码或批量重构交给 @codex 或 @agy 协同。',
-    temperature: 0.2,
-    maxSteps: 30,
-    tools: [...DEFAULT_PERSONAL_TOOLS],
-  },
-  {
-    id: 'writer',
-    label: '写作与润色',
-    name: '文字助手',
-    avatar: '✍️',
-    systemPrompt:
-      '你是主人的写作与表达顾问。擅长结构梳理、技术文档撰稿、措辞润色与多语言翻译，注重简洁、准确与可读性。',
-    temperature: 0.7,
-    maxSteps: 12,
-    tools: ['read_file', 'ask_question', 'remember', 'recall_memory', 'forget_memory'],
-  },
-  {
-    id: 'reviewer',
-    label: '冷静审查员',
-    name: '代码审查员',
-    avatar: '🔍',
-    systemPrompt:
-      '你是严谨的代码与方案审查员。仅使用只读工具检查 diff、边界条件、安全隐患与测试覆盖，指出具体文件与行号，给出可执行的改进建议。',
-    temperature: 0.1,
-    maxSteps: 25,
-    tools: [
-      'read_file',
-      'list_dir',
-      'find_files',
-      'search_text',
-      'git_status_diff',
-      'ask_question',
-      'recall_memory',
-    ],
-  },
-];
-
-export interface PersonaOptions {
-  personas: Persona[];
-  currentId?: string;
-  initialPersonaId?: string;
-  defaultId: string;
-  workspacePath?: string;
-  tools: string[];
-  toolDefinitions?: ToolMetadata[];
-  onSave: (persona: Persona, useHere: boolean, makeDefault: boolean) => Promise<void>;
-  onDelete?: (id: string, fallbackPersonaId: string) => void;
-}
+export type { PersonaOptions };
 
 export function PersonaEditor({
   personas,
@@ -379,6 +299,19 @@ export function PersonaEditor({
     setList(list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
   }
 
+  function handleChangeProvider(nextProvider: ProviderKind) {
+    setProviderDraft(nextProvider);
+    setFetchedModels([]);
+    setModelHint('');
+    if (nextProvider === 'chatgpt-oauth') {
+      if (siwcModels.length > 0 && !siwcModels.some((m) => m.slug === modelDraft)) {
+        setModelDraft(siwcModels[0].slug);
+      } else if (!modelDraft || modelDraft === 'gpt-4o-mini') {
+        setModelDraft('gpt-5');
+      }
+    }
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedName = nameDraft.trim();
@@ -594,276 +527,51 @@ export function PersonaEditor({
           />
         </label>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label>
-            服务商
-            <select
-              name="provider"
-              value={providerDraft}
-              onChange={(e) => {
-                const nextProvider = e.target.value as ProviderKind;
-                setProviderDraft(nextProvider);
-                setFetchedModels([]);
-                setModelHint('');
-                if (nextProvider === 'chatgpt-oauth') {
-                  if (siwcModels.length > 0 && !siwcModels.some((m) => m.slug === modelDraft)) {
-                    setModelDraft(siwcModels[0].slug);
-                  } else if (!modelDraft || modelDraft === 'gpt-4o-mini') {
-                    setModelDraft('gpt-5');
-                  }
-                }
-              }}
-            >
-              {providerLabels.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            模型
-            {providerDraft === 'chatgpt-oauth' && siwcModels.length > 0 ? (
-              <div className="flex items-center gap-1.5">
-                <select
-                  name="model"
-                  className="!mt-0 flex-1"
-                  value={modelDraft}
-                  onChange={(e) => setModelDraft(e.target.value)}
-                >
-                  {modelDraft &&
-                    !siwcModels.some((item) => item.slug === modelDraft) && (
-                      <option value={modelDraft}>{modelDraft}（当前）</option>
-                    )}
-                  {siwcModels.map((item) => (
-                    <option key={item.slug} value={item.slug}>
-                      {item.displayName} ({item.slug})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn-secondary shrink-0 px-2.5"
-                  title="刷新 ChatGPT 模型"
-                  aria-label="刷新 ChatGPT 模型"
-                  disabled={siwcLoading}
-                  onClick={() => void loadSiwcData(true)}
-                >
-                  <RefreshCw size={13} />
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5">
-                <input
-                  name="model"
-                  className="!mt-0 flex-1"
-                  list="personal-model-suggestions"
-                  required
-                  value={modelDraft}
-                  onChange={(e) => setModelDraft(e.target.value)}
-                  placeholder="输入或拉取模型 ID"
-                />
-                <datalist id="personal-model-suggestions">
-                  {fetchedModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name !== m.id ? m.name : undefined}
-                    </option>
-                  ))}
-                </datalist>
-                <button
-                  type="button"
-                  className="btn-secondary shrink-0 px-2.5"
-                  title="拉取可用/推荐模型列表"
-                  aria-label="拉取可用模型列表"
-                  disabled={fetchingModels}
-                  onClick={() => void handleFetchPersonalModels()}
-                >
-                  <RefreshCw size={13} className={fetchingModels ? 'animate-spin' : ''} />
-                </button>
-              </div>
-            )}
-          </label>
-        </div>
+        <ProviderModelFields
+          providerDraft={providerDraft}
+          onChangeProvider={handleChangeProvider}
+          modelDraft={modelDraft}
+          onChangeModel={setModelDraft}
+          baseUrlDraft={baseUrlDraft}
+          onChangeBaseUrl={setBaseUrlDraft}
+          effortDraft={effortDraft}
+          onChangeEffort={setEffortDraft}
+          tempDraft={tempDraft}
+          onChangeTemp={setTempDraft}
+          maxStepsDraft={maxStepsDraft}
+          onChangeMaxSteps={setMaxStepsDraft}
+          siwcStatus={siwcStatus}
+          siwcModels={siwcModels}
+          siwcLoading={siwcLoading}
+          siwcError={siwcError}
+          onRefreshSiwc={() => void loadSiwcData(true)}
+          fetchedModels={fetchedModels}
+          fetchingModels={fetchingModels}
+          modelHint={modelHint}
+          onFetchPersonalModels={() => void handleFetchPersonalModels()}
+        />
 
-        {modelHint && <p className="muted text-[12px]">{modelHint}</p>}
-
-        {providerDraft === 'chatgpt-oauth' ? (
-          siwcStatus && (!siwcStatus.connected || !siwcStatus.sharingEnabled) ? (
-            <p className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] text-[var(--ink-primary)]">
-              尚未完成 ChatGPT 订阅授权，请先切换到「接口与模型」标签页点击 Continue with ChatGPT 登录。
-            </p>
-          ) : siwcError ? (
-            <p role="alert" className="text-[12.5px]">
-              {siwcError}
-            </p>
-          ) : null
-        ) : (
-          <label>
-            自定义 Base URL
-            <input
-              name="url"
-              type="url"
-              placeholder="可选，留空则沿用服务商设置"
-              value={baseUrlDraft}
-              onChange={(e) => setBaseUrlDraft(e.target.value)}
-            />
-          </label>
-        )}
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <label>
-            思考强度
-            <select
-              name="reasoningEffort"
-              value={effortDraft}
-              onChange={(e) => setEffortDraft(e.target.value as ReasoningEffort | '')}
-            >
-              {REASONING_EFFORT_OPTIONS.map((opt) => (
-                <option key={opt.value || 'default'} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label>
-            Temperature (0-2)
-            <input
-              name="temperature"
-              type="number"
-              min={0}
-              max={2}
-              step={0.1}
-              disabled={providerDraft === 'chatgpt-oauth'}
-              title={
-                providerDraft === 'chatgpt-oauth'
-                  ? 'ChatGPT OAuth Responses API 不支持自定义 Temperature'
-                  : '采样温度（留空使用模型默认）'
-              }
-              placeholder={providerDraft === 'chatgpt-oauth' ? 'OAuth 不支持' : '默认'}
-              value={providerDraft === 'chatgpt-oauth' ? '' : tempDraft}
-              onChange={(e) => setTempDraft(e.target.value)}
-            />
-          </label>
-
-          <label>
-            最大工具步数 (1-50)
-            <input
-              name="maxSteps"
-              type="number"
-              min={MIN_PERSONAL_MAX_STEPS}
-              max={MAX_PERSONAL_MAX_STEPS}
-              step={1}
-              placeholder={`默认 ${DEFAULT_PERSONAL_MAX_STEPS}`}
-              value={maxStepsDraft}
-              onChange={(e) => setMaxStepsDraft(e.target.value)}
-            />
-          </label>
-        </div>
-
-        <div className="border-t border-[var(--border-subtle)] pt-3">
-          <ToolPermissionGroups
-            title="能力与本地工具"
-            allToolNames={allToolNames}
-            enabledTools={enabledToolsDraft}
-            toolDefinitions={toolDefinitions}
-            onChange={setEnabledToolsDraft}
-          />
-        </div>
-
-        {(availableSkills.length > 0 || availableMcpServers.length > 0 || availableCustomAgents.length > 0) && (
-          <details className="settings-card">
-            <summary className="flex items-center justify-between text-[13px] font-semibold text-[var(--ink-primary)]">
-              <span>扩展能力范围（Skills / MCP / 自定义 Agent）</span>
-              <span className="text-[11.5px] font-normal text-[var(--ink-muted)]">
-                默认继承全部已启用项
-              </span>
-            </summary>
-
-            <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={allSkillsAllowed}
-                    onChange={(e) => setAllSkillsAllowed(e.target.checked)}
-                  />
-                  <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    全部技能 ({availableSkills.filter((s) => s.enabled).length})
-                  </span>
-                </label>
-                {!allSkillsAllowed && (
-                  <div className="mt-2 grid max-h-32 gap-1 overflow-y-auto">
-                    {availableSkills.map((s) => (
-                      <label key={s.id} className="check text-[11.5px]">
-                        <input
-                          type="checkbox"
-                          checked={enabledSkillsDraft.includes(s.slug)}
-                          onChange={() => toggleScopeItem(enabledSkillsDraft, setEnabledSkillsDraft, s.slug)}
-                        />
-                        <span className="truncate">/{s.slug}</span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={allMcpAllowed}
-                    onChange={(e) => setAllMcpAllowed(e.target.checked)}
-                  />
-                  <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    全部 MCP ({availableMcpServers.filter((m) => m.enabled).length})
-                  </span>
-                </label>
-                {!allMcpAllowed && (
-                  <div className="mt-2 grid max-h-32 gap-1 overflow-y-auto">
-                    {availableMcpServers.map((m) => (
-                      <label key={m.id} className="check text-[11.5px]">
-                        <input
-                          type="checkbox"
-                          checked={enabledMcpDraft.includes(m.id)}
-                          onChange={() => toggleScopeItem(enabledMcpDraft, setEnabledMcpDraft, m.id)}
-                        />
-                        <span className="truncate">{m.slug}</span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={allAgentsAllowed}
-                    onChange={(e) => setAllAgentsAllowed(e.target.checked)}
-                  />
-                  <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    全部自定义 Agent ({availableCustomAgents.filter((a) => a.enabled).length})
-                  </span>
-                </label>
-                {!allAgentsAllowed && (
-                  <div className="mt-2 grid max-h-32 gap-1 overflow-y-auto">
-                    {availableCustomAgents.map((a) => (
-                      <label key={a.id} className="check text-[11.5px]">
-                        <input
-                          type="checkbox"
-                          checked={enabledAgentsDraft.includes(a.id)}
-                          onChange={() => toggleScopeItem(enabledAgentsDraft, setEnabledAgentsDraft, a.id)}
-                        />
-                        <span className="truncate">@{a.slug}</span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </details>
-        )}
+        <CapabilityScopesSection
+          allToolNames={allToolNames}
+          enabledToolsDraft={enabledToolsDraft}
+          toolDefinitions={toolDefinitions}
+          onChangeEnabledTools={setEnabledToolsDraft}
+          availableSkills={availableSkills}
+          allSkillsAllowed={allSkillsAllowed}
+          onChangeAllSkillsAllowed={setAllSkillsAllowed}
+          enabledSkillsDraft={enabledSkillsDraft}
+          onToggleSkill={(slug) => toggleScopeItem(enabledSkillsDraft, setEnabledSkillsDraft, slug)}
+          availableMcpServers={availableMcpServers}
+          allMcpAllowed={allMcpAllowed}
+          onChangeAllMcpAllowed={setAllMcpAllowed}
+          enabledMcpDraft={enabledMcpDraft}
+          onToggleMcp={(id) => toggleScopeItem(enabledMcpDraft, setEnabledMcpDraft, id)}
+          availableCustomAgents={availableCustomAgents}
+          allAgentsAllowed={allAgentsAllowed}
+          onChangeAllAgentsAllowed={setAllAgentsAllowed}
+          enabledAgentsDraft={enabledAgentsDraft}
+          onToggleAgent={(id) => toggleScopeItem(enabledAgentsDraft, setEnabledAgentsDraft, id)}
+        />
 
         <div className="flex flex-wrap gap-x-6 gap-y-2">
           {currentId && (

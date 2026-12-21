@@ -4,31 +4,12 @@ import type {
   McpServer,
   Persona,
   PluginActivationGrantsInput,
-  PluginConfigField,
-  PluginConflict,
   PluginEventTopic,
   PluginIngressStatus,
   PluginPreview,
   PluginRuntimeLogEntry,
-  PluginRuntimeStatus,
 } from '@l2y/shared';
-import {
-  AlertTriangle,
-  BarChart3,
-  Bot,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Cpu,
-  FolderOpen,
-  Globe,
-  Package,
-  Plug,
-  RefreshCw,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react';
+import { FolderOpen, Package } from 'lucide-react';
 import {
   checkPluginRuntimeResult,
   getPluginIngress,
@@ -46,113 +27,20 @@ import {
   updatePluginRuntime,
   type ApiRequestError,
 } from '../api/client.js';
-import { folderName, formatBytes } from '../format.js';
+import { folderName } from '../format.js';
 import type { SettingsSubView } from './settings/types.js';
-
-function formatExternalUrl(
-  protocol: 'ws' | 'http',
-  host: string,
-  port: number,
-  basePath: string,
-): string {
-  const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-  return `${protocol}://${formattedHost}:${port}${basePath}`;
-}
-
-function ConflictBanner({ conflicts }: { conflicts: readonly PluginConflict[] }) {
-  if (conflicts.length === 0) return null;
-  return (
-    <div className="mt-2 rounded-lg border border-[var(--danger)]/35 bg-[var(--danger)]/10 px-3 py-2 text-[12px] text-[var(--danger)]">
-      <div className="flex items-center gap-1.5 font-semibold">
-        <AlertTriangle size={13} />
-        <span>存在冲突</span>
-      </div>
-      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11.5px]">
-        {conflicts.map((conflict, idx) => (
-          <li key={`${conflict.kind}:${conflict.pluginId}:${conflict.slug}:${conflict.conflictingId}:${idx}`}>
-            {conflict.reason}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function pluginNeedsGrantDialog(plugin: InstalledPlugin): boolean {
-  const hasTools = plugin.agents.some((a) => a.allowedTools.length > 0);
-  const hasPanelEvents = plugin.panels.some((p) => p.events.length > 0);
-  return hasTools || plugin.mcp.length > 0 || hasPanelEvents;
-}
-
-function collectDeclaredEvents(plugin: InstalledPlugin): PluginEventTopic[] {
-  const set = new Set<PluginEventTopic>();
-  for (const panel of plugin.panels) {
-    for (const topic of panel.events) {
-      set.add(topic);
-    }
-  }
-  return Array.from(set).sort();
-}
-
-const EVENT_TOPIC_LABELS: Record<PluginEventTopic, { title: string; detail: string }> = {
-  task_lifecycle: {
-    title: '任务状态与耗时摘要 (task_lifecycle)',
-    detail: '仅含任务状态、轮次、总耗时/模型耗时/工具耗时/TTFT 与步数，不含消息正文、提示词或错误信息。',
-  },
-  task_usage: {
-    title: 'Token 用量与速度摘要 (task_usage)',
-    detail: '仅含输入/输出/缓存 Token 统计、速度与模型名，不含消息正文或工具参数。',
-  },
-};
-
-function runtimeStatusBadge(status: PluginRuntimeStatus, needsReauth: boolean): {
-  label: string;
-  className: string;
-} {
-  if (needsReauth) {
-    return { label: '已更新，需重新启用', className: 'text-amber-600 dark:text-amber-400' };
-  }
-  switch (status) {
-    case 'running':
-      return { label: '运行中', className: 'text-emerald-600 dark:text-emerald-400' };
-    case 'starting':
-      return { label: '启动中', className: 'text-[var(--accent-ink)]' };
-    case 'error':
-      return { label: '运行错误', className: 'text-[var(--danger)]' };
-    case 'stopped':
-    default:
-      return { label: '已停止', className: 'text-[var(--ink-muted)]' };
-  }
-}
-
-function pluginHasDeclarativeContributions(plugin: InstalledPlugin): boolean {
-  return (
-    plugin.skills.length > 0
-    || plugin.agents.length > 0
-    || plugin.mcp.length > 0
-    || plugin.panels.length > 0
-  );
-}
-
-function formatConfigValueForInput(field: PluginConfigField, value: unknown): string {
-  if (field.type === 'string_list') {
-    if (Array.isArray(value)) return value.join(', ');
-    if (typeof value === 'string') return value;
-    return '';
-  }
-  if (value === undefined || value === null) return '';
-  return String(value);
-}
-
-function collectDeclaredTools(plugin: InstalledPlugin): string[] {
-  const set = new Set<string>();
-  for (const agent of plugin.agents) {
-    for (const toolName of agent.allowedTools) {
-      set.add(toolName);
-    }
-  }
-  return Array.from(set).sort();
-}
+import {
+  buildInitialRuntimeDraft,
+  buildRuntimeConfigPatch,
+  collectDeclaredEvents,
+  collectDeclaredTools,
+  pluginNeedsGrantDialog,
+} from './plugin-manager/helpers.js';
+import { PluginAuthDialog } from './plugin-manager/PluginAuthDialog.js';
+import { PluginIngressCard } from './plugin-manager/PluginIngressCard.js';
+import { PluginInstallView } from './plugin-manager/PluginInstallView.js';
+import { PluginListItem } from './plugin-manager/PluginListItem.js';
+import { PluginRuntimeView } from './plugin-manager/PluginRuntimeView.js';
 
 export function PluginManager({
   workspacePath,
@@ -286,22 +174,7 @@ export function PluginManager({
     setNotice('');
     setInstallOpen(false);
     setAuthPlugin(null);
-    const initial: Record<string, unknown> = {};
-    const saved = plugin.runtimeState?.config ?? {};
-    for (const field of plugin.runtime.configSchema) {
-      if (field.type === 'secret') {
-        initial[field.key] = '';
-      } else if (field.key in saved) {
-        initial[field.key] = saved[field.key];
-      } else if (field.default !== undefined) {
-        initial[field.key] = Array.isArray(field.default) ? [...field.default] : field.default;
-      } else if (field.type === 'boolean') {
-        initial[field.key] = false;
-      } else {
-        initial[field.key] = '';
-      }
-    }
-    setRuntimeDraft(initial);
+    setRuntimeDraft(buildInitialRuntimeDraft(plugin));
     setRuntimeClearSecrets({});
     setRuntimeLogs([]);
     setRuntimePlugin(plugin);
@@ -314,26 +187,7 @@ export function PluginManager({
     setError('');
     setNotice('');
     try {
-      const patch: Record<string, unknown> = {};
-      for (const field of runtimePlugin.runtime.configSchema) {
-        const val = runtimeDraft[field.key];
-        if (field.type === 'secret') {
-          if (typeof val === 'string' && val.length > 0) patch[field.key] = val;
-        } else if (field.type === 'string_list') {
-          patch[field.key] = Array.isArray(val)
-            ? val
-            : String(val ?? '')
-                .split(/[,\n]/)
-                .map((s) => s.trim())
-                .filter(Boolean);
-        } else if (field.type === 'number') {
-          if (val !== '' && val !== undefined && val !== null) {
-            patch[field.key] = Number(val);
-          }
-        } else {
-          patch[field.key] = val;
-        }
-      }
+      const patch = buildRuntimeConfigPatch(runtimePlugin.runtime.configSchema, runtimeDraft);
       const clearSecretKeys = Object.entries(runtimeClearSecrets)
         .filter(([, shouldClear]) => shouldClear)
         .map(([key]) => key);
@@ -659,117 +513,17 @@ export function PluginManager({
           </div>
 
           {ingress && (
-            <section className="settings-card grid gap-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <Globe size={14} />
-                  <strong className="text-[12.5px] text-[var(--ink-primary)]">
-                    插件外部入口（局域网 / 反向 WS）
-                  </strong>
-                  {ingress.running ? (
-                    <span className="status-pill text-emerald-600 dark:text-emerald-400">
-                      运行中 · {ingress.listeningAddress ?? ingress.host}:{ingress.listeningPort ?? ingress.port}
-                    </span>
-                  ) : ingress.lastError ? (
-                    <span className="status-pill text-[var(--danger)]">配置异常</span>
-                  ) : (
-                    <span className="status-pill">未开启（仅本机）</span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className="btn-secondary px-2 py-1 text-[11.5px]"
-                  onClick={() => setIngressOpen((prev) => !prev)}
-                >
-                  {ingressOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                  <span>{ingressOpen ? '收起' : '配置外部入口'}</span>
-                </button>
-              </div>
-
-              {ingress.lastError && (
-                <div className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger)]/10 px-3 py-2 text-[11.5px] text-[var(--danger)]">
-                  {ingress.lastError}
-                </div>
-              )}
-
-              {ingressOpen && (
-                <form
-                  className="grid gap-2.5 border-t border-[var(--border)] pt-2.5"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleSaveIngress(true);
-                  }}
-                >
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_140px]">
-                    <label className="grid gap-1 text-[12px]">
-                      <span className="font-medium text-[var(--ink-primary)]">监听地址</span>
-                      <input
-                        type="text"
-                        value={ingressHost}
-                        placeholder="0.0.0.0 或具体局域网 IP"
-                        onChange={(e) => setIngressHost(e.target.value)}
-                      />
-                    </label>
-                    <label className="grid gap-1 text-[12px]">
-                      <span className="font-medium text-[var(--ink-primary)]">端口</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={ingressPort}
-                        placeholder="4322"
-                        onChange={(e) => setIngressPort(e.target.value)}
-                      />
-                    </label>
-                  </div>
-
-                  <p className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11.5px] text-[var(--ink-primary)]">
-                    安全说明：独立端口仅开放 <code>/ws/plugins/*</code> 和 <code>/api/plugins/*/ext/*</code>，主服务继续锁定在 <code>127.0.0.1</code>，不影响工作台、本地文件与插件管理。开启后请务必为 OneBot 等插件设置强 Access Token。
-                  </p>
-
-                  {ingress.running && ingress.listeningPort && ingress.reachableHosts.length > 0 && (
-                    <div className="grid gap-1 text-[11.5px] text-[var(--ink-secondary)]">
-                      <span>检测到的可达地址（反向 WS 示例）：</span>
-                      <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
-                        {ingress.reachableHosts.map((host) => {
-                          const sampleUrl = formatExternalUrl(
-                            'ws',
-                            host,
-                            ingress.listeningPort!,
-                            '/ws/plugins/onebot-v11',
-                          );
-                          return (
-                            <span key={host} className="status-pill">
-                              {sampleUrl}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-end gap-2">
-                    {(ingress.enabled || ingress.running) && (
-                      <button
-                        type="button"
-                        className="btn-secondary text-[var(--danger)]"
-                        disabled={ingressBusy}
-                        onClick={() => void handleSaveIngress(false)}
-                      >
-                        停用外部入口
-                      </button>
-                    )}
-                    <button type="submit" className="btn-primary" disabled={ingressBusy}>
-                      {ingressBusy
-                        ? '应用中...'
-                        : ingress.running
-                          ? '保存并应用'
-                          : '开启并监听'}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </section>
+            <PluginIngressCard
+              ingress={ingress}
+              ingressOpen={ingressOpen}
+              onToggleOpen={() => setIngressOpen((prev) => !prev)}
+              ingressHost={ingressHost}
+              onChangeHost={setIngressHost}
+              ingressPort={ingressPort}
+              onChangePort={setIngressPort}
+              ingressBusy={ingressBusy}
+              onSaveIngress={(targetEnabled) => void handleSaveIngress(targetEnabled)}
+            />
           )}
         </>
       )}
@@ -786,792 +540,60 @@ export function PluginManager({
       )}
 
       {runtimePlugin?.runtime ? (
-        <div className="grid gap-3">
-          <section className="settings-card grid gap-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Cpu size={14} />
-                  <strong className="text-[13.5px] text-[var(--ink-primary)]">
-                    {runtimePlugin.name} (v{runtimePlugin.version})
-                  </strong>
-                  {(() => {
-                    const st = runtimeStatusBadge(
-                      runtimePlugin.runtimeState?.status ?? 'stopped',
-                      Boolean(runtimePlugin.runtimeState?.needsReauthorization),
-                    );
-                    return <span className={`status-pill ${st.className}`}>{st.label}</span>;
-                  })()}
-                </div>
-                <p className="mt-1 font-mono text-[11px] text-[var(--ink-muted)]">
-                  入口：{runtimePlugin.runtime.entry} · 能力：[{runtimePlugin.runtime.capabilities.join(', ')}]
-                </p>
-                <div className="mt-1.5 flex flex-wrap gap-2 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                  {runtimePlugin.runtimeState?.wsBasePath && (
-                    <span className="status-pill">WS: {runtimePlugin.runtimeState.wsBasePath}</span>
-                  )}
-                  {runtimePlugin.runtimeState?.httpBasePath && (
-                    <span className="status-pill">HTTP: {runtimePlugin.runtimeState.httpBasePath}/*</span>
-                  )}
-                </div>
-                {runtimePlugin.runtimeState?.wsBasePath && (
-                  ingress?.running && ingress.listeningPort ? (
-                    <div className="mt-2 grid gap-1 text-[11px] text-[var(--ink-secondary)]">
-                      <span className="font-medium text-[var(--ink-primary)]">
-                        外部反向 WS 地址（可点击复制）：
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {ingress.reachableHosts.map((host) => {
-                          const wsUrl = formatExternalUrl(
-                            'ws',
-                            host,
-                            ingress.listeningPort!,
-                            runtimePlugin.runtimeState!.wsBasePath!,
-                          );
-                          const isCopied = copiedUrl === wsUrl;
-                          return (
-                            <button
-                              key={host}
-                              type="button"
-                              className="status-pill cursor-pointer font-mono text-[10.5px] hover:border-[var(--accent)]"
-                              onClick={() => void handleCopyUrl(wsUrl)}
-                              title="点击复制反向 WS 地址"
-                            >
-                              <span>{wsUrl}</span>
-                              {isCopied ? <Check size={11} className="text-emerald-600 dark:text-emerald-400" /> : <Copy size={11} />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {runtimePlugin.runtimeState?.httpBasePath && ingress.reachableHosts[0] && (
-                        <span className="font-mono text-[10.5px] text-[var(--ink-muted)]">
-                          外部 HTTP：{formatExternalUrl('http', ingress.reachableHosts[0], ingress.listeningPort, runtimePlugin.runtimeState.httpBasePath)}/*
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
-                      反向 WS 当前仅监听本机回环；如需局域网设备接入，请返回插件列表开启「插件外部入口」。
-                    </p>
-                  )
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {onOpenConsole && (
-                  <button
-                    type="button"
-                    className="btn-secondary px-2.5 py-1 text-[11.5px]"
-                    onClick={() => onOpenConsole(runtimePlugin.id)}
-                  >
-                    打开控制台
-                  </button>
-                )}
-                {runtimePlugin.runtimeState?.enabled && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn-secondary px-2.5 py-1 text-[11.5px]"
-                      disabled={runtimeBusy}
-                      onClick={() => void handleRestartRuntime()}
-                    >
-                      重启
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary px-2.5 py-1 text-[11.5px] text-[var(--danger)]"
-                      disabled={runtimeBusy}
-                      onClick={() => void saveRuntime(false)}
-                    >
-                      停用
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {runtimePlugin.runtimeState?.lastError && (
-              <div className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger)]/10 px-3 py-2 text-[12px] text-[var(--danger)]">
-                {runtimePlugin.runtimeState.lastError}
-              </div>
-            )}
-
-            <form
-              className="grid gap-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void saveRuntime(true);
-              }}
-            >
-              {runtimePlugin.runtime.configSchema.map((field) => {
-                const rawValue = runtimeDraft[field.key];
-                const isSecretSet = Boolean(
-                  field.type === 'secret' && runtimePlugin.runtimeState?.secretKeysSet.includes(field.key),
-                );
-                return (
-                  <label key={field.key} className="grid gap-1 text-[12px]">
-                    <span className="font-medium text-[var(--ink-primary)]">
-                      {field.label}
-                      {field.required && <span className="ml-1 text-[var(--danger)]">*</span>}
-                    </span>
-                    {field.description && (
-                      <span className="text-[11px] text-[var(--ink-muted)]">{field.description}</span>
-                    )}
-                    {field.type === 'boolean' ? (
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(rawValue)}
-                          onChange={(e) =>
-                            setRuntimeDraft((prev) => ({ ...prev, [field.key]: e.target.checked }))
-                          }
-                        />
-                        <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                          {rawValue ? '已开启' : '已关闭'}
-                        </span>
-                      </div>
-                    ) : field.type === 'select' ? (
-                      <select
-                        value={String(rawValue ?? '')}
-                        onChange={(e) =>
-                          setRuntimeDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
-                      >
-                        {(field.options ?? []).map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    ) : field.type === 'persona' ? (
-                      <select
-                        value={String(rawValue ?? '')}
-                        onChange={(e) =>
-                          setRuntimeDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
-                      >
-                        <option value="">默认人设</option>
-                        {personas.map((persona) => (
-                          <option key={persona.id} value={persona.id}>
-                            {persona.name} ({persona.model})
-                          </option>
-                        ))}
-                      </select>
-                    ) : field.type === 'secret' ? (
-                      <div className="grid gap-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="password"
-                            className="min-w-[200px] flex-1"
-                            value={String(rawValue ?? '')}
-                            placeholder={
-                              isSecretSet ? '已保存（留空保留原值，输入新值可覆盖）' : (field.placeholder ?? '输入凭据')
-                            }
-                            onChange={(e) =>
-                              setRuntimeDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
-                            }
-                          />
-                          {isSecretSet && (
-                            <label className="flex items-center gap-1 text-[11px] text-[var(--danger)]">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(runtimeClearSecrets[field.key])}
-                                onChange={(e) =>
-                                  setRuntimeClearSecrets((prev) => ({
-                                    ...prev,
-                                    [field.key]: e.target.checked,
-                                  }))
-                                }
-                              />
-                              <span>清除已保存值</span>
-                            </label>
-                          )}
-                        </div>
-                      </div>
-                    ) : field.type === 'number' ? (
-                      <input
-                        type="number"
-                        value={formatConfigValueForInput(field, rawValue)}
-                        placeholder={field.placeholder}
-                        onChange={(e) =>
-                          setRuntimeDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
-                      />
-                    ) : (
-                      <input
-                        type="text"
-                        value={formatConfigValueForInput(field, rawValue)}
-                        placeholder={
-                          field.type === 'string_list'
-                            ? (field.placeholder ?? '用逗号分隔多个值')
-                            : field.placeholder
-                        }
-                        onChange={(e) =>
-                          setRuntimeDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
-                        }
-                      />
-                    )}
-                  </label>
-                );
-              })}
-
-              <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11.5px] text-[var(--ink-primary)]">
-                安全提示：此插件为同进程 Node ESM 插件，启用后将在 l2y 主服务进程内运行并拥有其声明的能力。请仅启用您完全信任的本地代码。
-              </div>
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={runtimeBusy}
-                  onClick={() => void saveRuntime(false)}
-                >
-                  仅保存（停用）
-                </button>
-                <button type="submit" className="btn-primary" disabled={runtimeBusy}>
-                  {runtimeBusy
-                    ? '处理中...'
-                    : runtimePlugin.runtimeState?.status === 'running'
-                      ? '保存并重载'
-                      : '确认信任并启动'}
-                </button>
-              </div>
-            </form>
-          </section>
-
-          <section className="settings-card grid gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <strong className="text-[12.5px] text-[var(--ink-primary)]">运行日志</strong>
-              <button
-                type="button"
-                className="btn-secondary px-2 py-1 text-[11px]"
-                onClick={() => void refreshRuntimeLogs(runtimePlugin.id)}
-              >
-                <RefreshCw size={11} />
-                <span>刷新日志</span>
-              </button>
-            </div>
-            {runtimeLogs.length === 0 ? (
-              <p className="text-[11.5px] text-[var(--ink-muted)]">暂无日志</p>
-            ) : (
-              <div className="max-h-60 overflow-auto rounded-lg bg-[var(--bg-subtle)] p-2 font-mono text-[11px]">
-                {runtimeLogs.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className={`py-0.5 ${
-                      entry.level === 'error'
-                        ? 'text-[var(--danger)]'
-                        : entry.level === 'warn'
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-[var(--ink-secondary)]'
-                    }`}
-                  >
-                    [{new Date(entry.timestamp).toLocaleTimeString()}] [{entry.level}] {entry.message}
-                    {entry.detail ? ` — ${entry.detail}` : ''}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
+        <PluginRuntimeView
+          runtimePlugin={runtimePlugin}
+          ingress={ingress}
+          personas={personas}
+          runtimeDraft={runtimeDraft}
+          setRuntimeDraft={setRuntimeDraft}
+          runtimeClearSecrets={runtimeClearSecrets}
+          setRuntimeClearSecrets={setRuntimeClearSecrets}
+          runtimeLogs={runtimeLogs}
+          runtimeBusy={runtimeBusy}
+          copiedUrl={copiedUrl}
+          onOpenConsole={onOpenConsole}
+          onRestartRuntime={() => void handleRestartRuntime()}
+          onSaveRuntime={(targetEnabled) => void saveRuntime(targetEnabled)}
+          onRefreshLogs={(pluginId) => void refreshRuntimeLogs(pluginId)}
+          onCopyUrl={(url) => void handleCopyUrl(url)}
+        />
       ) : authPlugin ? (
-        <form className="settings-card grid gap-4" onSubmit={(e) => void handleConfirmAuthorization(e)}>
-          <div>
-            <strong className="text-[13.5px] text-[var(--ink-primary)]">
-              授权配置 · {authPlugin.name} (v{authPlugin.version})
-            </strong>
-            <p className="mt-1 text-[12px] text-[var(--ink-muted)]">
-              缺省不授予任何额外工具或 MCP 连接权限；房间自动审批不能替代此处的安装授权。
-            </p>
-          </div>
-
-          {collectDeclaredTools(authPlugin).length > 0 && (
-            <div className="grid gap-1.5">
-              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                子智能体工具授权（仅限插件声明范围，与宿主授权取交集）
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {collectDeclaredTools(authPlugin).map((toolName) => (
-                  <label
-                    key={toolName}
-                    className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px]"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(grantTools[toolName])}
-                      onChange={(e) =>
-                        setGrantTools((prev) => ({ ...prev, [toolName]: e.target.checked }))
-                      }
-                    />
-                    <code>{toolName}</code>
-                  </label>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {collectDeclaredEvents(authPlugin).length > 0 && (
-            <div className="grid gap-2">
-              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                房间事件订阅授权（工作台面板仅接收获授权摘要，切换房间或停用立即释放）
-              </span>
-              {collectDeclaredEvents(authPlugin).map((topic) => {
-                const meta = EVENT_TOPIC_LABELS[topic];
-                return (
-                  <label
-                    key={topic}
-                    className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-[12px]"
-                  >
-                    <input
-                      type="checkbox"
-                      className="mt-0.5"
-                      checked={Boolean(grantEvents[topic])}
-                      onChange={(e) =>
-                        setGrantEvents((prev) => ({ ...prev, [topic]: e.target.checked }))
-                      }
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="font-medium text-[var(--ink-primary)]">{meta.title}</div>
-                      <p className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">{meta.detail}</p>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-          )}
-
-          {authPlugin.mcp.length > 0 && (
-            <div className="grid gap-2.5">
-              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                MCP 服务授权（未勾选绝不连接或启动进程）
-              </span>
-              {authPlugin.mcp.map((mcp) => {
-                const checked = Boolean(authMcp[mcp.mcpId]);
-                const existingEnvKeys = new Set(authPlugin.workspaceGrants?.boundEnvKeys[mcp.mcpId] ?? []);
-                const existingHeaderKeys = new Set(authPlugin.workspaceGrants?.boundHeaderKeys[mcp.mcpId] ?? []);
-                return (
-                  <div
-                    key={mcp.id}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3"
-                  >
-                    <label className="flex cursor-pointer items-start gap-2 text-[12.5px]">
-                      <input
-                        type="checkbox"
-                        className="mt-0.5"
-                        checked={checked}
-                        onChange={(e) =>
-                          setAuthMcp((prev) => ({ ...prev, [mcp.mcpId]: e.target.checked }))
-                        }
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <strong className="text-[var(--ink-primary)]">{mcp.name}</strong>
-                          <span className="status-pill">
-                            {mcp.mode === 'bind_host' ? '绑定宿主 MCP' : `随包声明 ${mcp.transport}`}
-                          </span>
-                        </div>
-                        {mcp.mode === 'declared' && mcp.transport === 'stdio' && (
-                          <p className="mt-1 font-mono text-[11px] break-all text-[var(--ink-muted)]">
-                            {[mcp.command ?? '', ...(mcp.args ?? [])].join(' ')}
-                            {mcp.cwd ? ` (cwd: ${mcp.cwd})` : ''}
-                          </p>
-                        )}
-                        {mcp.mode === 'declared' && mcp.transport !== 'stdio' && (
-                          <p className="mt-1 font-mono text-[11px] break-all text-[var(--ink-muted)]">
-                            {mcp.url}
-                          </p>
-                        )}
-                      </div>
-                    </label>
-
-                    {checked && mcp.mode === 'bind_host' && (
-                      <label className="mt-2 grid gap-1 text-[12px]">
-                        <span className="text-[var(--ink-secondary)]">选择宿主已有 MCP 服务</span>
-                        <select
-                          value={hostBindings[mcp.mcpId] ?? ''}
-                          onChange={(e) =>
-                            setHostBindings((prev) => ({ ...prev, [mcp.mcpId]: e.target.value }))
-                          }
-                        >
-                          <option value="">请选择...</option>
-                          {hostMcpServers.map((srv) => (
-                            <option key={srv.id} value={srv.id}>
-                              {srv.name} ({srv.slug})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-
-                    {checked && mcp.mode === 'declared' && (mcp.envKeys?.length ?? 0) > 0 && (
-                      <div className="mt-2 grid gap-1.5">
-                        <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                          绑定环境变量（凭据仅保存在宿主，不会回传原文）
-                        </span>
-                        {mcp.envKeys!.map((envKey) => (
-                          <label key={envKey} className="grid gap-1 text-[11.5px]">
-                            <code>
-                              {envKey}
-                              {existingEnvKeys.has(envKey) ? '（当前已绑定，留空可重新输入）' : ''}
-                            </code>
-                            <input
-                              type="password"
-                              value={envBindings[mcp.mcpId]?.[envKey] ?? ''}
-                              placeholder={existingEnvKeys.has(envKey) ? '重新输入以更新' : '输入值'}
-                              onChange={(e) =>
-                                setEnvBindings((prev) => ({
-                                  ...prev,
-                                  [mcp.mcpId]: {
-                                    ...(prev[mcp.mcpId] ?? {}),
-                                    [envKey]: e.target.value,
-                                  },
-                                }))
-                              }
-                            />
-                          </label>
-                        ))}
-                      </div>
-                    )}
-
-                    {checked && mcp.mode === 'declared' && (mcp.headerKeys?.length ?? 0) > 0 && (
-                      <div className="mt-2 grid gap-1.5">
-                        <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                          绑定请求头（凭据仅保存在宿主）
-                        </span>
-                        {mcp.headerKeys!.map((headerKey) => (
-                          <label key={headerKey} className="grid gap-1 text-[11.5px]">
-                            <code>
-                              {headerKey}
-                              {existingHeaderKeys.has(headerKey) ? '（当前已绑定）' : ''}
-                            </code>
-                            <input
-                              type="password"
-                              value={headerBindings[mcp.mcpId]?.[headerKey] ?? ''}
-                              placeholder="输入值"
-                              onChange={(e) =>
-                                setHeaderBindings((prev) => ({
-                                  ...prev,
-                                  [mcp.mcpId]: {
-                                    ...(prev[mcp.mcpId] ?? {}),
-                                    [headerKey]: e.target.value,
-                                  },
-                                }))
-                              }
-                            />
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => setAuthPlugin(null)}
-            >
-              取消
-            </button>
-            <button type="submit" className="btn-primary" disabled={activating}>
-              {activating ? '启用中...' : '确认授权并启用'}
-            </button>
-          </div>
-        </form>
+        <PluginAuthDialog
+          authPlugin={authPlugin}
+          hostMcpServers={hostMcpServers}
+          grantTools={grantTools}
+          setGrantTools={setGrantTools}
+          grantEvents={grantEvents}
+          setGrantEvents={setGrantEvents}
+          authMcp={authMcp}
+          setAuthMcp={setAuthMcp}
+          hostBindings={hostBindings}
+          setHostBindings={setHostBindings}
+          envBindings={envBindings}
+          setEnvBindings={setEnvBindings}
+          headerBindings={headerBindings}
+          setHeaderBindings={setHeaderBindings}
+          activating={activating}
+          onCancel={() => setAuthPlugin(null)}
+          onSubmit={(e) => void handleConfirmAuthorization(e)}
+        />
       ) : installOpen ? (
-        <div className="grid gap-3">
-          <form
-            className="settings-card grid gap-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void runPreview(sourceDir);
-            }}
-          >
-            <label className="grid gap-1.5 text-[12.5px]">
-              <span className="font-medium text-[var(--ink-primary)]">本地插件目录</span>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  value={sourceDir}
-                  onChange={(e) => setSourceDir(e.target.value)}
-                  placeholder="/path/to/my-plugin"
-                  className="min-w-[220px] flex-1"
-                />
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => void handlePickFolder()}
-                  disabled={previewing || installing}
-                >
-                  <FolderOpen size={14} />
-                  <span>选择目录</span>
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={previewing || installing || !sourceDir.trim()}
-                >
-                  {previewing ? '预览中...' : '预览插件'}
-                </button>
-              </div>
-            </label>
-          </form>
-
-          {preview && (
-            <section className="settings-card grid gap-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <strong className="text-[14px] text-[var(--ink-primary)]">
-                      {preview.manifest.name}
-                    </strong>
-                    <span className="status-pill">v{preview.manifest.version}</span>
-                    <span className="status-pill">{preview.manifest.id}</span>
-                    {preview.installed && (
-                      <span className="status-pill">
-                        {preview.installed.sameDigest
-                          ? `已安装相同内容 (v${preview.installed.version})`
-                          : `将从 v${preview.installed.version} 更新`}
-                      </span>
-                    )}
-                  </div>
-                  {preview.manifest.description && (
-                    <p className="mt-1 text-[12px] text-[var(--ink-secondary)]">
-                      {preview.manifest.description}
-                    </p>
-                  )}
-                </div>
-                <span className="text-[11.5px] text-[var(--ink-muted)]">
-                  {preview.fileCount} 个文件 · {formatBytes(preview.totalBytes)}
-                </span>
-              </div>
-
-              <div className="rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] text-[var(--ink-secondary)]">
-                <div className="flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
-                  <ShieldCheck size={13} />
-                  <span>权限与摘要</span>
-                </div>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                  {preview.permissions.map((perm) => (
-                    <li key={perm}>{perm}</li>
-                  ))}
-                </ul>
-                <p className="mt-1.5 font-mono text-[11px] break-all text-[var(--ink-muted)]">
-                  SHA-256: {preview.digest}
-                </p>
-              </div>
-
-              {preview.installed && !preview.installed.sameDigest && (
-                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px] text-[var(--ink-primary)]">
-                  更新插件后，旧授权（工具与 MCP）不会自动跟随新摘要；请在安装后重新授权启用。
-                </div>
-              )}
-
-              <ConflictBanner conflicts={preview.conflicts} />
-
-              {preview.skills.length > 0 && (
-                <div className="grid gap-2">
-                  <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    提供的技能命令（{preview.skills.length}）
-                  </span>
-                  {preview.skills.map((skill) => {
-                    const open = Boolean(expandedItems[skill.id]);
-                    return (
-                      <div
-                        key={skill.id}
-                        className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2"
-                      >
-                        <button
-                          type="button"
-                          className="flex w-full items-center justify-between gap-2 text-left"
-                          onClick={() =>
-                            setExpandedItems((prev) => ({ ...prev, [skill.id]: !open }))
-                          }
-                        >
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                            <code className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-ink)]">
-                              /{skill.slug}
-                            </code>
-                            <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
-                              {skill.name}
-                            </span>
-                            <span className="text-[11px] text-[var(--ink-muted)]">
-                              {skill.relativePath} · {formatBytes(skill.byteSize)}
-                            </span>
-                          </div>
-                        </button>
-                        {open && (
-                          <pre className="mt-2 max-h-56 overflow-auto rounded bg-[var(--bg-subtle)] p-2 text-[11.5px] whitespace-pre-wrap text-[var(--ink-secondary)]">
-                            {skill.content}
-                          </pre>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {preview.agents.length > 0 && (
-                <div className="grid gap-2">
-                  <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    提供的自定义 Agent（{preview.agents.length}）
-                  </span>
-                  {preview.agents.map((agent) => {
-                    const open = Boolean(expandedItems[agent.id]);
-                    return (
-                      <div
-                        key={agent.id}
-                        className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2"
-                      >
-                        <button
-                          type="button"
-                          className="flex w-full items-center justify-between gap-2 text-left"
-                          onClick={() =>
-                            setExpandedItems((prev) => ({ ...prev, [agent.id]: !open }))
-                          }
-                        >
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                            <Bot size={13} />
-                            <code className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-ink)]">
-                              @{agent.slug}
-                            </code>
-                            <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
-                              {agent.name}
-                            </span>
-                            <span className="status-pill">
-                              {agent.allowedTools.length} 个申请工具
-                            </span>
-                            <span className="status-pill">
-                              {agent.modelProfile ?? 'room_persona'}
-                            </span>
-                          </div>
-                        </button>
-                        {open && (
-                          <pre className="mt-2 max-h-56 overflow-auto rounded bg-[var(--bg-subtle)] p-2 text-[11.5px] whitespace-pre-wrap text-[var(--ink-secondary)]">
-                            {agent.systemPrompt}
-                          </pre>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {preview.mcp.length > 0 && (
-                <div className="grid gap-2">
-                  <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    声明的 MCP 服务（{preview.mcp.length}）
-                  </span>
-                  {preview.mcp.map((mcp) => (
-                    <div
-                      key={mcp.id}
-                      className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px]"
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Plug size={13} />
-                        <strong>{mcp.name}</strong>
-                        <span className="status-pill">
-                          {mcp.mode === 'bind_host' ? '绑定宿主 MCP' : `随包声明 ${mcp.transport}`}
-                        </span>
-                      </div>
-                      {mcp.mode === 'declared' && (
-                        <p className="mt-1 font-mono text-[11px] break-all text-[var(--ink-muted)]">
-                          {mcp.transport === 'stdio'
-                            ? [mcp.command ?? '', ...(mcp.args ?? [])].join(' ')
-                            : mcp.url}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {preview.panels.length > 0 && (
-                <div className="grid gap-2">
-                  <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    提供的工作台面板（{preview.panels.length}）
-                  </span>
-                  {preview.panels.map((panel) => (
-                    <div
-                      key={panel.id}
-                      className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px]"
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <BarChart3 size={13} />
-                        <strong>{panel.title}</strong>
-                        <span className="status-pill">模板 {panel.template}</span>
-                        {panel.events.map((ev) => (
-                          <span key={ev} className="status-pill">
-                            {ev}
-                          </span>
-                        ))}
-                      </div>
-                      {panel.description && (
-                        <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">
-                          {panel.description}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {preview.runtime && (
-                <div className="grid gap-2">
-                  <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    可执行运行时（同进程 Node ESM）
-                  </span>
-                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px]">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Cpu size={13} />
-                      <code className="font-mono text-[11.5px]">{preview.runtime.entry}</code>
-                      {preview.runtime.capabilities.map((cap) => (
-                        <span key={cap} className="status-pill">
-                          {cap}
-                        </span>
-                      ))}
-                      <span className="status-pill">
-                        {preview.runtime.configSchema.length} 个配置项
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">
-                      预览不执行入口代码；安装后请点「配置与运行」确认信任并启动。
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => {
-                    setPreview(null);
-                    setInstallOpen(false);
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={installing || Boolean(preview.installed?.sameDigest)}
-                  onClick={() => void handleConfirmInstall()}
-                >
-                  {installing
-                    ? '写入中...'
-                    : preview.installed
-                      ? '确认更新'
-                      : '确认安装'}
-                </button>
-              </div>
-            </section>
-          )}
-        </div>
+        <PluginInstallView
+          sourceDir={sourceDir}
+          setSourceDir={setSourceDir}
+          preview={preview}
+          previewing={previewing}
+          installing={installing}
+          expandedItems={expandedItems}
+          setExpandedItems={setExpandedItems}
+          onRunPreview={(dir) => void runPreview(dir)}
+          onPickFolder={() => void handlePickFolder()}
+          onConfirmInstall={() => void handleConfirmInstall()}
+          onCancel={() => {
+            setPreview(null);
+            setInstallOpen(false);
+          }}
+        />
       ) : loading ? (
         <p className="muted text-[12.5px]">正在加载插件...</p>
       ) : plugins.length === 0 ? (
@@ -1580,199 +602,23 @@ export function PluginManager({
         </div>
       ) : (
         <div className="grid gap-2.5">
-          {plugins.map((plugin) => {
-            const busy = busyId === plugin.id;
-            const hasConflicts = plugin.conflicts.length > 0;
-            const hasDeclarative = pluginHasDeclarativeContributions(plugin);
-            const grantedCount = plugin.workspaceGrants?.grantedTools.length ?? 0;
-            const mcpAuthCount = plugin.workspaceGrants?.authorizedMcpIds.length ?? 0;
-            const eventAuthCount = plugin.workspaceGrants?.grantedEvents?.length ?? 0;
-            const rtBadge = plugin.runtime
-              ? runtimeStatusBadge(
-                  plugin.runtimeState?.status ?? 'stopped',
-                  Boolean(plugin.runtimeState?.needsReauthorization),
-                )
-              : undefined;
-            return (
-              <section key={plugin.id} className="settings-card">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <strong className="text-[13.5px] text-[var(--ink-primary)]">
-                        {plugin.name}
-                      </strong>
-                      <span className="status-pill">v{plugin.version}</span>
-                      <span className="status-pill">{plugin.id}</span>
-                      {rtBadge && (
-                        <span className={`status-pill ${rtBadge.className}`}>
-                          <Cpu size={10} />
-                          <span>{rtBadge.label}</span>
-                        </span>
-                      )}
-                      {hasDeclarative && (
-                        plugin.activatedInWorkspace ? (
-                          hasConflicts ? (
-                            <span className="status-pill text-[var(--danger)]">存在冲突已暂停</span>
-                          ) : (
-                            <span className="status-pill">当前工作区已启用</span>
-                          )
-                        ) : plugin.needsReauthorization ? (
-                          <span className="status-pill">已更新，需重新授权</span>
-                        ) : (
-                          <span className="status-pill">工作区未启用</span>
-                        )
-                      )}
-                      {plugin.activatedInWorkspace && pluginNeedsGrantDialog(plugin) && (
-                        <span className="status-pill">
-                          已授权 {grantedCount} 工具 · {mcpAuthCount} MCP · {eventAuthCount} 事件
-                        </span>
-                      )}
-                    </div>
-                    {plugin.description && (
-                      <p className="mt-1 text-[12px] text-[var(--ink-secondary)]">
-                        {plugin.description}
-                      </p>
-                    )}
-                    {plugin.runtimeState?.wsBasePath && (
-                      <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[10.5px] text-[var(--ink-muted)]">
-                        <span className="status-pill">WS: {plugin.runtimeState.wsBasePath}</span>
-                        {plugin.runtimeState.meta.connected === true && (
-                          <span className="status-pill text-emerald-600 dark:text-emerald-400">
-                            已连接
-                            {plugin.runtimeState.meta.selfId ? ` · QQ ${String(plugin.runtimeState.meta.selfId)}` : ''}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {plugin.skills.map((skill) => (
-                        <code
-                          key={skill.id}
-                          className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-ink)]"
-                          title={skill.description || skill.name}
-                        >
-                          /{skill.slug}
-                        </code>
-                      ))}
-                      {plugin.agents.map((agent) => (
-                        <code
-                          key={agent.id}
-                          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-primary)]"
-                          title={agent.description || agent.name}
-                        >
-                          @{agent.slug}
-                        </code>
-                      ))}
-                      {plugin.mcp.map((mcp) => (
-                        <span key={mcp.id} className="status-pill">
-                          <Plug size={10} />
-                          <span>{mcp.name}</span>
-                        </span>
-                      ))}
-                      {plugin.panels.map((panel) => (
-                        <span key={panel.id} className="status-pill" title={panel.description || panel.title}>
-                          <BarChart3 size={10} />
-                          <span>{panel.title}</span>
-                        </span>
-                      ))}
-                    </div>
-                    <p className="mt-1.5 font-mono text-[10.5px] text-[var(--ink-muted)]">
-                      摘要 {plugin.digest.slice(0, 12)}… · 源目录：{plugin.sourceDir}
-                    </p>
-                    <ConflictBanner conflicts={plugin.conflicts} />
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {plugin.runtime && onOpenConsole && (
-                      <button
-                        type="button"
-                        className="btn-secondary px-2 py-1 text-[11.5px]"
-                        disabled={busy}
-                        onClick={() => onOpenConsole(plugin.id)}
-                      >
-                        打开控制台
-                      </button>
-                    )}
-                    {plugin.runtime && (
-                      <button
-                        type="button"
-                        className="btn-secondary px-2 py-1 text-[11.5px]"
-                        disabled={busy}
-                        onClick={() => openRuntimeConfig(plugin)}
-                      >
-                        配置与运行
-                      </button>
-                    )}
-                    {plugin.activatedInWorkspace && pluginNeedsGrantDialog(plugin) && workspacePath && (
-                      <button
-                        type="button"
-                        className="btn-secondary px-2 py-1 text-[11.5px]"
-                        disabled={busy}
-                        onClick={() => openAuthorization(plugin)}
-                      >
-                        权限
-                      </button>
-                    )}
-                    {hasDeclarative && (
-                      <button
-                        type="button"
-                        className="btn-secondary px-2 py-1 text-[11.5px]"
-                        disabled={busy || !workspacePath}
-                        title={!workspacePath ? '请先绑定工作区' : undefined}
-                        onClick={() => void handleToggle(plugin, !plugin.activatedInWorkspace)}
-                      >
-                        {plugin.activatedInWorkspace
-                          ? '停用'
-                          : plugin.needsReauthorization
-                            ? '重新授权'
-                            : '启用'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="检查更新"
-                      aria-label={`检查插件 ${plugin.name} 更新`}
-                      disabled={busy}
-                      onClick={() => void handleCheckUpdate(plugin)}
-                    >
-                      <RefreshCw size={13} />
-                    </button>
-                    {confirmUninstallId === plugin.id ? (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          className="btn-secondary px-2 py-1 text-[11px] text-[var(--danger)]"
-                          disabled={busy}
-                          onClick={() => void handleUninstall(plugin)}
-                        >
-                          确认卸载
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-secondary px-2 py-1 text-[11px]"
-                          onClick={() => setConfirmUninstallId(undefined)}
-                        >
-                          取消
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="icon-btn text-[var(--danger)]"
-                        title="卸载插件"
-                        aria-label={`卸载插件 ${plugin.name}`}
-                        disabled={busy}
-                        onClick={() => setConfirmUninstallId(plugin.id)}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </section>
-            );
-          })}
+          {plugins.map((plugin) => (
+            <PluginListItem
+              key={plugin.id}
+              plugin={plugin}
+              busy={busyId === plugin.id}
+              workspacePath={workspacePath}
+              confirmUninstall={confirmUninstallId === plugin.id}
+              onOpenConsole={onOpenConsole}
+              onOpenRuntimeConfig={openRuntimeConfig}
+              onOpenAuthorization={openAuthorization}
+              onToggle={(p, enabled) => void handleToggle(p, enabled)}
+              onCheckUpdate={(p) => void handleCheckUpdate(p)}
+              onConfirmUninstall={(p) => void handleUninstall(p)}
+              onCancelUninstall={() => setConfirmUninstallId(undefined)}
+              onRequestUninstall={setConfirmUninstallId}
+            />
+          ))}
         </div>
       )}
     </div>
