@@ -34,6 +34,8 @@ loadEnvFile(path.join(REPO_ROOT, '.env'));
 export interface AppConfig {
   host: string;
   port: number;
+  pluginIngressHost?: string;
+  pluginIngressPort?: number;
   dataDir: string;
   dbPath: string;
   artifactsDir: string;
@@ -45,6 +47,11 @@ export interface AppConfig {
 export function loadConfig(): AppConfig {
   const host = process.env.L2Y_HOST || '127.0.0.1';
   const port = Number.parseInt(process.env.L2Y_PORT || '4321', 10);
+  const pluginIngressHost = process.env.L2Y_PLUGIN_INGRESS_HOST?.trim() || undefined;
+  const rawIngressPort = Number.parseInt(process.env.L2Y_PLUGIN_INGRESS_PORT || '', 10);
+  const pluginIngressPort = Number.isInteger(rawIngressPort) && rawIngressPort >= 1 && rawIngressPort <= 65535
+    ? rawIngressPort
+    : undefined;
   const rawDataDir = process.env.L2Y_DATA_DIR || '.l2y';
   const dataDir = path.isAbsolute(rawDataDir)
     ? rawDataDir
@@ -67,6 +74,8 @@ export function loadConfig(): AppConfig {
   return {
     host,
     port: Number.isFinite(port) && port > 0 ? port : 4321,
+    pluginIngressHost,
+    pluginIngressPort,
     dataDir,
     dbPath,
     artifactsDir,

@@ -33,7 +33,13 @@ import { createMcpRoutes } from './routes/mcp.js';
 import { createMemoryRoutes } from './routes/memories.js';
 import { createPersonaRoutes } from './routes/personas.js';
 import { createSettingsRoutes } from './routes/settings.js';
-import { createContextRoutes, createRoomRoutes } from './routes/rooms.js';
+import { PluginPanelStreamRegistry } from './plugins/event-bridge.js';
+import { HeadlessAgentService } from './plugins/headless-agent.js';
+import { PluginIngressServer } from './plugins/ingress.js';
+import { PluginRuntimeManager } from './plugins/runtime-manager.js';
+import { PluginService } from './plugins/service.js';
+import { createPluginRoutes } from './routes/plugins.js';
+import { createRoomRoutes, createContextRoutes } from './routes/rooms.js';
 import { createPublicShareRoutes } from './routes/share-public.js';
 import { createRoomShareRoutes } from './routes/shares.js';
 import { createSiwcRoutes } from './routes/siwc.js';
@@ -111,6 +117,7 @@ adapters.register(
     memories: repos.memories,
     profileMemory,
     skills: repos.skills,
+    plugins: repos.plugins,
     mcpServers: repos.mcpServers,
     mcpManager,
     customAgents: repos.customAgents,
@@ -137,7 +144,54 @@ const safetyGuard = new SafetyGuardService({
 const terminalManager = new TerminalManager({
   available: isLoopbackHost(config.host),
 });
-const hub = new RoomHub(repos, bus, approvals, artifacts, adapters, callbackUrl, undefined, utilityAi, safetyGuard);
+const pluginPanelStreams = new PluginPanelStreamRegistry();
+const headlessAgent = new HeadlessAgentService({
+  personas: repos.personas,
+  settings: repos.settings,
+  memories: repos.memories,
+  profileMemory,
+  skills: repos.skills,
+  plugins: repos.plugins,
+  mcpServers: repos.mcpServers,
+  mcpManager,
+  siwc,
+  dataDir: config.dataDir,
+});
+const pluginRuntimeManager = new PluginRuntimeManager({
+  plugins: repos.plugins,
+  headlessAgent,
+});
+const pluginIngress = new PluginIngressServer({
+  settings: repos.settings,
+  runtimeManager: pluginRuntimeManager,
+  mainHost: config.host,
+  mainPort: config.port,
+  envHost: config.pluginIngressHost,
+  envPort: config.pluginIngressPort,
+});
+const pluginService = new PluginService({
+  plugins: repos.plugins,
+  skills: repos.skills,
+  customAgents: repos.customAgents,
+  mcpServers: repos.mcpServers,
+  mcpManager,
+  rooms: repos.rooms,
+  streamRegistry: pluginPanelStreams,
+  runtimeManager: pluginRuntimeManager,
+  dataDir: config.dataDir,
+});
+const hub = new RoomHub(
+  repos,
+  bus,
+  approvals,
+  artifacts,
+  adapters,
+  callbackUrl,
+  undefined,
+  utilityAi,
+  safetyGuard,
+  config.dataDir,
+);
 const shareService = new ShareService(repos, bus, hub, artifacts);
 
 const app = new Hono<{ Bindings: HttpBindings }>();
@@ -221,10 +275,38 @@ app.route(
   createSkillRoutes(repos.skills, {
     dataDir: config.dataDir,
     allowLocalFilesystem: isLoopbackHost(config.host),
+    plugins: repos.plugins,
   }),
 );
-app.route('/api/mcp', createMcpRoutes(repos.mcpServers, mcpManager));
-app.route('/api/custom-agents', createCustomAgentRoutes(repos.customAgents));
+app.route(
+  '/api/plugins',
+  createPluginRoutes(pluginService, {
+    allowLocalFilesystem: isLoopbackHost(config.host),
+    rooms: repos.rooms,
+    tasks: repos.tasks,
+    bus,
+    streamRegistry: pluginPanelStreams,
+    runtimeManager: pluginRuntimeManager,
+    pluginIngress,
+  }),
+);
+app.route(
+  '/api/mcp',
+  createMcpRoutes(repos.mcpServers, mcpManager, {
+    plugins: repos.plugins,
+    skills: repos.skills,
+    dataDir: config.dataDir,
+  }),
+);
+app.route(
+  '/api/custom-agents',
+  createCustomAgentRoutes(repos.customAgents, {
+    plugins: repos.plugins,
+    skills: repos.skills,
+    mcpServers: repos.mcpServers,
+    dataDir: config.dataDir,
+  }),
+);
 app.route('/api/workspaces', createWorkspaceRoutes(repos));
 app.route('/api/context', createContextRoutes(contextAnalysis));
 app.route('/s', createPublicShareRoutes(shareService));
@@ -238,7 +320,18 @@ app.route(
     allowLocalFilesystem: isLoopbackHost(config.host),
   }),
 );
-app.route('/api/agents', createAgentRoutes(adapters, agyAdapter, repos.settings, siwc, siwcModels, codexAdapter));
+app.route(
+  '/api/agents',
+  createAgentRoutes(
+    adapters,
+    agyAdapter,
+    repos.settings,
+    siwc,
+    siwcModels,
+    codexAdapter,
+    { repos, dataDir: config.dataDir },
+  ),
+);
 app.route('/api/siwc', createSiwcRoutes(siwc, siwcUsage, siwcModels));
 app.route('/api/fs', createFsRoutes({ available: isLoopbackHost(config.host) }));
 app.route(
@@ -258,11 +351,16 @@ const server = serve(
   },
   (info) => {
     console.log(`[l2y-server] listening on http://${info.address}:${info.port}`);
+    void pluginRuntimeManager.startEnabledOnBoot();
+    void pluginIngress.startIfEnabled();
   },
 );
 
 server.on('upgrade', (req, socket, head) => {
-  if (!terminalManager.handleUpgrade(req, socket, head)) {
+  if (
+    !terminalManager.handleUpgrade(req, socket, head)
+    && !pluginRuntimeManager.handleUpgrade(req, socket, head)
+  ) {
     socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
     socket.destroy();
   }
@@ -282,7 +380,13 @@ function shutdown(signal: string, exitCode = 0): void {
   // Open room event streams would otherwise keep server.close() waiting indefinitely.
   if (server instanceof Server) setTimeout(() => server.closeAllConnections(), 250).unref();
   terminalManager.closeAll();
-  void Promise.allSettled([closed, mcpManager.closeAll(), siwc.close()]).then(finish);
+  void Promise.allSettled([
+    closed,
+    pluginIngress.stop(),
+    pluginRuntimeManager.stopAll(),
+    mcpManager.closeAll(),
+    siwc.close(),
+  ]).then(finish);
 }
 
 process.once('exit', () => instanceLock.release());
