@@ -328,7 +328,7 @@ export class AgyAcpAdapter implements AgentAdapter {
     signal.addEventListener('abort', abort, { once: true });
     let finalText: string | undefined;
     try {
-      finalText = await client.run(prompt);
+      finalText = await client.run(prompt, { requireExistingSession: isCompact });
     } finally {
       signal.removeEventListener('abort', abort);
       this.clients.delete(task.id);

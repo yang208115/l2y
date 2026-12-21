@@ -487,7 +487,7 @@ export class AcpClient {
     });
   }
 
-  private async openSession(): Promise<string> {
+  private async openSession(requireExistingSession: boolean): Promise<string> {
     const { workspacePath: cwd, externalSessionId } = this.ctx.task;
     const appendPrompt = this.options.systemPromptAppend === false
       ? undefined
@@ -503,15 +503,24 @@ export class AcpClient {
       for (const method of ['session/resume', 'session/load']) {
         try {
           const result = await this.call(method, { ...params, sessionId: externalSessionId });
+          const sessionId = firstString(result.sessionId, externalSessionId);
+          if (requireExistingSession && sessionId !== externalSessionId) {
+            throw new Error(`ACP ${method} returned a different session than ${externalSessionId}`);
+          }
           if (Array.isArray(result.configOptions)) {
             this.sessionConfigOptions = result.configOptions.map(object);
           }
-          return firstString(result.sessionId, externalSessionId);
+          return sessionId;
         } catch (error) {
           // Only a server rejection is recoverable on the same connection.
           if (!(error instanceof RpcError)) throw error;
+          if (requireExistingSession && method === 'session/load') {
+            throw new Error(`Failed to restore ACP session ${externalSessionId}: ${error.message}`, { cause: error });
+          }
         }
       }
+    } else if (requireExistingSession) {
+      throw new Error('An existing ACP session is required');
     }
     const session = await this.call('session/new', params);
     const id = firstString(session.sessionId);
@@ -702,7 +711,7 @@ export class AcpClient {
     }
   }
 
-  async run(text: string): Promise<string | undefined> {
+  async run(text: string, { requireExistingSession = false } = {}): Promise<string | undefined> {
     try {
       const initResult = await this.call('initialize', {
         protocolVersion: 1,
@@ -710,7 +719,7 @@ export class AcpClient {
       });
       const agyMeta = object(object(object(initResult.agentCapabilities)._meta).antigravity);
       this.supportsSystemPromptAppend = object(agyMeta.systemPrompt).append === true;
-      this.sessionId = await this.openSession();
+      this.sessionId = await this.openSession(requireExistingSession);
       const sessionId = this.sessionId;
       this.ctx.emit({ type: 'session_bound', externalSessionId: sessionId });
       // agy resets the mode on resume, even if the session used this mode before.
@@ -910,7 +919,16 @@ export class AcpClient {
     } else if ('result' in message) {
       const result = object(message.result);
       if (call.method === 'session/prompt') {
-        this.settlePromptUsage(result);
+        try {
+          this.settlePromptUsage(result);
+        } catch (error) {
+          // This call is no longer pending. A local failure is fatal even before steer acknowledgement.
+          const failure = error instanceof Error ? error : new Error(String(error));
+          this.promptFatalError ??= failure;
+          call.reject(failure);
+          void this.close(failure);
+          return;
+        }
       }
       call.resolve(result);
     } else {

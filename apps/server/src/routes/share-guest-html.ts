@@ -801,11 +801,10 @@ export function renderGuestShareHtml(options: {
           elMsgInput.value = '';
           pendingUploads = [];
           renderPendingFiles();
-          if (data.message) {
+          // A concurrent reply may precede our message. Let polling deliver gaps in order.
+          if (data.message && data.message.seq === cursor + 1) {
             appendMessage(data.message);
-            if (typeof data.message.seq === 'number' && data.message.seq > cursor) {
-              cursor = data.message.seq;
-            }
+            cursor = data.message.seq;
             scrollToBottom(true);
           }
           if (data.wakeStatus === 'dispatched') {

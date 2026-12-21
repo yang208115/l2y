@@ -281,7 +281,7 @@ export async function generateCodexImage(
       }))
     : undefined;
 
-  let creds = await siwc.getCodexCredentials(reference, params.signal);
+  const creds = await siwc.getCodexCredentials(reference, params.signal);
 
   for (let attempt = 0; attempt < 2; attempt++) {
     let response: Response;
@@ -324,8 +324,7 @@ export async function generateCodexImage(
     params.signal?.throwIfAborted();
 
     if (response.status === 401 && attempt === 0) {
-      await siwc.refreshAccessToken(reference, params.signal);
-      creds = await siwc.getCodexCredentials(reference, params.signal);
+      creds.accessToken = await siwc.refreshAccessToken(creds, params.signal);
       continue;
     }
 

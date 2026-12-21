@@ -10,6 +10,7 @@ import { ZodError } from 'zod';
 import { PersonalAgentAdapter } from '../adapters/personal.js';
 import { fixture } from '../adapters/test-support.js';
 import { AdapterRegistry } from '../adapters/types.js';
+import type { AgentLoopStreamTextFn } from '../core/agent-loop.js';
 import { ApprovalGate } from '../core/approvals.js';
 import { ArtifactStore } from '../core/artifacts.js';
 import { ContextAnalysisService } from '../core/context-analysis.js';
@@ -23,6 +24,7 @@ import { createAgentRoutes } from '../routes/agents.js';
 import { createPluginRoutes } from '../routes/plugins.js';
 import { createSkillRoutes } from '../routes/skills.js';
 import { PluginPanelStreamRegistry } from './event-bridge.js';
+import { HeadlessAgentService } from './headless-agent.js';
 import { MAX_PLUGIN_SKILL_BYTES } from './loader.js';
 import { PluginService } from './service.js';
 
@@ -1285,6 +1287,92 @@ test('Phase 2B: controlled MCP guarantees zero-launch on preview/unauthorized, m
   assert.equal(fs.readFileSync(declaredMarker, 'utf8').includes('called:after-disable'), false);
 });
 
+for (const mode of ['personal', 'headless'] as const) {
+  test(`${mode} refuses plugin MCP revoked during approval without reconnecting`, async (t) => {
+    const h = createHarness(t);
+    const marker = path.join(h.dir, 'calls.log');
+    const script = writeMarkedMcpServerScript(h.dir, 'server.mjs', marker);
+    const sourceDir = createReviewPlugin(h.dir, {
+      extraContributes: {
+        mcp: [
+          {
+            mode: 'declared',
+            id: 'srv',
+            name: 'Test MCP',
+            transport: 'stdio',
+            command: process.execPath,
+            args: [script],
+            approvalMode: 'always',
+          },
+        ],
+      },
+    });
+    const { digest } = h.pluginService.preview({ sourceDir });
+    await h.pluginService.installOrUpdate({ sourceDir, expectedDigest: digest });
+    await h.pluginService.setActivation('review', {
+      workspacePath: h.wsA,
+      enabled: true,
+      grants: {
+        grantedTools: [],
+        authorizedMcpIds: ['srv'],
+        grantedEvents: [],
+        mcpHostBindings: {},
+        mcpEnvBindings: {},
+        mcpHeaderBindings: {},
+      },
+    });
+
+    const approve = t.mock.fn(async () => {
+      // Headless keeps the plugin active with empty grants. Personal disables it entirely.
+      await h.pluginService.setActivation('review', {
+        workspacePath: h.wsA,
+        enabled: mode === 'headless',
+      });
+      return true;
+    });
+    const streamText: AgentLoopStreamTextFn = (opts) => ({
+      fullStream: (async function* () {
+        const tool = opts.tools!['mcp__review-srv__ping_secret'];
+        assert.ok(tool);
+        for (const toolCallId of ['pending', 'already-revoked']) {
+          await assert.rejects(
+            async () => tool.execute!({}, { toolCallId, messages: [], context: undefined }),
+            /已停用或取消授权/,
+          );
+        }
+      })(),
+    });
+    const options = {
+      plugins: h.repos.plugins,
+      mcpServers: h.repos.mcpServers,
+      mcpManager: h.mcpManager,
+      dataDir: h.dataDir,
+      resolveModel: () => new MockLanguageModelV4(),
+      streamText,
+    };
+    if (mode === 'headless') {
+      await new HeadlessAgentService({
+        ...options,
+        personas: h.repos.personas,
+        settings: h.repos.settings,
+      }).run('caller', {
+        prompt: 'test',
+        workspacePath: h.wsA,
+        includeMcp: true,
+        approvalPolicy: approve,
+      });
+    } else {
+      const { ctx } = fixture(t, 'personal');
+      ctx.task.workspacePath = h.wsA;
+      ctx.requestApproval = approve;
+      await new PersonalAgentAdapter(options).run(ctx);
+    }
+    assert.equal(approve.mock.callCount(), 1);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'started:\n');
+    assert.equal(h.mcpManager.hasActiveConnection('plugin:review:mcp:srv'), false);
+  });
+}
+
 test('Phase 2C panel plugin: template allowlist, event grant gating, snapshot sanitization, live SSE, disable revoke, upgrade invalidation', async (t) => {
   const h = createHarness(t);
   t.after(() => {
@@ -1524,6 +1612,21 @@ test('Phase 2C panel plugin: template allowlist, event grant gating, snapshot sa
   assert.equal(streamText.includes('SECRET_PANEL_PROMPT_TEXT'), false);
   assert.equal(streamText.includes('"type":"task_lifecycle"'), true);
   assert.equal(streamText.includes('"type":"task_usage"'), true);
+
+  // Moving a different room must discard its queued events and leave this stream open.
+  const other = h.repos.rooms.create({ title: 'Moving room', workspacePath: h.wsA }, 'default-personal');
+  const otherRes = await h.app.request(`/api/plugins/task-monitor/panels/stats/rooms/${other.id}/events`);
+  const otherReader = otherRes.body!.getReader();
+  assert.match(decoder.decode((await otherReader.read()).value), /"type":"snapshot"/);
+  h.bus.emit(other.id, { type: 'room_updated', room: { ...other, title: 'Renamed' } });
+  assert.equal(h.bus.listenerCount(other.id), 1);
+  h.bus.emit(other.id, { type: 'task_updated', task: { ...liveTask, roomId: other.id } });
+  const moved = h.repos.rooms.update(other.id, { workspacePath: h.wsB })!;
+  h.bus.emit(other.id, { type: 'room_updated', room: moved });
+  assert.equal(h.bus.listenerCount(other.id), 0);
+  assert.equal(h.bus.listenerCount(room.id), 1);
+  assert.equal(h.streamRegistry.activeCount('task-monitor'), 1);
+  assert.equal((await otherReader.read()).done, true);
 
   // 6. Disabling plugin immediately revokes active stream and drops listener count to 0.
   await h.app.request('/api/plugins/task-monitor/activation', {

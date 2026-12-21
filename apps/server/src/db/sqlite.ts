@@ -589,6 +589,21 @@ export function initDatabase(config: AppConfig): SqliteDb {
     if (artifactColumns.length > 0 && !artifactColumns.some((column) => column.name === 'mime_type')) {
       db.exec('ALTER TABLE artifacts ADD COLUMN mime_type TEXT');
     }
+    // Some legacy tables predate the room FK. Keep their rowids and existing data intact.
+    for (const table of [
+      'messages', 'tasks', 'artifacts', 'approvals', 'queued_messages',
+      'acp_messages', 'room_share_guests', 'room_shares',
+    ]) {
+      const keys = db.pragma(`foreign_key_list(${table})`) as Array<{
+        table: string; from: string; on_delete: string;
+      }>;
+      if (!keys.some((key) => key.table === 'rooms' && key.from === 'room_id' && key.on_delete === 'CASCADE')) {
+        db.exec(`CREATE TRIGGER IF NOT EXISTS legacy_delete_room_${table}
+          AFTER DELETE ON rooms BEGIN
+            DELETE FROM ${table} WHERE room_id = OLD.id;
+          END`);
+      }
+    }
     const queuedColumns = db.pragma('table_info(queued_messages)') as Array<{ name: string }>;
     if (queuedColumns.length > 0 && !queuedColumns.some((column) => column.name === 'plugin_refs_json')) {
       db.exec('ALTER TABLE queued_messages ADD COLUMN plugin_refs_json TEXT');
@@ -629,8 +644,7 @@ export function initDatabase(config: AppConfig): SqliteDb {
 }
 
 function seedDefaultPersona(db: SqliteDb, config: AppConfig): void {
-  const countRow = db.prepare('SELECT COUNT(*) AS count FROM personas').get() as { count: number };
-  if (countRow.count > 0) return;
+  if (db.prepare("SELECT 1 FROM personas WHERE id = 'default-personal'").get()) return;
 
   const now = Date.now();
   const defaultTools = [...DEFAULT_PERSONAL_TOOLS];

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { streamText } from 'ai';
 import { convertArrayToReadableStream, MockLanguageModelV4 } from 'ai/test';
 import type { AgentEvent, Artifact, ChatMessage, Persona } from '@l2y/shared';
 import type { PersonalRuntimeContextSnapshot } from '../core/context-analysis.js';
@@ -2596,8 +2597,61 @@ test('ask_question suppresses retry on subsequent disconnect and RoomHub skips a
   }
 });
 
+for (const { delegated, plugin } of [
+  { delegated: false, plugin: true },
+  { delegated: true, plugin: true },
+  { delegated: true, plugin: false },
+]) {
+  const scenario = `${delegated ? 'delegated' : 'main'} ${plugin ? 'plugin timeout' : 'SDK abort'}`;
+  test(`${scenario} rejects the personal turn without completing`, { timeout: 5000 }, async (t) => {
+    const { ctx, events, workspacePath } = setup(t, ['delegate_agent']);
+    const db = initDatabase({
+      dataDir: workspacePath, artifactsDir: workspacePath, dbPath: ':memory:',
+      host: '127.0.0.1', port: 4321, defaultModel: 'test', defaultProvider: 'openai',
+    });
+    t.after(() => db.close());
+    const { customAgents } = createRepositories(db);
+    const agent = customAgents.create({
+      slug: 'reviewer', name: 'Reviewer', systemPrompt: 'Review carefully.', enabledTools: [],
+    });
+    if (plugin) agent.source = 'plugin';
+    t.mock.method(customAgents, 'list', () => [agent]);
+    if (!delegated) ctx.customAgent = agent;
+
+    const parent = toolModel('delegate_agent', { agent: agent.slug, task: 'review' });
+    const adapter = new PersonalAgentAdapter({
+      customAgents,
+      pluginAgentTimeoutMs: 50,
+      resolveModel: (persona) => persona?.id === ctx.persona?.id ? parent : new MockLanguageModelV4(),
+      streamText: (opts) => {
+        // The SDK converts a rejected delegate_agent call into a tool-error part.
+        if (opts.model === parent) return streamText(opts);
+        return { fullStream: (async function* () {
+          yield { type: 'text-delta', id: 'm', text: 'partial' } as const;
+          if (plugin) {
+            const signal = opts.abortSignal!;
+            if (!signal.aborted) {
+              await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+            }
+            throw signal.reason;
+          }
+          yield { type: 'abort' } as const;
+        })() };
+      },
+    });
+
+    await assert.rejects(adapter.run(ctx), plugin ? /timed out/i : /aborted/i);
+    assert.equal(ctx.signal.aborted, false);
+    assert.ok(!events.some((event) => event.type === 'completed'));
+    if (delegated) {
+      assert.ok(events.some((e) => e.type === 'tool_end' && e.toolName === 'delegate_agent' && e.isError));
+      assert.equal(parent.doStreamCalls.length, 1);
+    }
+  });
+}
+
 test('SDK abort and unrecoverable error after mutation settle pending steering and preserve artifact capture', async (t) => {
-  // Case A: SDK part.type === 'abort' while AbortSignal is not aborted -> no completed event, pending steer settles not_delivered.
+  // Case A: SDK abort without external cancellation rejects and settles pending steering.
   {
     const { ctx, events } = setup(t);
     let emitAbortPart!: () => void;
@@ -2627,7 +2681,7 @@ test('SDK abort and unrecoverable error after mutation settle pending steering a
     const steerRes = await adapter.steer(ctx.task.id, { prompt: 'never delivered', inputArtifacts: [] });
     assert.equal(steerRes.steered, true);
     emitAbortPart();
-    await runPromise;
+    await assert.rejects(runPromise, /aborted/i);
 
     assert.equal(await steerRes.delivery, 'not_delivered');
     assert.equal(events.some((e) => e.type === 'completed'), false);

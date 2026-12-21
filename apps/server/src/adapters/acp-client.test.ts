@@ -64,6 +64,9 @@ lines.on('line', (line) => {
     return send({ id, result: { sessionId } });
   }
   if (method === 'session/resume' || method === 'session/load') {
+    if (scenario === 'replaced-session') {
+      return send({ id, result: { sessionId: 'other-id' } });
+    }
     if (scenario === 'new' || scenario === 'antigravity-meta' || (scenario === 'load' && method === 'session/resume')) {
       return send({ id, error: { code: -32601, message: 'unsupported' } });
     }
@@ -145,6 +148,19 @@ lines.on('line', (line) => {
   if (method === 'session/close') return send({ id, result: {} });
   if (method === 'session/prompt') {
     promptCount++;
+    if (scenario === 'final-usage' || scenario === 'steer-final-usage') {
+      if (scenario === 'steer-final-usage') {
+        if (promptCount === 1) {
+          promptId = id;
+          return update('agent_message_chunk', { content: { type: 'text', text: 'first' } });
+        }
+        send({ id: promptId, result: { stopReason: 'end_turn' } });
+      }
+      return send({
+        id,
+        result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } },
+      });
+    }
     if (scenario === 'steer-usage') {
       if (promptCount === 1) {
         promptId = id;
@@ -702,6 +718,45 @@ test('ACP abort cancels pending permission without blocking unrelated RPCs', { t
     { method: 'EOF' },
   ]);
   assert.ok(!events.some((e) => e.type === 'completed'));
+});
+
+for (const cancel of [false, true]) {
+  test(`ACP settles a prompt when final usage throws (cancel=${cancel})`, { timeout: 5000 }, async (t) => {
+    const { adapter, ctx, controller, events, wire } = setup(t, 'final-usage');
+    const failure = new Error('final usage failed');
+    ctx.emit = (event) => {
+      events.push(event);
+      if (event.type === 'usage_updated') {
+        if (cancel) controller.abort();
+        throw failure;
+      }
+    };
+    if (cancel) {
+      await adapter.run(ctx);
+      assert.ok(wire().some((m) => m.method === 'session/cancel'));
+    } else {
+      await assert.rejects(adapter.run(ctx), (error) => error === failure);
+    }
+    assert.equal(wire().at(-1).method, 'EOF');
+    assert.ok(!events.some((event) => event.type === 'completed'));
+    assert.equal((await adapter.steer(ctx.task.id, { prompt: 'late', inputArtifacts: [] })).steered, false);
+  });
+}
+
+test('ACP rejects the turn if final steer usage fails after the initial prompt ends', { timeout: 5000 }, async (t) => {
+  const { adapter, ctx, events } = setup(t, 'steer-final-usage');
+  let steer: ReturnType<AgyAcpAdapter['steer']> | undefined;
+  ctx.emit = (event) => {
+    events.push(event);
+    if (event.type === 'text_delta') {
+      steer = adapter.steer(ctx.task.id, { prompt: 'continue', inputArtifacts: [] });
+    }
+    if (event.type === 'usage_updated') throw new Error('steer usage failed');
+  };
+  await assert.rejects(adapter.run(ctx), /steer usage failed/);
+  assert.ok(steer);
+  await steer;
+  assert.ok(!events.some((event) => event.type === 'completed'));
 });
 
 test('ACP exit rejects pending initialization with bounded stderr', { timeout: 5000 }, async (t) => {
@@ -1293,6 +1348,31 @@ test('AgyAcpAdapter.askSideQuestion uses session/fork, auto-denies tools, closes
     assert.equal(promptCalls.length, 2);
     assert.match(String(promptCalls[1].params.prompt[0].text), /run_command/);
   }
+});
+
+test('AGY /compact requires the bound session and never falls back to session/new', { timeout: 5000 }, async (t) => {
+  for (const scenario of ['new', 'replaced-session']) {
+    const { ctx, events, adapter, wire } = setup(t, scenario);
+    ctx.task.prompt = '@agy /compact';
+    ctx.task.externalSessionId = 'old-id';
+    await assert.rejects(adapter.run(ctx), /old-id/);
+    const methods = wire().map((m) => m.method);
+    assert.ok(methods.includes('session/resume'));
+    if (scenario === 'new') assert.ok(methods.includes('session/load'));
+    assert.ok(!methods.includes('session/new'));
+    assert.ok(!methods.includes('session/prompt'));
+    assert.ok(!events.some((e) => e.type === 'session_bound' || e.type === 'completed' || e.type === 'text_delta'));
+  }
+});
+
+test('AGY /compact can load the bound session when resume is unsupported', { timeout: 5000 }, async (t) => {
+  const { ctx, events, adapter, wire } = setup(t, 'load');
+  ctx.task.prompt = '/compact';
+  ctx.task.externalSessionId = 'old-id';
+  await adapter.run(ctx);
+  assert.deepEqual(wire().slice(1, 4).map((m) => m.method), ['session/resume', 'session/load', 'session/set_mode']);
+  assert.equal(wire().find((m) => m.method === 'session/prompt').params.sessionId, 'old-id');
+  assert.equal(events.at(-1)?.type, 'completed');
 });
 
 test('AgyAcpAdapter handles /compact cleanly without empty response or pre-compaction contextUsed', { timeout: 5000 }, async (t) => {

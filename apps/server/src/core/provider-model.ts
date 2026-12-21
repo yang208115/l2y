@@ -28,7 +28,7 @@ export async function ensureSiwcAccessToken(
   if (!siwc) {
     throw new Error(missingMessage);
   }
-  await siwc.getAccessToken('siwc:active', signal);
+  await siwc.getAccessToken('siwc:active', signal, { requireActive: true });
 }
 
 /** Construct a Vercel AI SDK LanguageModel from resolved provider credentials and endpoints. */
@@ -49,10 +49,11 @@ export function createProviderLanguageModel(
     if (!siwc) {
       throw new Error(siwcMissingMessage);
     }
+    const session = siwc.getSession();
     return createOpenAI({
       apiKey: 'siwc-oauth',
-      baseURL: siwc.getResponsesBaseUrl('siwc:active'),
-      fetch: createSiwcFetch(siwc, 'siwc:active'),
+      baseURL: siwc.getResponsesBaseUrl(session),
+      fetch: createSiwcFetch(siwc, session),
     }).responses(model);
   }
 

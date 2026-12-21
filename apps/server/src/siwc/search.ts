@@ -143,7 +143,7 @@ export async function searchCodexWeb(
   const mode = params.mode ?? 'live';
   const requestId = randomUUID();
 
-  let creds = await siwc.getCodexCredentials(reference, params.signal);
+  const creds = await siwc.getCodexCredentials(reference, params.signal);
   let refreshed = false;
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -192,8 +192,7 @@ export async function searchCodexWeb(
 
     if (response.status === 401 && !refreshed) {
       refreshed = true;
-      await siwc.refreshAccessToken(reference, params.signal);
-      creds = await siwc.getCodexCredentials(reference, params.signal);
+      creds.accessToken = await siwc.refreshAccessToken(creds, params.signal);
       continue;
     }
 
@@ -274,7 +273,7 @@ export async function fetchCodexWebPage(
   const model = params.model?.trim() || DEFAULT_SEARCH_MODEL;
   const requestId = randomUUID();
 
-  let creds = await siwc.getCodexCredentials(reference, params.signal);
+  const creds = await siwc.getCodexCredentials(reference, params.signal);
   let refreshed = false;
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -323,8 +322,7 @@ export async function fetchCodexWebPage(
 
     if (response.status === 401 && !refreshed) {
       refreshed = true;
-      await siwc.refreshAccessToken(reference, params.signal);
-      creds = await siwc.getCodexCredentials(reference, params.signal);
+      creds.accessToken = await siwc.refreshAccessToken(creds, params.signal);
       continue;
     }
 

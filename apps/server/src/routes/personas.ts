@@ -43,7 +43,8 @@ export function createPersonaRoutes(personas: PersonaRepo, settings: SettingsRep
 
   app.delete('/:id', (c) => {
     const id = c.req.param('id');
-    const fallbackPersonaId = settings.get('defaultPersonaId') ?? 'default-personal';
+    const configured = settings.get('defaultPersonaId');
+    const fallbackPersonaId = configured && personas.getById(configured) ? configured : 'default-personal';
     if (id === 'default-personal' || id === fallbackPersonaId) {
       return c.json({ error: 'Cannot delete a default persona' }, 400);
     }

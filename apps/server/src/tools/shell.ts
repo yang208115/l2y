@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import { resolveInWorkspace } from './fs.js';
@@ -9,6 +10,7 @@ const ARTIFACT_THRESHOLD_BYTES = 4096;
 const MODEL_HEAD_CHARS = 8 * 1024;
 const MODEL_TAIL_CHARS = 16 * 1024;
 const MODEL_MAX_CHARS = MODEL_HEAD_CHARS + MODEL_TAIL_CHARS;
+const TERMINATION_GRACE_MS = 1000;
 
 function truncateForModel(text: string): string {
   if (text.length <= MODEL_MAX_CHARS) return text;
@@ -63,9 +65,11 @@ export const runCommandTool: LocalToolDef<
       timedOut: boolean;
       aborted: boolean;
     }>((resolve, reject) => {
+      const windows = process.platform === 'win32';
       const child = spawn(input.command, {
         cwd: absCwd,
         shell: true,
+        detached: !windows,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
@@ -77,6 +81,7 @@ export const runCommandTool: LocalToolDef<
       let stderrTruncated = false;
       let timedOut = false;
       let aborted = false;
+      let settled = false;
       let killTimer: NodeJS.Timeout | undefined;
       let flushTimer: NodeJS.Timeout | undefined;
       let pendingOutput = '';
@@ -106,14 +111,42 @@ export const runCommandTool: LocalToolDef<
         }
       };
 
-      const terminateChild = () => {
-        if (child.exitCode !== null || child.signalCode !== null) return;
-        child.kill('SIGTERM');
-        killTimer = setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) {
-            child.kill('SIGKILL');
+      const signalTree = (signal: NodeJS.Signals) => {
+        // The shell may have exited while its group still owns the output pipes.
+        if (!windows && child.pid) {
+          try {
+            process.kill(-child.pid, signal);
+            return;
+          } catch {
+            // The process group may already be gone.
           }
-        }, 1000);
+        }
+        if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+      };
+
+      const terminateChild = () => {
+        if (killTimer || settled) return;
+        clearTimeout(timeoutTimer);
+        killTimer = setTimeout(() => {
+          signalTree('SIGKILL');
+          // An escaped descendant can keep inherited pipes open indefinitely.
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          child.unref();
+          finish(child.exitCode, child.signalCode);
+        }, TERMINATION_GRACE_MS);
+
+        if (!windows) {
+          signalTree('SIGTERM');
+        } else if (child.pid && child.exitCode === null && child.signalCode === null) {
+          const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+          execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+            timeout: TERMINATION_GRACE_MS,
+          }, (err) => {
+            if (err && !settled) signalTree('SIGKILL');
+          });
+        }
       };
 
       const onAbort = () => {
@@ -151,28 +184,36 @@ export const runCommandTool: LocalToolDef<
         if (slice.length < chunk.length) stderrTruncated = true;
       });
 
-      child.once('error', (err) => {
+      const cleanup = () => {
+        settled = true;
         clearTimeout(timeoutTimer);
         if (killTimer) clearTimeout(killTimer);
-        if (flushTimer) {
-          clearTimeout(flushTimer);
-          flushTimer = undefined;
-        }
+        if (flushTimer) clearTimeout(flushTimer);
         ctx.signal?.removeEventListener('abort', onAbort);
+      };
+
+      child.once('error', (err) => {
+        if (settled) return;
+        cleanup();
         reject(err);
       });
 
-      child.once('close', (code, signal) => {
-        clearTimeout(timeoutTimer);
-        if (killTimer) clearTimeout(killTimer);
+      const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (settled) return;
+        cleanup();
         pendingOutput += stdoutDecoder.end() + stderrDecoder.end();
         flushOutput();
-        ctx.signal?.removeEventListener('abort', onAbort);
         const outStr = Buffer.concat(stdoutChunks).toString('utf8')
           + (stdoutTruncated ? '\n... (stdout capture reached 512 KiB cap)' : '');
         const errStr = Buffer.concat(stderrChunks).toString('utf8')
           + (stderrTruncated ? '\n... (stderr capture reached 512 KiB cap)' : '');
         resolve({ code, signal, stdout: outStr, stderr: errStr, timedOut, aborted });
+      };
+
+      child.once('close', (code, signal) => {
+        // Descendants with redirected stdio can outlive both the shell and its pipes.
+        if (killTimer && !settled && !windows) signalTree('SIGKILL');
+        finish(code, signal);
       });
     });
 

@@ -523,6 +523,82 @@ test('propose_profile_memory writes only inbox.jsonl, enforces privacy gate, and
   assert.equal(legacyData.memories.some((m) => m.content === 'Legacy item'), true);
 });
 
+for (const [failure, hasArchive] of [['write', true], ['rename', true], ['rename', false]] as const) {
+  test(`applyPatch rolls back inbox ${failure} failure and retries once (existing archive: ${hasArchive})`, (t) => {
+    const { profileMemory } = setupServerHarness(t);
+    const dir = createValidBundleDir(profileMemory.getDefaultDir());
+    const inboxPath = path.join(dir, 'inbox.jsonl');
+    const archivePath = path.join(dir, 'inbox_archived.jsonl');
+    const { proposal } = profileMemory.appendProposal({
+      category: 'project', topic: 'sync', statement: '同步记忆包。',
+    });
+    assert.ok(proposal);
+    if (hasArchive) {
+      fs.writeFileSync(archivePath, JSON.stringify({ ...proposal, proposal_id: 'old' }));
+    } else {
+      fs.unlinkSync(path.join(dir, 'atoms_reduced.json'));
+    }
+    const readBundle = () => fs.readdirSync(dir)
+      .filter((name) => name !== '.snapshots')
+      .map((name) => [name, fs.readFileSync(path.join(dir, name), 'utf8')]);
+    const before = readBundle();
+    const input = {
+      core_profile_markdown: makeCharsText('# 更新画像', 1750),
+      capsules_upsert: [{ ...createSampleCapsules(1)[0], content: makeCharsText('更新胶囊', 300) }],
+      atoms_upsert: [{ id: 'sync', category: 'project' as const, statement: proposal.statement }],
+      consumed_proposal_ids: [proposal.proposal_id],
+    };
+    if (failure === 'write') {
+      const write = fs.writeFileSync;
+      t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+        if (String(args[0]).startsWith(`${inboxPath}.`)) throw new Error('injected write failure');
+        write(...args);
+      });
+    } else {
+      const rename = fs.renameSync;
+      t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+        if (to === inboxPath) throw new Error('injected rename failure');
+        rename(from, to);
+      });
+    }
+    assert.throws(() => profileMemory.applyPatch(input), /injected .* failure/);
+    t.mock.restoreAll();
+    assert.deepEqual(readBundle(), before);
+    assert.deepEqual(profileMemory.getInbox(), [proposal]);
+
+    const result = profileMemory.applyPatch(input);
+    assert.equal(result.applied, true);
+    assert.equal(result.archivedCount, 1);
+    assert.deepEqual(profileMemory.getInbox(), []);
+    const ids = fs.readFileSync(archivePath, 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line).proposal_id);
+    assert.deepEqual(ids, hasArchive ? ['old', proposal.proposal_id] : [proposal.proposal_id]);
+  });
+}
+
+test('applyPatch consumes an already archived proposal without appending it again', (t) => {
+  const { profileMemory } = setupServerHarness(t);
+  const dir = createValidBundleDir(profileMemory.getDefaultDir());
+  const { proposal } = profileMemory.appendProposal({
+    category: 'project', topic: 'sync', statement: '同步记忆包。',
+  });
+  assert.ok(proposal);
+  const archivePath = path.join(dir, 'inbox_archived.jsonl');
+  const archived = JSON.stringify({ ...proposal, archived_at: proposal.created_at });
+  fs.writeFileSync(archivePath, archived);
+  const input = { consumed_proposal_ids: [proposal.proposal_id] };
+  const preview = profileMemory.applyPatch({ ...input, dryRun: true });
+  assert.equal(preview.archivedCount, 0);
+  assert.deepEqual(profileMemory.getInbox(), [proposal]);
+
+  const applied = profileMemory.applyPatch(input);
+  assert.equal(applied.applied, true);
+  assert.equal(applied.archivedCount, 0);
+  assert.equal(applied.summary.inboxArchived, 0);
+  assert.deepEqual(profileMemory.getInbox(), []);
+  assert.equal(fs.readFileSync(archivePath, 'utf8'), archived);
+});
+
 test('PersonalAgentAdapter exposes search_personal_archive & propose_profile_memory conditionally and executes without approval', async (t) => {
   const { rootDir, repos, dataDir } = setupServerHarness(t);
   const bundleDir = createValidBundleDir(path.join(rootDir, 'adapter-bundle'), {

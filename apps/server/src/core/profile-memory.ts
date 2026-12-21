@@ -210,10 +210,14 @@ function isInsideDir(baseRealPath: string, candidateRealPath: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+function temporaryFilePath(filePath: string): string {
+  return `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+}
+
 export function writeFileAtomic(filePath: string, content: string | Buffer): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmpPath = temporaryFilePath(filePath);
   try {
     fs.writeFileSync(tmpPath, content, typeof content === 'string' ? 'utf8' : undefined);
     fs.renameSync(tmpPath, filePath);
@@ -2089,12 +2093,23 @@ export class ProfileMemoryService {
       consumedIds = new Set();
     }
 
-    const toArchive = parsedInboxBefore.entries.filter((entry) =>
-      consumedIds.has(entry.proposal_id),
-    );
     const remainingInbox = parsedInboxBefore.entries.filter(
       (entry) => !consumedIds.has(entry.proposal_id),
     );
+    const inboxChanged = remainingInbox.length < parsedInboxBefore.entries.length;
+    const hasArchiveBefore = fs.existsSync(inboxArchivedPath);
+    const existingArchivedRaw = inboxChanged && hasArchiveBefore
+      ? fs.readFileSync(inboxArchivedPath, 'utf8')
+      : '';
+    // A previous interrupted apply may have archived a proposal still present in the inbox.
+    const archivedIds = new Set(
+      parseInboxJsonl(existingArchivedRaw).entries.map((entry) => entry.proposal_id),
+    );
+    const toArchive = parsedInboxBefore.entries.filter(({ proposal_id }) => {
+      if (!consumedIds.has(proposal_id) || archivedIds.has(proposal_id)) return false;
+      archivedIds.add(proposal_id);
+      return true;
+    });
     const afterInboxRaw = remainingInbox.length > 0
       ? `${remainingInbox.map((entry) => JSON.stringify(entry)).join('\n')}\n`
       : '';
@@ -2191,7 +2206,22 @@ export class ProfileMemoryService {
         nextRaw: afterAtomsRaw,
       });
     }
-    if (hasInboxBefore && toArchive.length > 0) {
+    if (toArchive.length > 0) {
+      const archivePrefix =
+        existingArchivedRaw.length > 0 && !existingArchivedRaw.endsWith('\n')
+          ? `${existingArchivedRaw}\n`
+          : existingArchivedRaw;
+      const archivedLines = toArchive
+        .map((entry) => JSON.stringify({ ...entry, archived_at: ts.iso }))
+        .join('\n');
+      changedFiles.push({
+        name: INBOX_ARCHIVED_FILE,
+        fullPath: inboxArchivedPath,
+        existed: hasArchiveBefore,
+        nextRaw: `${archivePrefix}${archivedLines}\n`,
+      });
+    }
+    if (inboxChanged) {
       changedFiles.push({
         name: INBOX_FILE,
         fullPath: inboxPath,
@@ -2201,15 +2231,15 @@ export class ProfileMemoryService {
     }
 
     let snapshotDir: string | undefined;
-    if (changedFiles.some((f) => f.existed) || toArchive.length > 0) {
+    if (changedFiles.some((f) => f.existed)) {
       snapshotDir = path.join(paths.dir, '.snapshots', ts.compact);
       fs.mkdirSync(snapshotDir, { recursive: true });
       for (const file of changedFiles) {
-        if (file.existed && fs.existsSync(file.fullPath)) {
+        if (file.existed) {
           fs.copyFileSync(file.fullPath, path.join(snapshotDir, file.name));
         }
       }
-      if (fs.existsSync(inboxArchivedPath)) {
+      if (hasArchiveBefore && toArchive.length === 0) {
         fs.copyFileSync(inboxArchivedPath, path.join(snapshotDir, INBOX_ARCHIVED_FILE));
       }
       writeFileAtomic(
@@ -2218,25 +2248,43 @@ export class ProfileMemoryService {
       );
     }
 
-    if (toArchive.length > 0) {
-      const existingArchivedRaw = fs.existsSync(inboxArchivedPath)
-        ? fs.readFileSync(inboxArchivedPath, 'utf8')
-        : '';
-      const archivePrefix =
-        existingArchivedRaw.length > 0 && !existingArchivedRaw.endsWith('\n')
-          ? `${existingArchivedRaw}\n`
-          : existingArchivedRaw;
-      const archivedLines = toArchive
-        .map((entry) => JSON.stringify({ ...entry, archived_at: ts.iso }))
-        .join('\n');
-      writeFileAtomic(inboxArchivedPath, `${archivePrefix}${archivedLines}\n`);
+    // Stage every write before replacing any live file. Only undo successful renames.
+    const staged = changedFiles.map((file) => ({ ...file, tmpPath: temporaryFilePath(file.fullPath) }));
+    const committed: typeof staged = [];
+    try {
+      for (const file of staged) fs.writeFileSync(file.tmpPath, file.nextRaw, 'utf8');
+      for (const file of staged) {
+        fs.renameSync(file.tmpPath, file.fullPath);
+        committed.push(file);
+      }
+    } catch (err) {
+      const rollbackErrors: unknown[] = [];
+      for (const file of committed.reverse()) {
+        try {
+          if (file.existed) {
+            fs.copyFileSync(path.join(snapshotDir!, file.name), file.tmpPath);
+            fs.renameSync(file.tmpPath, file.fullPath);
+          } else {
+            fs.unlinkSync(file.fullPath);
+          }
+        } catch (rollbackErr) {
+          rollbackErrors.push(rollbackErr);
+        }
+      }
+      for (const file of staged) {
+        try {
+          fs.rmSync(file.tmpPath, { force: true });
+        } catch {
+          // Ignore cleanup failure
+        }
+      }
+      if (rollbackErrors.length > 0) {
+        throw new AggregateError([err, ...rollbackErrors], '记忆补丁写入失败，部分文件未能回滚', { cause: err });
+      }
+      throw err;
+    } finally {
+      this.invalidateCacheForDir(paths.dir);
     }
-
-    for (const file of changedFiles) {
-      writeFileAtomic(file.fullPath, file.nextRaw);
-    }
-
-    this.invalidateCacheForDir(paths.dir);
 
     return {
       ok: true,

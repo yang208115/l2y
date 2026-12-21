@@ -240,6 +240,16 @@ test('PluginIngressServer only exposes plugin WS and /ext HTTP routes and closes
   });
   assert.equal(reply, 'echo:hello-qq');
 
+  // The echo plugin has no error listener. A protocol error must only close that peer.
+  const badPeer = new WebSocket(`ws://127.0.0.1:${port}/ws/plugins/echo-ingress`);
+  const closeCode = await new Promise<number>((resolve, reject) => {
+    badPeer.once('error', reject);
+    badPeer.once('close', resolve);
+    badPeer.once('open', () => badPeer.send('unmasked', { mask: false }));
+  });
+  assert.equal(closeCode, 1002);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+
   // Disabling immediately closes active WS connections and stops listening
   const stopped = await ingress.configure({ enabled: false });
   assert.equal(stopped.running, false);

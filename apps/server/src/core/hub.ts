@@ -170,8 +170,7 @@ interface RunningTaskHandle {
   draft: StreamingDraft;
   senderDisplayName: string;
   controller: AbortController;
-  run?: Promise<void>;
-  done?: Promise<void>;
+  done: Promise<void>;
   lastMessage?: string;
   pendingApprovals: number;
   receipts: SteerReceipts;
@@ -1572,7 +1571,7 @@ export class RoomHub {
       throw error;
     }
 
-    void this.executeTask(task, { triggerMessageId: userMessage.id, handoffDepth: 0 });
+    this.executeTask(task, { triggerMessageId: userMessage.id, handoffDepth: 0 });
     return task;
   }
 
@@ -1639,44 +1638,47 @@ export class RoomHub {
     inputArtifactIds: string[],
     promptOverride?: string,
   ): Task {
+    if (room.workspacePath) assertWorkspaceDirectory(room.workspacePath);
+    const task = this.createMessageTask(room, triggerMessage, targetAgent, customAgent, inputArtifactIds, promptOverride);
+    this.activeRoomIds.add(room.id);
+    this.launchMessageTask(task, triggerMessage.id);
+    return task;
+  }
+
+  private launchMessageTask(task: Task, triggerMessageId: string): void {
+    this.bus.emit(task.roomId, { type: 'task_updated', task });
+    this.executeTask(task, { triggerMessageId, handoffDepth: 0 });
+  }
+
+  private createMessageTask(
+    room: Room,
+    triggerMessage: ChatMessage,
+    targetAgent: AgentKind,
+    customAgent: CustomAgent | undefined,
+    inputArtifactIds: string[],
+    promptOverride?: string,
+  ): Task {
     const roomId = room.id;
     const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
-    const taskId = crypto.randomUUID();
-    if (normalizedWorkspace) {
-      assertWorkspaceDirectory(normalizedWorkspace);
-    }
-    this.activeRoomIds.add(roomId);
+    const existingSessionId = this.repos.tasks.getLatestExternalSessionId(roomId, targetAgent, normalizedWorkspace);
+    const existingTasks = this.repos.tasks.listByRoom(roomId, 1);
+    const nextRound = existingTasks.length > 0 ? existingTasks[0].round + 1 : 1;
+    const taskPrompt = (promptOverride ?? triggerMessage.content).trim() || '请查看并分析我附加的文件。';
 
-    let task: Task;
-    try {
-      const existingSessionId = this.repos.tasks.getLatestExternalSessionId(roomId, targetAgent, normalizedWorkspace);
-      const existingTasks = this.repos.tasks.listByRoom(roomId, 1);
-      const nextRound = existingTasks.length > 0 ? existingTasks[0].round + 1 : 1;
-      const taskPrompt = (promptOverride ?? triggerMessage.content).trim() || '请查看并分析我附加的文件。';
-
-      task = this.repos.tasks.create({
-        id: taskId,
-        roomId,
-        agent: targetAgent,
-        customAgentId: customAgent?.id,
-        workspacePath: normalizedWorkspace,
-        prompt: taskPrompt,
-        inputArtifactIds,
-        externalSessionId: existingSessionId,
-        status: 'queued',
-        round: nextRound,
-        outputArtifactIds: [],
-        startedAt: Date.now(),
-      });
-
-      this.bus.emit(roomId, { type: 'task_updated', task });
-    } catch (error) {
-      this.activeRoomIds.delete(roomId);
-      throw error;
-    }
-
-    void this.executeTask(task, { triggerMessageId: triggerMessage.id, handoffDepth: 0 });
-    return task;
+    return this.repos.tasks.create({
+      id: crypto.randomUUID(),
+      roomId,
+      agent: targetAgent,
+      customAgentId: customAgent?.id,
+      workspacePath: normalizedWorkspace,
+      prompt: taskPrompt,
+      inputArtifactIds,
+      externalSessionId: existingSessionId,
+      status: 'queued',
+      round: nextRound,
+      outputArtifactIds: [],
+      startedAt: Date.now(),
+    });
   }
 
   private getWakeShare(roomId: string, shareId: string, guestId: string) {
@@ -1828,6 +1830,11 @@ export class RoomHub {
     roomId: string,
     input: SendMessageInput,
   ): { userMessage: ChatMessage; task: Task } {
+    const { userMessage, task } = this.submitMessage(roomId, input);
+    return { userMessage, task };
+  }
+
+  private submitMessage(roomId: string, input: SendMessageInput, replace?: ChatMessage) {
     const room = this.repos.rooms.getById(roomId);
     if (!room) {
       throw new Error(`Room not found: ${roomId}`);
@@ -1843,69 +1850,48 @@ export class RoomHub {
     if (this.isRoomBusy(roomId)) {
       throw new Error('This session already has an active task. Wait for it to finish or stop it first.');
     }
-    const normalizedWorkspace = room.workspacePath ? path.resolve(room.workspacePath) : '';
-    if (normalizedWorkspace) {
-      assertWorkspaceDirectory(normalizedWorkspace);
-    }
+    if (room.workspacePath) assertWorkspaceDirectory(room.workspacePath);
 
-    const autoTitle = (room.title === 'New session' || room.title === '新对话' || room.title === '新会话')
-      && this.repos.messages.listByRoom(roomId, 1).length === 0;
-    const userMessage = this.repos.messages.create({
-      roomId,
-      senderType: 'user',
-      senderName: '主人',
-      targetAgent,
-      content: input.content,
-      artifactIds: input.inputArtifactIds,
+    // Publish events and launch the adapter only after the entire replacement commits.
+    const { removedIds, userMessage, task, resetWake, updatedRoom } = this.repos.transaction(() => {
+      const removedIds = replace ? this.truncateHistory(replace) : [];
+      const autoTitle = (room.title === 'New session' || room.title === '新对话' || room.title === '新会话')
+        && this.repos.messages.listByRoom(roomId, 1).length === 0;
+      const userMessage = this.repos.messages.create({
+        roomId,
+        senderType: 'user',
+        senderName: '主人',
+        targetAgent,
+        content: input.content,
+        artifactIds: input.inputArtifactIds,
+      });
+      const resetWake = this.repos.roomShares.resetWakeCounterForRoom(roomId);
+      if (autoTitle) {
+        let rawTitle = input.content.trim().replace(/\s+/g, ' ');
+        if (!rawTitle && input.inputArtifactIds.length > 0) {
+          const firstArt = this.repos.artifacts.getById(input.inputArtifactIds[0]);
+          rawTitle = firstArt ? `文件：${firstArt.title}` : '附件消息';
+        }
+        const title = Array.from(rawTitle || '新对话').slice(0, 28).join('');
+        this.repos.rooms.update(roomId, { title }, { titleSource: 'first_message' });
+      } else {
+        this.repos.rooms.touch(roomId);
+      }
+      const task = this.createMessageTask(room, userMessage, targetAgent, customAgent, input.inputArtifactIds);
+      return { removedIds, userMessage, task, resetWake, updatedRoom: this.repos.rooms.getById(roomId)! };
     });
-    if (this.repos.roomShares.resetWakeCounterForRoom(roomId)) {
-      this.bus.emit(roomId, { type: 'share_updated', roomId });
-    }
-    if (autoTitle) {
-      let rawTitle = input.content.trim().replace(/\s+/g, ' ');
-      if (!rawTitle && input.inputArtifactIds.length > 0) {
-        const firstArt = this.repos.artifacts.getById(input.inputArtifactIds[0]);
-        rawTitle = firstArt ? `文件：${firstArt.title}` : '附件消息';
-      }
-      const title = Array.from(rawTitle || '新对话').slice(0, 28).join('');
-      const updated = this.repos.rooms.update(roomId, { title }, { titleSource: 'first_message' });
-      if (updated) {
-        this.bus.emit(roomId, { type: 'room_updated', room: updated });
-      }
-    } else {
-      this.repos.rooms.touch(roomId);
-      this.bus.emit(roomId, { type: 'room_updated', room: this.repos.rooms.getById(roomId)! });
-    }
+
+    this.activeRoomIds.add(roomId);
+    if (replace) this.bus.emit(roomId, { type: 'messages_truncated', roomId, removedIds });
+    if (resetWake) this.bus.emit(roomId, { type: 'share_updated', roomId });
+    this.bus.emit(roomId, { type: 'room_updated', room: updatedRoom });
     this.bus.emit(roomId, { type: 'message_created', message: userMessage });
-
-    const task = this.startTaskForExistingMessage(
-      room,
-      userMessage,
-      targetAgent,
-      customAgent,
-      input.inputArtifactIds,
-    );
-
-    return { userMessage, task };
+    this.launchMessageTask(task, userMessage.id);
+    return { removedIds, userMessage, task };
   }
 
-  rollbackMessage(roomId: string, messageId: string): { message: ChatMessage; removedIds: string[] } {
-    const room = this.repos.rooms.getById(roomId);
-    if (!room) {
-      throw new Error(`Room not found: ${roomId}`);
-    }
-    if (this.isRoomBusy(roomId)) {
-      throw new Error('Stop the active task before modifying messages.');
-    }
-
-    const target = this.repos.messages.getById(messageId);
-    if (!target || target.roomId !== roomId) {
-      throw new Error(`Message not found: ${messageId}`);
-    }
-    if (target.senderType !== 'user') {
-      throw new Error('Only user messages can be rolled back or edited.');
-    }
-
+  private truncateHistory(target: ChatMessage): string[] {
+    const { roomId, id: messageId } = target;
     const deleted = this.repos.messages.deleteFromMessage(roomId, messageId);
     if (!deleted) {
       throw new Error(`Message not found: ${messageId}`);
@@ -1917,26 +1903,10 @@ export class RoomHub {
     ) {
       this.repos.rooms.setTitleSource(roomId, 'default');
     }
-    this.repos.rooms.touch(roomId);
-
-    this.bus.emit(roomId, {
-      type: 'messages_truncated',
-      roomId,
-      removedIds: deleted.removedIds,
-    });
-    const updatedRoom = this.repos.rooms.getById(roomId);
-    if (updatedRoom) {
-      this.bus.emit(roomId, { type: 'room_updated', room: updatedRoom });
-    }
-
-    return { message: deleted.target, removedIds: deleted.removedIds };
+    return deleted.removedIds;
   }
 
-  editAndResendMessage(
-    roomId: string,
-    messageId: string,
-    input: EditMessageInput,
-  ): { removedIds: string[]; userMessage: ChatMessage; task: Task } {
+  private editableMessage(roomId: string, messageId: string): ChatMessage {
     const room = this.repos.rooms.getById(roomId);
     if (!room) {
       throw new Error(`Room not found: ${roomId}`);
@@ -1952,38 +1922,39 @@ export class RoomHub {
     if (target.senderType !== 'user') {
       throw new Error('Only user messages can be rolled back or edited.');
     }
+    return target;
+  }
 
+  rollbackMessage(roomId: string, messageId: string): { message: ChatMessage; removedIds: string[] } {
+    const message = this.editableMessage(roomId, messageId);
+    const removedIds = this.repos.transaction(() => {
+      const ids = this.truncateHistory(message);
+      this.repos.rooms.touch(roomId);
+      return ids;
+    });
+    this.bus.emit(roomId, { type: 'messages_truncated', roomId, removedIds });
+    const updatedRoom = this.repos.rooms.getById(roomId);
+    if (updatedRoom) this.bus.emit(roomId, { type: 'room_updated', room: updatedRoom });
+    return { message, removedIds };
+  }
+
+  editAndResendMessage(
+    roomId: string,
+    messageId: string,
+    input: EditMessageInput,
+  ): { removedIds: string[]; userMessage: ChatMessage; task: Task } {
+    const target = this.editableMessage(roomId, messageId);
     const trimmed = input.content.trim();
     if (trimmed.length === 0 && target.artifactIds.length === 0) {
       throw new Error('Message content or at least one attachment is required.');
     }
 
-    const nextTargetAgent = input.targetAgent ?? target.targetAgent;
-    const customAgent = this.resolveCustomAgentTarget(
-      trimmed,
-      nextTargetAgent,
-      input.customAgentId,
-      room,
-    );
-    const resolvedAgent = customAgent
-      ? 'personal'
-      : this.resolveTargetAgent(trimmed, nextTargetAgent);
-    if (!room.workspacePath && resolvedAgent !== 'personal') {
-      throw new Error(`Bind a local project workspace folder before using @${resolvedAgent}.`);
-    }
-    if (!room.participants.includes(resolvedAgent)) {
-      throw new Error(`Agent "${resolvedAgent}" is not enabled in room "${room.title}"`);
-    }
-
-    const { removedIds } = this.rollbackMessage(roomId, messageId);
-    const dispatched = this.dispatchMessage(roomId, {
+    return this.submitMessage(roomId, {
       content: trimmed,
-      targetAgent: customAgent ? 'personal' : nextTargetAgent,
-      customAgentId: customAgent?.id,
+      targetAgent: input.targetAgent ?? target.targetAgent,
+      customAgentId: input.customAgentId,
       inputArtifactIds: target.artifactIds,
-    });
-
-    return { removedIds, ...dispatched };
+    }, target);
   }
 
   async cancelTask(taskId: string): Promise<Task | undefined> {
@@ -1995,7 +1966,7 @@ export class RoomHub {
     this.approvals.denyAllForTask(taskId);
     await this.adapters.get(task.agent).cancel(taskId);
     // Let the runner flush partial output, capture changes, and clear room active state.
-    await (handle.done ?? handle.run?.catch(() => {}));
+    await handle.done;
 
     const updated = this.repos.tasks.updateIfNonTerminal(taskId, {
       status: 'cancelled',
@@ -2110,9 +2081,52 @@ export class RoomHub {
     return refs.size > 0 ? refs : undefined;
   }
 
-  private async executeTask(
+  private executeTask(
     task: Task,
     runOptions: { triggerMessageId?: string; handoffDepth?: number } = {},
+  ): void {
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const handle = this.runningTasks.get(task.id);
+      this.runningTasks.delete(task.id);
+      this.activeRoomIds.delete(task.roomId);
+      resolveDone();
+      try {
+        handle?.ctx.baseline?.cleanup();
+      } catch (error) {
+        console.error('[l2y-server] Failed to clean up task snapshot:', error);
+      }
+    };
+
+    // Initialization and error reporting can themselves fail before a runner exists.
+    void this.runTask(task, runOptions, done, release).catch((error) => {
+      console.error(`[l2y-server] Task lifecycle failed (task=${task.id}):`, error);
+      try {
+        const message = formatTaskError(error);
+        const failed = this.repos.tasks.updateIfNonTerminal(task.id, {
+          status: 'failed', error: message, finishedAt: Date.now(),
+        });
+        if (failed?.transitioned) {
+          this.bus.emit(task.roomId, { type: 'task_updated', task: failed.task });
+          this.emitSystemFeedback(task.roomId, `Task error (${task.agent}): ${message}`, task.id);
+        }
+      } catch (reportError) {
+        console.error('[l2y-server] Failed to persist task error:', reportError);
+      } finally {
+        release();
+      }
+    });
+  }
+
+  private async runTask(
+    task: Task,
+    runOptions: { triggerMessageId?: string; handoffDepth?: number },
+    done: Promise<void>,
+    release: () => void,
   ): Promise<void> {
     const { id: taskId, workspacePath: normalizedWorkspace } = task;
     const handoffDepth = runOptions.handoffDepth ?? task.handoff?.depth ?? 0;
@@ -2178,10 +2192,6 @@ export class RoomHub {
     let askedQuestions = false;
     let pendingHandoff: AgentHandoff | undefined;
     let blockedFeedback: string | undefined;
-    let resolveDone: (() => void) | undefined;
-    const done = new Promise<void>((resolve) => {
-      resolveDone = resolve;
-    });
 
     const updateTaskStatus = (patch: Partial<Task>): void => {
       const updated = this.repos.tasks.update(taskId, patch);
@@ -2620,22 +2630,25 @@ export class RoomHub {
               eventNow,
             );
           }
-          this.bus.emit(task.roomId, {
-            type: 'agent_event',
-            roomId: task.roomId,
-            taskId,
-            agent: task.agent,
-            event,
-          });
-          if (telemetrySnapshot) {
+          const publishEvent = () => {
             this.bus.emit(task.roomId, {
               type: 'agent_event',
               roomId: task.roomId,
               taskId,
               agent: task.agent,
-              event: { type: 'telemetry_updated', telemetry: telemetrySnapshot },
+              event,
             });
-          }
+            if (telemetrySnapshot) {
+              this.bus.emit(task.roomId, {
+                type: 'agent_event',
+                roomId: task.roomId,
+                taskId,
+                agent: task.agent,
+                event: { type: 'telemetry_updated', telemetry: telemetrySnapshot },
+              });
+            }
+          };
+          if (event.type !== 'completed') publishEvent();
           if (closedReasoningContent?.trim()) {
             scheduleReasoningTranslation(closedReasoningContent);
           }
@@ -2657,13 +2670,11 @@ export class RoomHub {
             handle!.pendingOutputArtifactIds.push(event.artifact.id);
             handle!.allOutputArtifactIds.push(event.artifact.id);
           } else if (event.type === 'completed') {
-            settled = true;
-            completedNormally = true;
             askedQuestions = Boolean(handle!.draft.questions?.questions.length);
             const now = eventNow;
             refreshLazyAdapterModel();
             const finalTelemetry = telemetryTracker.finalize(now);
-            const postArtifactIds = handle!.pendingOutputArtifactIds.splice(0);
+            const postArtifactIds = [...handle!.pendingOutputArtifactIds];
             const allArtifactIds = [...handle!.allOutputArtifactIds];
 
             let effectiveEventFinalText = event.finalText;
@@ -2715,40 +2726,49 @@ export class RoomHub {
               || postArtifactIds.length > 0
               || Boolean(segments && segments.length > 0);
 
-            if (handle!.hasFlushedCheckpoint && !hasPostSteerContent) {
-              updateTaskStatus({
+            const hasPlanExit = Boolean(segments?.some((seg) => seg.type === 'plan_exit'));
+            const { reasoningTranslated } = handle!.draft;
+            const skipMessage = handle!.hasFlushedCheckpoint && !hasPostSteerContent;
+            const { assistantMsg, completed } = this.repos.transaction(() => {
+              const assistantMsg = skipMessage ? undefined : this.repos.messages.create({
+                roomId: task.roomId,
+                senderType: task.agent,
+                senderName: senderDisplayName,
+                content:
+                  finalText
+                  || (handle!.hasFlushedCheckpoint || handle!.draft.questions || hasPlanExit ? '' : '(completed with empty response)'),
+                reasoning: reasoning || undefined,
+                ...(reasoningTranslated ? { reasoningTranslated } : {}),
+                reasoningDurationMs: reasoning.length ? reasoningDurationMs : undefined,
+                toolCalls: toolCalls.length ? toolCalls : undefined,
+                segments,
+                questions: handle!.draft.questions,
+                taskId,
+                artifactIds: postArtifactIds,
+              });
+              if (assistantMsg) this.repos.rooms.touch(task.roomId);
+              const completed = this.repos.tasks.update(taskId, {
                 status: 'completed',
-                summary: '',
+                summary: skipMessage ? '' : finalText.slice(0, 200),
                 outputArtifactIds: allArtifactIds,
                 telemetry: finalTelemetry,
                 finishedAt: now,
               });
+              if (!completed) throw new Error(`Task not found: ${taskId}`);
+              return { assistantMsg, completed };
+            });
+            settled = true;
+            completedNormally = true;
+            handle!.pendingOutputArtifactIds.length = 0;
+            publishEvent();
+            if (!assistantMsg) {
+              this.bus.emit(task.roomId, { type: 'task_updated', task: completed });
               if (!signal.aborted && !titleTriggeredForTask && handle!.createdMessageIds.length > 0) {
                 scheduleAutoTitle({ allowWithoutPlan: true });
               }
               return;
             }
-
-            const hasPlanExit = Boolean(segments?.some((seg) => seg.type === 'plan_exit'));
-            const { reasoningTranslated } = handle!.draft;
-            const assistantMsg = this.repos.messages.create({
-              roomId: task.roomId,
-              senderType: task.agent,
-              senderName: senderDisplayName,
-              content:
-                finalText
-                || (handle!.hasFlushedCheckpoint || handle!.draft.questions || hasPlanExit ? '' : '(completed with empty response)'),
-              reasoning: reasoning || undefined,
-              ...(reasoningTranslated ? { reasoningTranslated } : {}),
-              reasoningDurationMs: reasoning.length ? reasoningDurationMs : undefined,
-              toolCalls: toolCalls.length ? toolCalls : undefined,
-              segments,
-              questions: handle!.draft.questions,
-              taskId,
-              artifactIds: postArtifactIds,
-            });
             taskMessageIds.push(assistantMsg.id);
-            this.repos.rooms.touch(task.roomId);
             this.bus.emit(task.roomId, { type: 'message_created', message: assistantMsg });
             scheduleMissingReasoningTranslations(assistantMsg);
             if (
@@ -2762,13 +2782,7 @@ export class RoomHub {
             ) {
               scheduleAutoTitle({ allowWithoutPlan: true });
             }
-            updateTaskStatus({
-              status: 'completed',
-              summary: finalText.slice(0, 200),
-              outputArtifactIds: allArtifactIds,
-              telemetry: finalTelemetry,
-              finishedAt: now,
-            });
+            this.bus.emit(task.roomId, { type: 'task_updated', task: completed });
             if (
               !signal.aborted
               && !handle!.draft.questions?.questions.length
@@ -2978,22 +2992,18 @@ export class RoomHub {
       };
       handle = createdHandle;
       this.runningTasks.set(taskId, createdHandle);
-      const activeCtx = ctx;
-      createdHandle.run = (async () => {
-        if (normalizedWorkspace) {
-          const baseline = await this.artifacts.snapshotWorkspace(normalizedWorkspace);
-          activeCtx.baseline = baseline;
-          this.repos.tasks.update(taskId, {
-            treeComplete: false,
-            ...(baseline?.kind === 'git' ? { treeBefore: baseline.treeBefore, headBefore: baseline.headBefore } : {}),
-          });
-        }
-        if (!signal.aborted) {
-          telemetryTracker.markStarted(Date.now());
-          return adapter.run(activeCtx);
-        }
-      })();
-      await createdHandle.run;
+      if (normalizedWorkspace) {
+        const baseline = await this.artifacts.snapshotWorkspace(normalizedWorkspace);
+        ctx.baseline = baseline;
+        this.repos.tasks.update(taskId, {
+          treeComplete: false,
+          ...(baseline?.kind === 'git' ? { treeBefore: baseline.treeBefore, headBefore: baseline.headBefore } : {}),
+        });
+      }
+      if (!signal.aborted) {
+        telemetryTracker.markStarted(Date.now());
+        await adapter.run(ctx);
+      }
       if (!settled && !signal.aborted) ctx.emit({ type: 'completed', finalText: '' });
     } catch (error) {
       if (!signal.aborted && !settled) {
@@ -3086,10 +3096,7 @@ export class RoomHub {
         uncertain = true;
         console.error('[l2y-server] Task finalization failed:', error);
       } finally {
-        this.runningTasks.delete(taskId);
-        this.activeRoomIds.delete(task.roomId);
-        resolveDone?.();
-        ctx?.baseline?.cleanup();
+        release();
       }
       if (blockedFeedback && !signal.aborted) {
         this.emitSystemFeedback(task.roomId, blockedFeedback, taskId);
@@ -3306,7 +3313,7 @@ export class RoomHub {
         });
       }
       this.bus.emit(roomId, { type: 'task_updated', task: nextTask });
-      void this.executeTask(nextTask, { handoffDepth: scopedHandoff.depth });
+      this.executeTask(nextTask, { handoffDepth: scopedHandoff.depth });
       return nextTask;
     } catch (error) {
       if (roomMarkedActive) this.activeRoomIds.delete(roomId);

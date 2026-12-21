@@ -794,35 +794,22 @@ export function createWorkbenchRoutes(options: WorkbenchRoutesOptions): Hono {
         },
       );
       rawDiff = stdout;
-    } else if (hasHead) {
+    } else {
+      // Before the first commit, compare directly against the repository's empty tree.
+      let base = 'HEAD';
+      if (!hasHead) {
+        const { stdout } = await execFileAsync('git', ['hash-object', '-t', 'tree', os.devNull], {
+          cwd: workspaceRoot,
+          timeout: 3000,
+        });
+        base = stdout.trim();
+      }
       const { stdout } = await execFileAsync(
         'git',
-        ['-c', 'core.quotepath=false', 'diff', 'HEAD', '--relative', '--no-color', '--unified=3', '--', '.'],
+        ['-c', 'core.quotepath=false', 'diff', base, '--relative', '--no-color', '--unified=3', '--', '.'],
         { cwd: workspaceRoot, timeout: 10_000, maxBuffer: 16 * 1024 * 1024 },
       );
       rawDiff = stdout;
-    } else {
-      const [{ stdout: stagedOut }, { stdout: unstagedOut }] = await Promise.all([
-        execFileAsync(
-          'git',
-          ['-c', 'core.quotepath=false', 'diff', '--cached', '--relative', '--no-color', '--unified=3', '--', '.'],
-          {
-            cwd: workspaceRoot,
-            timeout: 10_000,
-            maxBuffer: 16 * 1024 * 1024,
-          },
-        ),
-        execFileAsync(
-          'git',
-          ['-c', 'core.quotepath=false', 'diff', '--relative', '--no-color', '--unified=3', '--', '.'],
-          {
-            cwd: workspaceRoot,
-            timeout: 10_000,
-            maxBuffer: 16 * 1024 * 1024,
-          },
-        ),
-      ]);
-      rawDiff = `${stagedOut}\n${unstagedOut}`;
     }
 
     const parsedDiffs = parseUnifiedGitDiff(rawDiff);
@@ -857,7 +844,8 @@ export function createWorkbenchRoutes(options: WorkbenchRoutesOptions): Hono {
         continue;
       }
 
-      const codeChar = scope === 'staged' ? item.x : item.y !== ' ' ? item.y : item.x;
+      const initialAdd = scope === 'all' && !hasHead && item.x === 'A' && item.y === 'M';
+      const codeChar = scope === 'staged' || initialAdd || item.y === ' ' ? item.x : item.y;
       let status: GitFileStatus = 'M';
       if (codeChar === 'A') status = 'A';
       else if (codeChar === 'D') status = 'D';

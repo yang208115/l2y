@@ -12,6 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { PluginRepo } from '../db/repos.js';
 
 const MAX_TOOL_NAME_LEN = 64;
 const MAX_STDERR_CHARS = 4096;
@@ -39,6 +40,21 @@ interface ActiveConnection {
   transport: { close(): Promise<void> };
   stderrTail: string;
   tools?: McpToolInfo[];
+}
+
+export function assertPluginMcpAuthorized(
+  server: McpServer,
+  plugins: PluginRepo | undefined,
+  workspacePath: string | undefined,
+): void {
+  if (!server.id.startsWith('plugin:')) return;
+  const match = /^plugin:([^:]+):mcp:([^:]+)$/.exec(server.id);
+  if (match && workspacePath && plugins) {
+    const [, pluginId, mcpId] = match;
+    const ids = plugins.getRawActivationGrants(pluginId, workspacePath)?.authorizedMcpIds;
+    if (ids?.includes(mcpId) || ids?.includes(server.id)) return;
+  }
+  throw new Error(`插件 MCP 服务 "${server.slug}" 已停用或取消授权，拒绝调用。`);
 }
 
 export function normalizeMcpSlug(raw: string, fallback = 'mcp'): string {
@@ -584,10 +600,15 @@ export class McpManager {
   async callTool(
     resolved: ResolvedMcpTool,
     args: Record<string, unknown>,
-    options: { workspacePath?: string; signal?: AbortSignal } = {},
+    options: { workspacePath?: string; signal?: AbortSignal; plugins?: PluginRepo } = {},
   ): Promise<{ text: string; isError: boolean }> {
     const timeoutMs = resolved.server.timeoutMs || 30_000;
+    // Approval and connection setup can both outlive the workspace grant.
+    options.signal?.throwIfAborted();
+    assertPluginMcpAuthorized(resolved.server, options.plugins, options.workspacePath);
     const conn = await this.openConnection(resolved.server, options.workspacePath, timeoutMs, options.signal);
+    options.signal?.throwIfAborted();
+    assertPluginMcpAuthorized(resolved.server, options.plugins, options.workspacePath);
     const raw = await withTimeout(
       conn.client.callTool({
         name: resolved.tool.name,

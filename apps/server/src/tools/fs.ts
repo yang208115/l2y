@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -530,6 +531,61 @@ export const searchTextTool: LocalToolDef<
   },
 };
 
+interface FileVersion {
+  metadata: string;
+  digest: string;
+}
+
+function fileMetadata(stat: fs.BigIntStats): string {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+async function hashStream(stream: fs.ReadStream): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of stream) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function commitFile(
+  ctx: ToolExecContext,
+  target: string,
+  content: string,
+  expected: FileVersion | null,
+): Promise<void> {
+  ctx.signal?.throwIfAborted();
+  const absPath = resolveInWorkspace(ctx.workspacePath, target);
+  const conflict = new Error(`File "${target}" changed since approval preview. Re-read it and request approval again.`);
+  if (!expected) {
+    await fs.promises.mkdir(path.dirname(absPath), { recursive: true });
+    ctx.signal?.throwIfAborted();
+    try {
+      await fs.promises.writeFile(absPath, content, { flag: 'wx' });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw conflict;
+      throw err;
+    }
+    return;
+  }
+
+  // Open without creating or truncating. Verify and write through the same descriptor.
+  const file = await fs.promises.open(absPath, 'r+').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT' || err.code === 'EISDIR') throw conflict;
+    throw err;
+  });
+  try {
+    if (fileMetadata(await file.stat({ bigint: true })) !== expected.metadata) throw conflict;
+    const digest = await hashStream(file.createReadStream({ start: 0, autoClose: false, signal: ctx.signal }));
+    ctx.signal?.throwIfAborted();
+    const current = fs.statSync(absPath, { bigint: true, throwIfNoEntry: false });
+    if (!current || fileMetadata(current) !== expected.metadata || digest !== expected.digest) throw conflict;
+    // Don't yield between the final check and truncation to another approved write.
+    fs.ftruncateSync(file.fd);
+    await file.writeFile(content);
+  } finally {
+    await file.close();
+  }
+}
+
 interface EditInput {
   path: string;
   oldText: string;
@@ -537,16 +593,10 @@ interface EditInput {
   replaceAll?: boolean;
 }
 
-async function prepareFileEdit(input: EditInput, ctx: ToolExecContext): Promise<{
-  absPath: string;
-  before: string;
-  after: string;
-  occurrences: number;
-  diff: string;
-}> {
+async function prepareFileEdit(input: EditInput, ctx: ToolExecContext) {
   ctx.signal?.throwIfAborted();
   const absPath = resolveInWorkspace(ctx.workspacePath, input.path);
-  const stat = await fs.promises.stat(absPath);
+  const stat = await fs.promises.stat(absPath, { bigint: true });
   if (!stat.isFile()) throw new Error(`Target "${input.path}" is not a regular file.`);
   if (stat.size > MAX_READ_BYTES) {
     throw new Error(`File "${input.path}" is too large to edit (${stat.size} bytes).`);
@@ -578,7 +628,17 @@ async function prepareFileEdit(input: EditInput, ctx: ToolExecContext): Promise<
     ? before.split(input.oldText).join(input.newText)
     : before.replace(input.oldText, () => input.newText);
   const diff = buildUnifiedDiffPreview(input.path, before, after);
-  return { absPath, before, after, occurrences, diff };
+  const version = { metadata: fileMetadata(stat), digest: createHash('sha256').update(buf).digest('hex') };
+  return {
+    description: `编辑文件 ${input.path}`,
+    payload: { path: input.path, occurrences, replaceAll: Boolean(input.replaceAll), diff },
+    async executeApproved() {
+      await commitFile(ctx, input.path, after, version);
+      const beforeLines = before.split(/\r?\n/).length;
+      const afterLines = after.split(/\r?\n/).length;
+      return `Edited ${input.path}: replaced ${occurrences} occurrence(s), lines ${beforeLines} -> ${afterLines}`;
+    },
+  };
 }
 
 export const editFileTool: LocalToolDef<
@@ -602,26 +662,49 @@ export const editFileTool: LocalToolDef<
     newText: z.string(),
     replaceAll: z.boolean().optional(),
   }),
-  async describeApproval(input, ctx) {
-    const prepared = await prepareFileEdit(input, ctx);
-    return {
-      description: `编辑文件 ${input.path}`,
-      payload: {
-        path: input.path,
-        occurrences: prepared.occurrences,
-        replaceAll: Boolean(input.replaceAll),
-        diff: prepared.diff,
-      },
-    };
-  },
+  describeApproval: prepareFileEdit,
   async execute(input, ctx) {
-    const { absPath, before, after, occurrences } = await prepareFileEdit(input, ctx);
-    await fs.promises.writeFile(absPath, after, 'utf8');
-    const beforeLines = before.split(/\r?\n/).length;
-    const afterLines = after.split(/\r?\n/).length;
-    return `Edited ${input.path}: replaced ${occurrences} occurrence(s), lines ${beforeLines} -> ${afterLines}`;
+    return (await prepareFileEdit(input, ctx)).executeApproved();
   },
 };
+
+async function prepareFileWrite(input: { path: string; content: string }, ctx: ToolExecContext) {
+  ctx.signal?.throwIfAborted();
+  const absPath = resolveInWorkspace(ctx.workspacePath, input.path);
+  const bytes = Buffer.byteLength(input.content, 'utf8');
+  const stat = fs.statSync(absPath, { bigint: true, throwIfNoEntry: false });
+  const mode = stat ? 'overwrite' : 'create';
+  let diff: string;
+  let version: FileVersion | null = null;
+  if (stat) {
+    if (!stat.isFile()) {
+      throw new Error(`Target "${input.path}" exists and is not a regular file.`);
+    }
+    let digest: string;
+    if (stat.size <= MAX_DIFF_SOURCE_BYTES) {
+      const buf = await fs.promises.readFile(absPath);
+      digest = createHash('sha256').update(buf).digest('hex');
+      diff = isLikelyBinary(buf)
+        ? '(existing binary file will be overwritten)'
+        : buildUnifiedDiffPreview(input.path, buf.toString('utf8'), input.content);
+    } else {
+      digest = await hashStream(fs.createReadStream(absPath, { signal: ctx.signal }));
+      diff = `(existing file is ${stat.size} bytes; full diff omitted)`;
+    }
+    version = { metadata: fileMetadata(stat), digest };
+  } else {
+    diff = buildCreateFileDiffPreview(input.path, input.content);
+  }
+
+  return {
+    description: `${mode === 'overwrite' ? '覆写' : '创建'}文件 ${input.path} (${bytes} B)`,
+    payload: { path: input.path, mode, bytes, diff },
+    async executeApproved() {
+      await commitFile(ctx, input.path, input.content, version);
+      return `Wrote ${bytes} bytes to ${input.path}`;
+    },
+  };
+}
 
 export const writeFileTool: LocalToolDef<
   z.ZodObject<{ path: z.ZodString; content: z.ZodString }>
@@ -637,46 +720,8 @@ export const writeFileTool: LocalToolDef<
     path: z.string().min(1),
     content: z.string(),
   }),
-  async describeApproval(input, ctx) {
-    ctx.signal?.throwIfAborted();
-    const absPath = resolveInWorkspace(ctx.workspacePath, input.path);
-    const bytes = Buffer.byteLength(input.content, 'utf8');
-    const stat = await fs.promises.stat(absPath).catch(() => null);
-    let diff: string;
-    let mode: 'create' | 'overwrite' = 'create';
-
-    if (stat) {
-      if (!stat.isFile()) {
-        throw new Error(`Target "${input.path}" exists and is not a regular file.`);
-      }
-      mode = 'overwrite';
-      if (stat.size <= MAX_DIFF_SOURCE_BYTES) {
-        const buf = await fs.promises.readFile(absPath);
-        diff = isLikelyBinary(buf)
-          ? '(existing binary file will be overwritten)'
-          : buildUnifiedDiffPreview(input.path, buf.toString('utf8'), input.content);
-      } else {
-        diff = `(existing file is ${stat.size} bytes; full diff omitted)`;
-      }
-    } else {
-      diff = buildCreateFileDiffPreview(input.path, input.content);
-    }
-
-    return {
-      description: `${mode === 'overwrite' ? '覆写' : '创建'}文件 ${input.path} (${bytes} B)`,
-      payload: {
-        path: input.path,
-        mode,
-        bytes,
-        diff,
-      },
-    };
-  },
+  describeApproval: prepareFileWrite,
   async execute(input, ctx) {
-    ctx.signal?.throwIfAborted();
-    const absPath = resolveInWorkspace(ctx.workspacePath, input.path);
-    await fs.promises.mkdir(path.dirname(absPath), { recursive: true });
-    await fs.promises.writeFile(absPath, input.content, 'utf8');
-    return `Wrote ${Buffer.byteLength(input.content, 'utf8')} bytes to ${input.path}`;
+    return (await prepareFileWrite(input, ctx)).executeApproved();
   },
 };

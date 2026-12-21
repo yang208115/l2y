@@ -38,6 +38,7 @@ import type {
   SkillRepo,
 } from '../db/repos.js';
 import {
+  assertPluginMcpAuthorized,
   McpManager,
   normalizeMcpInputSchema,
 } from '../mcp/manager.js';
@@ -482,8 +483,9 @@ export class HeadlessAgentService {
       });
     }
 
-    if (includeMcp && this.options.mcpManager && capabilities.mcpServers.length > 0) {
-      const { tools: mcpResolved } = await this.options.mcpManager.collectTools(
+    const { mcpManager, plugins } = this.options;
+    if (includeMcp && mcpManager && capabilities.mcpServers.length > 0) {
+      const { tools: mcpResolved } = await mcpManager.collectTools(
         capabilities.mcpServers,
         { workspacePath: workspacePath || undefined, signal },
       );
@@ -497,11 +499,8 @@ export class HeadlessAgentService {
           inputSchema: jsonSchema(schemaObj),
           execute: async (input: unknown) => {
             signal.throwIfAborted();
-            const needsApproval =
-              entry.server.approvalMode === 'always'
-              || (entry.server.approvalMode === 'write_only'
-                && entry.tool.readOnlyHint !== true);
-            if (needsApproval) {
+            if (mcpManager.shouldRequireApproval(entry.server, entry.tool)) {
+              assertPluginMcpAuthorized(entry.server, plugins, workspacePath);
               const ok = await requestApproval(
                 entry.exposedName,
                 `Plugin requested MCP tool ${entry.server.name}.${entry.tool.name}`,
@@ -513,12 +512,12 @@ export class HeadlessAgentService {
                 throw new Error(`Tool "${entry.exposedName}" was denied by plugin approval policy.`);
               }
             }
-            const res = await this.options.mcpManager!.callTool(
+            const res = await mcpManager.callTool(
               entry,
               typeof input === 'object' && input !== null
                 ? (input as Record<string, unknown>)
                 : {},
-              { workspacePath: workspacePath || undefined, signal },
+              { workspacePath: workspacePath || undefined, signal, plugins },
             );
             return res.isError ? `ERROR: ${res.text}` : res.text;
           },

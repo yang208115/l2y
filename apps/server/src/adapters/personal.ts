@@ -39,7 +39,13 @@ import type {
   SkillRepo,
 } from '../db/repos.js';
 import { extractLeadingSlashSlug, resolvePersonalCapabilities } from '../core/personal-capabilities.js';
-import { McpManager, normalizeMcpInputSchema, type McpRuntimeSummary, type ResolvedMcpTool } from '../mcp/manager.js';
+import {
+  assertPluginMcpAuthorized,
+  McpManager,
+  normalizeMcpInputSchema,
+  type McpRuntimeSummary,
+  type ResolvedMcpTool,
+} from '../mcp/manager.js';
 import type { SiwcAuthManager } from '../siwc/index.js';
 import { createProviderLanguageModel, ensureSiwcAccessToken } from '../core/provider-model.js';
 import { createUtilityLanguageModel, resolveUtilityAiConfig } from '../core/utility-ai.js';
@@ -105,6 +111,12 @@ interface PersonalAgentOptions {
   streamText?: (options: Parameters<typeof streamText<ToolSet>>[0]) => {
     fullStream: AsyncIterable<TextStreamPart<ToolSet>>;
   };
+}
+
+function agentLoopAbortError(agent?: CustomAgent): Error {
+  return agent?.source === 'plugin'
+    ? new Error(`Plugin agent @${agent.slug} aborted or timed out`)
+    : new Error(`${agent ? `Custom agent @${agent.slug}` : 'Personal agent'} stream aborted unexpectedly`);
 }
 
 function resolveEffectivePersona(
@@ -331,29 +343,8 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
           signal.throwIfAborted();
           const args = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
 
-          // Re-check plugin activation & MCP authorization before every call so deactivating
-          // a plugin immediately blocks already-mounted tool wrappers.
-          if (resolved.server.id.startsWith('plugin:') && plugins) {
-            const parts = resolved.server.id.split(':');
-            const pluginId = parts[1];
-            const mcpId = parts[3];
-            const rawGrants = pluginId && task.workspacePath
-              ? plugins.getRawActivationGrants(pluginId, task.workspacePath)
-              : undefined;
-            const stillAuthorized = Boolean(
-              rawGrants
-              && mcpId
-              && (rawGrants.authorizedMcpIds.includes(mcpId)
-                || rawGrants.authorizedMcpIds.includes(resolved.server.id)),
-            );
-            if (!stillAuthorized) {
-              throw new Error(
-                `插件 MCP 服务 "${resolved.server.slug}" 已停用或取消授权，拒绝调用。`,
-              );
-            }
-          }
-
           if (mcpManager.shouldRequireApproval(resolved.server, resolved.tool)) {
+            assertPluginMcpAuthorized(resolved.server, plugins, task.workspacePath);
             const approved = await ctx.requestApproval({
               roomId: task.roomId,
               taskId: task.id,
@@ -375,6 +366,7 @@ function buildPersonalTools(params: BuildToolsParams): ToolSet | undefined {
           const res = await mcpManager.callTool(resolved, args, {
             workspacePath: task.workspacePath,
             signal,
+            plugins,
           });
           if (res.isError) {
             throw new Error(res.text);
@@ -529,6 +521,7 @@ export class PersonalAgentAdapter implements AgentAdapter {
     availableAgents: readonly CustomAgent[];
     input: { agent: string; task: string; context?: string };
     onMutation: () => void;
+    onAbort: (error: Error) => void;
     onUsage?: (usage: TokenUsage) => void;
   }): Promise<string> {
     const { parentCtx, parentToolCtx, availableAgents, input, onMutation } = params;
@@ -689,6 +682,11 @@ export class PersonalAgentAdapter implements AgentAdapter {
       },
     });
 
+    if (loopResult.aborted && !signal.aborted) {
+      const error = agentLoopAbortError(target);
+      params.onAbort(error);
+      throw error;
+    }
     return `[Custom Agent: ${target.name} (@${target.slug})]\n${loopResult.text.trim() || '(completed with empty output)'}`;
   }
 
@@ -847,6 +845,8 @@ export class PersonalAgentAdapter implements AgentAdapter {
     const sdkReasoning =
       effectivePersona?.reasoningEffort === 'ultra' ? 'max' : effectivePersona?.reasoningEffort;
 
+    // The SDK turns rejected tool calls into tool-error parts. Preserve an aborted delegation for the Hub.
+    let delegatedAbort: Error | undefined;
     let askedQuestion = false;
     const tools = buildPersonalTools({
       ctx: {
@@ -879,6 +879,9 @@ export class PersonalAgentAdapter implements AgentAdapter {
               parentToolCtx: toolCtx,
               availableAgents: availableCustomAgents,
               input,
+              onAbort: (error) => {
+                delegatedAbort ??= error;
+              },
               onMutation: () => {
                 mutated = true;
               },
@@ -1056,6 +1059,8 @@ export class PersonalAgentAdapter implements AgentAdapter {
       ...(relevantMemoryBlock ? { relevantMemoryBlock } : {}),
     });
     const retryLimits = this.getRetryLimits();
+    const extraStopConditions = customAgent ? undefined : [hasToolCall('ask_question')];
+    if (availableCustomAgents.length > 0) extraStopConditions?.push(() => Boolean(delegatedAbort));
     let loopResult: Awaited<ReturnType<typeof runAgentLoop>>;
 
     try {
@@ -1069,8 +1074,8 @@ export class PersonalAgentAdapter implements AgentAdapter {
         maxSteps,
         retry: retryLimits,
         steering: steerController,
-        extraStopConditions: customAgent ? undefined : [hasToolCall('ask_question')],
-        canRetry: () => !askedQuestion,
+        extraStopConditions,
+        canRetry: () => !askedQuestion && !delegatedAbort,
         streamText: this.options.streamText,
         ...(customAgent?.source === 'plugin' && this.options.pluginAgentTimeoutMs !== undefined
           ? { timeoutMs: this.options.pluginAgentTimeoutMs }
@@ -1169,9 +1174,10 @@ export class PersonalAgentAdapter implements AgentAdapter {
       this.activeSteerings.delete(ctx.task.id);
       if (mutated && ctx.task.workspacePath) await captureChanges(ctx);
     }
-    if (!signal.aborted && !loopResult.aborted) {
-      emit({ type: 'completed', finalText: loopResult.text });
-    }
+    if (signal.aborted) return;
+    if (delegatedAbort) throw delegatedAbort;
+    if (loopResult.aborted) throw agentLoopAbortError(customAgent);
+    emit({ type: 'completed', finalText: loopResult.text });
   }
 
   async steer(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult> {

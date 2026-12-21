@@ -1024,6 +1024,9 @@ export class PersonaRepo {
 
   deleteWithReassign(id: string, fallbackPersonaId: string): boolean {
     return this.db.transaction(() => {
+      if (id === fallbackPersonaId || !this.getById(fallbackPersonaId)) {
+        throw new Error('Cannot reassign rooms without a valid fallback persona.');
+      }
       this.db
         .prepare('UPDATE rooms SET default_persona_id = ? WHERE default_persona_id = ?')
         .run(fallbackPersonaId, id);
@@ -2286,9 +2289,10 @@ export class ArtifactRepo {
   }
 
   getById(id: string): Artifact | undefined {
-    const row = this.db.prepare('SELECT * FROM artifacts WHERE id = ?').get(id) as
-      | ArtifactRow
-      | undefined;
+    // Legacy databases can still have orphan rows from rooms deleted before migration.
+    const row = this.db.prepare(
+      'SELECT a.* FROM artifacts a JOIN rooms r ON r.id = a.room_id WHERE a.id = ?',
+    ).get(id) as ArtifactRow | undefined;
     return row ? mapArtifact(row) : undefined;
   }
 
@@ -3704,6 +3708,7 @@ export class PluginRepo {
 }
 
 export interface Repositories {
+  transaction<T>(operation: () => T): T;
   settings: SettingsRepo;
   personas: PersonaRepo;
   memories: MemoryRepo;
@@ -3724,6 +3729,7 @@ export interface Repositories {
 
 export function createRepositories(db: SqliteDb): Repositories {
   return {
+    transaction: <T>(operation: () => T) => db.transaction(operation)(),
     settings: new SettingsRepo(db),
     personas: new PersonaRepo(db),
     memories: new MemoryRepo(db),

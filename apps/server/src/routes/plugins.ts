@@ -436,6 +436,9 @@ export function createPluginRoutes(
         roomId: room.id,
         grantedEvents: auth.panel.grantedEvents,
         lookupTask: (taskId) => tasks.getById(taskId),
+        onRoomUpdated: (workspacePath) => {
+          if (workspacePath !== room.workspacePath) closeRevoked();
+        },
         onEvent: async (ev) => {
           await snapshotSent;
           if (closed) return;

@@ -77,6 +77,8 @@ export interface ToolExecContext {
 export interface ApprovalPreview {
   description: string;
   payload: Record<string, unknown>;
+  // Keep prepared state local to this invocation, outside the approval payload.
+  executeApproved?: () => Promise<string>;
 }
 
 export interface LocalToolDef<TSchema extends z.ZodTypeAny = z.ZodTypeAny> {
@@ -141,7 +143,7 @@ export async function executeToolWithApproval(
   const parsed = tool.inputSchema.parse(rawInput);
 
   if (tool.requiresApproval) {
-    const preview = tool.describeApproval
+    const preview: ApprovalPreview = tool.describeApproval
       ? await tool.describeApproval(parsed, ctx)
       : {
           description: `Personal agent requests permission to run ${tool.name}`,
@@ -159,6 +161,7 @@ export async function executeToolWithApproval(
     if (!approved) {
       throw new Error(`Tool "${tool.name}" was denied by user.`);
     }
+    if (preview.executeApproved) return preview.executeApproved();
   }
 
   return tool.execute(parsed, ctx);

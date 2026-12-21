@@ -47,7 +47,9 @@ import {
   SiwcError,
   type SiwcLogger,
   type SiwcProfileRecord,
+  type SiwcSession,
   type SiwcStoreData,
+  type SiwcTokenSet,
 } from './types.js';
 
 export interface SiwcAuthManagerOptions {
@@ -231,6 +233,31 @@ export function resolveProfileIdFromRef(
   return data.profiles.find((profile) => profile.profileId === targetId);
 }
 
+type ConnectedProfile = SiwcProfileRecord & { tokens: SiwcTokenSet };
+
+function sessionChanged(): SiwcError {
+  return new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 登录状态已变化，请重试');
+}
+
+function sameCredentials(current: SiwcProfileRecord | undefined, expected: ConnectedProfile): boolean {
+  return Boolean(
+    current?.tokens &&
+    !current.needsReauth &&
+    current.sessionId === expected.sessionId &&
+    current.authMode === expected.authMode &&
+    current.accountId === expected.accountId &&
+    current.subject === expected.subject &&
+    current.tokens.refreshToken === expected.tokens.refreshToken &&
+    current.tokens.accessToken === expected.tokens.accessToken &&
+    current.tokens.savedAt === expected.tokens.savedAt,
+  );
+}
+
+function assertRefreshCurrent(data: SiwcStoreData, profile: ConnectedProfile): void {
+  const current = data.profiles.find((item) => item.profileId === profile.profileId);
+  if (!sameCredentials(current, profile)) throw sessionChanged();
+}
+
 export class SiwcAuthManager {
   readonly endpoints: SiwcEndpoints;
   readonly available: boolean;
@@ -244,7 +271,10 @@ export class SiwcAuthManager {
   private readonly refreshRetryDelaysMs: readonly number[];
   private readonly clock: { now(): number };
   private readonly jwksCache: JwksCache;
-  private readonly inFlightRefreshes = new Map<string, Promise<string>>();
+  private readonly inFlightRefreshes = new Map<
+    string,
+    { profile: ConnectedProfile; promise: Promise<string> }
+  >();
   private readonly changeListeners = new Set<() => void>();
   private activeLogin: ActiveLoginAttempt | null = null;
   private loginState: 'idle' | 'pending' | 'failed' | 'cancelled' = 'idle';
@@ -411,6 +441,7 @@ export class SiwcAuthManager {
 
             const nextRecord: SiwcProfileRecord = {
               profileId,
+              sessionId: attemptId,
               label,
               authMode: 'codex',
               accountId: claims.accountId,
@@ -570,6 +601,7 @@ export class SiwcAuthManager {
 
           const nextRecord: SiwcProfileRecord = {
             profileId,
+            sessionId: attemptId,
             label,
             authMode: 'siwc',
             accountId: null,
@@ -688,15 +720,6 @@ export class SiwcAuthManager {
       };
     }
 
-    let revokedRemotely = false;
-    if (
-      target.authMode !== 'codex' &&
-      target.tokens.refreshToken &&
-      target.clientId !== SIWC_DYNAMIC_CLIENT_ID
-    ) {
-      revokedRemotely = await this.revokeRefreshToken(target.tokens.refreshToken, target.clientId);
-    }
-
     await this.options.store.update((current) => ({
       ...current,
       profiles: current.profiles.map((item) =>
@@ -716,6 +739,15 @@ export class SiwcAuthManager {
     this.notifyChange();
     this.logger?.info?.({ event: 'siwc.logout' });
 
+    let revokedRemotely = false;
+    if (
+      target.authMode !== 'codex' &&
+      target.tokens.refreshToken &&
+      target.clientId !== SIWC_DYNAMIC_CLIENT_ID
+    ) {
+      revokedRemotely = await this.revokeRefreshToken(target.tokens.refreshToken, target.clientId);
+    }
+
     return {
       loggedOut: true,
       revokedRemotely,
@@ -723,81 +755,84 @@ export class SiwcAuthManager {
     };
   }
 
-  async getAccessToken(reference = 'siwc:active', signal?: AbortSignal): Promise<string> {
-    const context = await this.getAuthContext(reference, signal);
-    return context.accessToken;
-  }
-
-  async getAuthContext(reference = 'siwc:active', signal?: AbortSignal): Promise<SiwcAuthContext> {
-    signal?.throwIfAborted();
+  private getConnectedProfile(reference: string | SiwcSession): ConnectedProfile {
     if (!this.available) {
       throw new SiwcError(
         'SIWC_UNAVAILABLE_REMOTE_HOST',
         'Sign in with ChatGPT 仅支持本地回环模式',
       );
     }
-    await this.init();
-    const profile = resolveProfileIdFromRef(this.options.store.getSnapshot(), reference);
-    if (!profile?.tokens) {
-      if (profile?.needsReauth) {
-        throw new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 授权已失效，请重新登录');
-      }
-      throw new SiwcError('SIWC_NOT_CONNECTED', '尚未登录 ChatGPT');
-    }
-    if (profile.needsReauth) {
+    const data = this.options.store.getSnapshot();
+    const profile =
+      typeof reference === 'string'
+        ? resolveProfileIdFromRef(data, reference)
+        : data.profiles.find((item) => item.profileId === reference.profileId);
+    if (profile?.needsReauth) {
       throw new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 授权已失效，请重新登录');
     }
-
-    const authMode: SiwcAuthMode = profile.authMode === 'codex' ? 'codex' : 'siwc';
-    if (authMode === 'codex') {
-      const accountId = profile.accountId || extractCodexAccountId(profile.tokens.accessToken);
-      if (!accountId) {
-        throw new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 订阅令牌缺少 accountId，请重新登录');
-      }
-      const now = this.clock.now();
-      let accessToken = profile.tokens.accessToken;
-      let latestAccountId = accountId;
-      if (now + SIWC_EXPIRY_REFRESH_SKEW_MS >= profile.tokens.expiresAt) {
-        accessToken = await this.refreshAccessToken(reference, signal);
-        const refreshed = resolveProfileIdFromRef(this.options.store.getSnapshot(), reference);
-        latestAccountId =
-          refreshed?.accountId || extractCodexAccountId(accessToken) || accountId;
-      }
-      return {
-        authMode: 'codex',
-        accessToken,
-        accountId: latestAccountId,
-        profileId: profile.profileId,
-        email: profile.email,
-      };
+    if (!profile?.tokens) throw new SiwcError('SIWC_NOT_CONNECTED', '尚未登录 ChatGPT');
+    if (typeof reference !== 'string' && profile.sessionId !== reference.sessionId) {
+      throw sessionChanged();
     }
+    return { ...profile, tokens: profile.tokens };
+  }
 
-    if (!profile.tokens.scopes.includes(SIWC_DIRECT_SCOPE)) {
+  getSession(reference = 'siwc:active'): SiwcSession {
+    const { profileId, sessionId } = this.getConnectedProfile(reference);
+    return { profileId, sessionId };
+  }
+
+  async getAccessToken(
+    reference = 'siwc:active',
+    signal?: AbortSignal,
+    options: { requireActive?: boolean } = {},
+  ): Promise<string> {
+    const context = await this.getAuthContext(reference, signal);
+    if (options.requireActive) {
+      const active = this.getSession();
+      if (active.profileId !== context.profileId || active.sessionId !== context.sessionId) {
+        throw sessionChanged();
+      }
+    }
+    return context.accessToken;
+  }
+
+  async getAuthContext(
+    reference: string | SiwcSession = 'siwc:active',
+    signal?: AbortSignal,
+  ): Promise<SiwcAuthContext> {
+    signal?.throwIfAborted();
+    if (!this.options.store.isInitialized) await this.init();
+    const profile = this.getConnectedProfile(reference);
+    const session = { profileId: profile.profileId, sessionId: profile.sessionId };
+    const expired = this.clock.now() + SIWC_EXPIRY_REFRESH_SKEW_MS >= profile.tokens.expiresAt;
+    const accountId =
+      profile.authMode === 'codex'
+        ? profile.accountId || extractCodexAccountId(profile.tokens.accessToken)
+        : null;
+    if (profile.authMode === 'codex' && !accountId) {
+      throw new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 订阅令牌缺少 accountId，请重新登录');
+    }
+    if (profile.authMode !== 'codex' && !profile.tokens.scopes.includes(SIWC_DIRECT_SCOPE)) {
       throw new SiwcError(
         'SIWC_PLAN_USAGE_NOT_ENABLED',
         '当前 ChatGPT 登录未开启订阅额度调用权限，请在模型设置中重新授权',
       );
     }
 
-    const now = this.clock.now();
-    const accessToken =
-      now + SIWC_EXPIRY_REFRESH_SKEW_MS < profile.tokens.expiresAt
-        ? profile.tokens.accessToken
-        : await this.refreshAccessToken(reference, signal);
-
-    return {
-      authMode: 'siwc',
-      accessToken,
-      accountId: null,
-      profileId: profile.profileId,
-      email: profile.email,
-    };
+    const accessToken = expired
+      ? await this.refreshAccessToken(session, signal)
+      : profile.tokens.accessToken;
+    const credentials = { ...session, accessToken, email: profile.email };
+    return accountId
+      ? { ...credentials, authMode: 'codex', accountId }
+      : { ...credentials, authMode: 'siwc', accountId: null };
   }
 
   async getCodexCredentials(
-    reference = 'siwc:active',
+    reference: string | SiwcSession = 'siwc:active',
     signal?: AbortSignal,
-  ): Promise<{ accessToken: string; accountId: string; profileId: string; email: string | null }> {
+  ): Promise<SiwcSession & { accessToken: string; accountId: string; email: string | null }> {
     const context = await this.getAuthContext(reference, signal);
     if (context.authMode !== 'codex') {
       throw new SiwcError(
@@ -809,48 +844,43 @@ export class SiwcAuthManager {
       accessToken: context.accessToken,
       accountId: context.accountId,
       profileId: context.profileId,
+      sessionId: context.sessionId,
       email: context.email,
     };
   }
 
-  getResponsesBaseUrl(reference = 'siwc:active'): string {
-    const profile = resolveProfileIdFromRef(this.options.store.getSnapshot(), reference);
+  getResponsesBaseUrl(reference: string | SiwcSession = 'siwc:active'): string {
+    const profile =
+      typeof reference === 'string'
+        ? resolveProfileIdFromRef(this.options.store.getSnapshot(), reference)
+        : this.getConnectedProfile(reference);
     if (profile?.authMode === 'codex') {
       return `${this.endpoints.codexBackendBaseUrl.replace(/\/+$/, '')}/codex`;
     }
     return this.endpoints.apiBaseUrl;
   }
 
-  async refreshAccessToken(reference = 'siwc:active', signal?: AbortSignal): Promise<string> {
+  async refreshAccessToken(
+    reference: string | SiwcSession = 'siwc:active',
+    signal?: AbortSignal,
+  ): Promise<string> {
     signal?.throwIfAborted();
-    if (!this.available) {
-      throw new SiwcError(
-        'SIWC_UNAVAILABLE_REMOTE_HOST',
-        'Sign in with ChatGPT 仅支持本地回环模式',
-      );
-    }
-    await this.init();
-    const profile = resolveProfileIdFromRef(this.options.store.getSnapshot(), reference);
-    if (!profile?.tokens) {
-      if (profile?.needsReauth) {
-        throw new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 授权已失效，请重新登录');
-      }
-      throw new SiwcError('SIWC_NOT_CONNECTED', '尚未登录 ChatGPT');
-    }
-    if (profile.needsReauth) {
-      throw new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 授权已失效，请重新登录');
+    if (!this.options.store.isInitialized) await this.init();
+    const profile = this.getConnectedProfile(reference);
+    let refresh = this.inFlightRefreshes.get(profile.profileId);
+    if (!refresh || !sameCredentials(profile, refresh.profile)) {
+      const promise = this.performRefresh(profile).finally(() => {
+        if (this.inFlightRefreshes.get(profile.profileId)?.promise === promise) {
+          this.inFlightRefreshes.delete(profile.profileId);
+        }
+      });
+      refresh = { profile, promise };
+      this.inFlightRefreshes.set(profile.profileId, refresh);
     }
 
-    const existing = this.inFlightRefreshes.get(profile.profileId);
-    if (existing) return await waitWithSignal(existing, signal);
-
-    const refreshTask = this.performRefresh(profile.profileId).finally(() => {
-      if (this.inFlightRefreshes.get(profile.profileId) === refreshTask) {
-        this.inFlightRefreshes.delete(profile.profileId);
-      }
-    });
-    this.inFlightRefreshes.set(profile.profileId, refreshTask);
-    return await waitWithSignal(refreshTask, signal);
+    const token = await waitWithSignal(refresh.promise, signal);
+    if (this.getConnectedProfile(profile).tokens.accessToken !== token) throw sessionChanged();
+    return token;
   }
 
   async selectProfile(profileId: string): Promise<SiwcAuthStatus> {
@@ -943,20 +973,15 @@ export class SiwcAuthManager {
     return Boolean(profile.accountId || extractCodexAccountId(profile.tokens.accessToken));
   }
 
-  private async performRefresh(profileId: string): Promise<string> {
-    const snapshot = this.options.store.getSnapshot();
-    const profile = snapshot.profiles.find((item) => item.profileId === profileId);
-    if (!profile?.tokens) {
-      throw new SiwcError('SIWC_NOT_CONNECTED', '尚未登录 ChatGPT');
-    }
+  private async performRefresh(profile: ConnectedProfile): Promise<string> {
     const isCodex = profile.authMode === 'codex';
     const clientId = isCodex ? CODEX_OAUTH_CLIENT_ID : profile.clientId;
     if (!clientId || (!isCodex && clientId === SIWC_DYNAMIC_CLIENT_ID)) {
-      await this.markAuthInvalid(profile.profileId, 'invalid_client');
+      await this.markAuthInvalid(profile, 'invalid_client');
       throw new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 客户端注册信息无效，请重新登录');
     }
     if (!profile.tokens.refreshToken) {
-      await this.markAuthInvalid(profile.profileId, 'missing_refresh_token');
+      await this.markAuthInvalid(profile, 'missing_refresh_token');
       throw new SiwcError('SIWC_AUTH_EXPIRED', '缺少 Refresh Token，请重新登录 ChatGPT');
     }
 
@@ -972,6 +997,7 @@ export class SiwcAuthManager {
     let lastTransientError: SiwcError | undefined;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) assertRefreshCurrent(this.options.store.getSnapshot(), profile);
       try {
         const response = await this.fetcher(tokenUrl, {
           method: 'POST',
@@ -985,6 +1011,7 @@ export class SiwcAuthManager {
         });
 
         const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+        assertRefreshCurrent(this.options.store.getSnapshot(), profile);
         if (!response.ok) {
           const errorCode =
             payload && typeof payload.error === 'string'
@@ -1001,7 +1028,7 @@ export class SiwcAuthManager {
             response.status === 401 ||
             (errorCode && SIWC_TERMINAL_REFRESH_ERRORS.has(errorCode))
           ) {
-            await this.markAuthInvalid(profile.profileId, errorCode ?? `http_${response.status}`);
+            await this.markAuthInvalid(profile, errorCode ?? `http_${response.status}`);
             this.logger?.error?.({ event: 'siwc.refresh_invalidated' });
             throw new SiwcError('SIWC_AUTH_EXPIRED', 'ChatGPT 授权已失效或被撤销，请重新登录');
           }
@@ -1031,9 +1058,14 @@ export class SiwcAuthManager {
         let nextName = profile.name;
         if (isCodex) {
           const extractedAccountId = extractCodexAccountId(parsed.accessToken);
-          nextAccountId = extractedAccountId ?? profile.accountId ?? null;
+          const accountId = profile.accountId || extractCodexAccountId(profile.tokens.accessToken);
+          if (extractedAccountId && accountId && extractedAccountId !== accountId) {
+            await this.markAuthInvalid(profile, 'account_id_mismatch');
+            throw new SiwcError('SIWC_AUTH_EXPIRED', '刷新后的 ChatGPT 账号不一致，请重新登录');
+          }
+          nextAccountId = extractedAccountId ?? accountId;
           if (!nextAccountId) {
-            await this.markAuthInvalid(profile.profileId, 'missing_account_id');
+            await this.markAuthInvalid(profile, 'missing_account_id');
             throw new SiwcError('SIWC_AUTH_EXPIRED', '刷新后的令牌缺少 accountId，请重新登录');
           }
           const accessPayload = decodeJwtPayload(parsed.accessToken);
@@ -1050,30 +1082,23 @@ export class SiwcAuthManager {
           }
         }
 
-        await this.options.store.update((current) => ({
-          ...current,
-          profiles: current.profiles.map((item) =>
-            item.profileId === profile.profileId
-              ? {
-                  ...item,
-                  authMode: isCodex ? 'codex' : 'siwc',
-                  accountId: nextAccountId,
-                  email: nextEmail,
-                  name: nextName,
-                  needsReauth: false,
-                  lastAuthError: null,
-                  tokens: {
-                    accessToken: parsed.accessToken,
-                    refreshToken: effectiveRefreshToken,
-                    idToken: effectiveIdToken,
-                    tokenType: parsed.tokenType,
-                    expiresAt,
-                    scopes: effectiveScopes,
-                    savedAt,
-                  },
-                }
-              : item,
-          ),
+        await this.updateRefreshedProfile(profile, (item) => ({
+          ...item,
+          authMode: isCodex ? 'codex' : 'siwc',
+          accountId: nextAccountId,
+          email: nextEmail,
+          name: nextName,
+          needsReauth: false,
+          lastAuthError: null,
+          tokens: {
+            accessToken: parsed.accessToken,
+            refreshToken: effectiveRefreshToken,
+            idToken: effectiveIdToken,
+            tokenType: parsed.tokenType,
+            expiresAt,
+            scopes: effectiveScopes,
+            savedAt,
+          },
         }));
 
         if (!isCodex && !effectiveScopes.includes(SIWC_DIRECT_SCOPE)) {
@@ -1087,6 +1112,7 @@ export class SiwcAuthManager {
         return parsed.accessToken;
       } catch (error) {
         if (error instanceof SiwcError && !error.retryable) throw error;
+        assertRefreshCurrent(this.options.store.getSnapshot(), profile);
         lastTransientError =
           error instanceof SiwcError
             ? error
@@ -1109,19 +1135,28 @@ export class SiwcAuthManager {
     );
   }
 
-  private async markAuthInvalid(profileId: string, errorCode: string): Promise<void> {
-    await this.options.store.update((current) => ({
-      ...current,
-      profiles: current.profiles.map((item) =>
-        item.profileId === profileId
-          ? {
-              ...item,
-              needsReauth: true,
-              lastAuthError: errorCode,
-              tokens: null,
-            }
-          : item,
-      ),
+  private async updateRefreshedProfile(
+    profile: ConnectedProfile,
+    update: (item: SiwcProfileRecord) => SiwcProfileRecord,
+  ): Promise<void> {
+    await this.options.store.update((current) => {
+      // Check inside the serialized write, after any queued logout or login.
+      assertRefreshCurrent(current, profile);
+      return {
+        ...current,
+        profiles: current.profiles.map((item) =>
+          item.profileId === profile.profileId ? update(item) : item,
+        ),
+      };
+    });
+  }
+
+  private async markAuthInvalid(profile: ConnectedProfile, errorCode: string): Promise<void> {
+    await this.updateRefreshedProfile(profile, (item) => ({
+      ...item,
+      needsReauth: true,
+      lastAuthError: errorCode,
+      tokens: null,
     }));
     this.notifyChange();
   }

@@ -350,6 +350,36 @@ test('workbench local-file: previews workspace and external files, detects pdf/i
   }
 });
 
+test('workbench git-diff compares the working tree with an empty tree before the first commit', async (t) => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-workbench-unborn-'));
+  const terminals = new TerminalManager({ available: true });
+  t.after(() => {
+    terminals.closeAll();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRoot, stdio: 'ignore' });
+  const filePath = path.join(tmpRoot, 'notes.txt');
+  fs.writeFileSync(filePath, 'first\nstaged\n');
+  execFileSync('git', ['add', 'notes.txt'], { cwd: tmpRoot });
+  fs.writeFileSync(filePath, 'first\nworking\nlast\n');
+
+  const app = createWorkbenchRoutes({ available: true, terminals });
+  for (const [scope, status, additions, deletions, patch] of [
+    ['all', 'A', 3, 0, '@@ -0,0 +1,3 @@\n+first\n+working\n+last'],
+    ['staged', 'A', 2, 0, '@@ -0,0 +1,2 @@\n+first\n+staged'],
+    ['unstaged', 'M', 2, 1, '@@ -1,2 +1,3 @@\n first\n-staged\n+working\n+last'],
+  ] as const) {
+    const res = await app.request(`/git-diff?workspacePath=${encodeURIComponent(tmpRoot)}&scope=${scope}`);
+    assert.equal(res.status, 200);
+    const diff = (await res.json()) as WorkbenchGitDiffResponse;
+    assert.deepEqual(diff.files, [
+      { path: 'notes.txt', status, staged: true, unstaged: true, additions, deletions, isBinary: false, patch },
+    ], scope);
+    assert.equal(diff.totalAdditions, additions);
+    assert.equal(diff.totalDeletions, deletions);
+  }
+});
+
 test('workbench git-diff handles non-ASCII filenames and subdirectory workspaces', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-workbench-subdir-test-'));
   const terminals = new TerminalManager({ available: true });

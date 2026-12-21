@@ -534,6 +534,10 @@ export class PluginRuntimeManager {
 
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       slot.wsClients.add(ws);
+      ws.on('error', (error) => {
+        // A plugin may omit its own error listener. Keep tracking the peer until close.
+        this.pushLog(pluginId, 'warn', '反向 WebSocket 连接错误', error);
+      });
       ws.once('close', () => {
         slot.wsClients.delete(ws);
       });

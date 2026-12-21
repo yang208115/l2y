@@ -2,7 +2,6 @@ import { Server } from 'node:http';
 import path from 'node:path';
 import { serve, type HttpBindings } from '@hono/node-server';
 import { Hono } from 'hono';
-import { cors } from 'hono/cors';
 import { ZodError } from 'zod';
 import { AgyAcpAdapter } from './adapters/agy-acp.js';
 import { CodexAdapter, resolveCodexSandboxMode } from './adapters/codex.js';
@@ -26,6 +25,7 @@ import { initDatabase } from './db/sqlite.js';
 import { createAgentRoutes } from './routes/agents.js';
 import { createApprovalRoutes } from './routes/approvals.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
+import { localCors } from './routes/cors.js';
 import { createCustomAgentRoutes } from './routes/custom-agents.js';
 import { createFsRoutes } from './routes/fs.js';
 import { createHookRoutes } from './routes/hooks.js';
@@ -204,14 +204,7 @@ const restart = new ServerRestart(config.host, supervised, () =>
 
 app.use('*', createShareBoundaryMiddleware(repos.settings));
 
-app.use(
-  '*',
-  cors({
-    origin: ['http://127.0.0.1:5173', 'http://localhost:5173'],
-    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'x-l2y-token'],
-  }),
-);
+app.use('*', localCors);
 
 app.onError((err, c) => {
   if (err instanceof ZodError) {

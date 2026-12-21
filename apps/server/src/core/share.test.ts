@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { MAX_SHARE_MESSAGE_CHARS } from '@l2y/shared';
 import { Hono } from 'hono';
 import { AdapterRegistry, type AgentAdapter, type AdapterRunContext } from '../adapters/types.js';
@@ -578,6 +579,57 @@ test('guest removal terminates pending polls without delivering messages or adva
     assert.doesNotMatch(body, /after-removal/);
   }
   assert.equal(repos.roomShares.getGuestById(guest.id)?.readSeq, 0);
+});
+
+test('guest page polls gaps before displaying its own acknowledged message', async (t) => {
+  const { app, room, repos } = createShareTestApp(t);
+  const share = repos.roomShares.create(room.id, { permission: 'collaborate' }, room.title);
+  const { token } = repos.roomShares.addGuest(share.id, room.id, { name: 'Writer', kind: 'human' });
+  const html = await (await app.request(`/s/${share.token}`)).text();
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script);
+
+  const displayed: string[] = [];
+  const elements = new Map<string, ReturnType<typeof element>>();
+  let poll!: () => void;
+  function element() {
+    const callbacks = new Map<string, () => void>();
+    return {
+      value: '', className: '', textContent: '', callbacks,
+      classList: { add() {}, remove() {}, toggle() {} },
+      addEventListener: (key: string, callback: () => void) => callbacks.set(key, callback),
+      appendChild(child: { className: string; textContent: string }) {
+        if (child.className === 'msg-body') displayed.push(child.textContent);
+      },
+    };
+  }
+  runInNewContext(script, {
+    AbortController,
+    window: element(),
+    document: {
+      createElement: element,
+      getElementById(id: string) {
+        const item = element();
+        elements.set(id, item);
+        return item;
+      },
+    },
+    localStorage: { getItem: () => token },
+    fetch: (url: string, init: RequestInit) => app.request(url.replace('wait=25', 'wait=0'), init),
+    setTimeout: (fn: () => void, ms: number) => { if (ms === 200) poll = fn; },
+    clearTimeout() {},
+  });
+  await waitUntil(() => Boolean(poll));
+  repos.messages.create({
+    roomId: room.id, senderType: 'user', senderName: 'owner', content: 'concurrent', artifactIds: [],
+  });
+  const input = elements.get('msgInput')!;
+  input.value = 'mine';
+  elements.get('sendBtn')!.callbacks.get('click')!();
+  await waitUntil(() => input.value === '');
+  poll();
+  await waitUntil(() => displayed.length === 2);
+  assert.deepEqual(displayed, ['concurrent', 'mine']);
 });
 
 test('rollback keeps the guest cursor valid for replacement messages', async (t) => {

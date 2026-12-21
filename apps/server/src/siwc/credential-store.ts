@@ -329,6 +329,10 @@ export class SiwcCredentialStore {
     this.data = emptyStore(readOrCreateHostId(this.hostFilePath));
   }
 
+  get isInitialized(): boolean {
+    return this.initialized;
+  }
+
   get backendKind() {
     return this.activeBackend.kind;
   }

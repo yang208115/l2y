@@ -363,7 +363,7 @@ export class SiwcUsageService {
   ): Promise<SiwcUsageResponse> {
     options.signal?.throwIfAborted();
     const reference = options.profileId ? `siwc:${options.profileId}` : 'siwc:active';
-    const creds = await this.siwc.getCodexCredentials(reference, options.signal);
+    let creds = await this.siwc.getCodexCredentials(reference, options.signal);
     const cacheKey = creds.profileId;
     const force = Boolean(options.force);
 
@@ -385,15 +385,16 @@ export class SiwcUsageService {
         await active.promise.catch(() => undefined);
         options.signal?.throwIfAborted();
         if (this.generation === prevGeneration) {
-          return this.read({ ...options, force: true });
+          return this.read({ ...options, profileId: cacheKey, force: true });
         }
+        creds = await this.siwc.getCodexCredentials(creds, options.signal);
       } else {
         return structuredClone(await active.promise);
       }
     }
 
     const requestGen = this.generation;
-    const promise = this.loadFromRemote(reference, cacheKey, options.signal)
+    const promise = this.loadFromRemote(creds, options.signal)
       .then((result) => {
         if (this.generation === requestGen) {
           this.cache.set(cacheKey, { response: structuredClone(result), fetchedAt: result.usage.fetchedAt });
@@ -425,11 +426,9 @@ export class SiwcUsageService {
   }
 
   private async loadFromRemote(
-    reference: string,
-    _profileKey: string,
+    creds: Awaited<ReturnType<SiwcAuthManager['getCodexCredentials']>>,
     signal?: AbortSignal,
   ): Promise<SiwcUsageResponse> {
-    let creds = await this.siwc.getCodexCredentials(reference, signal);
     const baseUrl = (this.siwc.endpoints.codexBackendBaseUrl || CODEX_BACKEND_BASE_URL).replace(
       /\/+$/,
       '',
@@ -468,8 +467,7 @@ export class SiwcUsageService {
 
       if (response.status === 401 && attempt === 0) {
         try {
-          await this.siwc.refreshAccessToken(reference, signal);
-          creds = await this.siwc.getCodexCredentials(reference, signal);
+          creds.accessToken = await this.siwc.refreshAccessToken(creds, signal);
           continue;
         } catch (refreshErr) {
           if (signal?.aborted) throw signal.reason;

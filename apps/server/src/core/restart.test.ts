@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Hono } from 'hono';
+import { localCors } from '../routes/cors.js';
 import { ServerRestart } from './restart.js';
 
 function headers(server: ServerRestart) {
@@ -8,6 +10,24 @@ function headers(server: ServerRestart) {
     'x-l2y-instance': server.instanceId,
   });
 }
+
+test('restart preflight accepts the instance header only from allowed web origins', async () => {
+  const app = new Hono().use('*', localCors);
+  const preflight = (origin: string) => app.request('/api/server/restart', {
+    method: 'OPTIONS',
+    headers: {
+      origin,
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'x-l2y-instance',
+    },
+  });
+  const origin = 'http://127.0.0.1:5173';
+  const res = await preflight(origin);
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get('access-control-allow-origin'), origin);
+  assert.match(res.headers.get('access-control-allow-headers') ?? '', /x-l2y-instance/i);
+  assert.equal((await preflight('https://example.org')).headers.get('access-control-allow-origin'), null);
+});
 
 test('web restart requires a local origin, local binding and launcher', () => {
   const server = new ServerRestart('localhost', true, () => false);

@@ -73,7 +73,7 @@ function setup(t: TestContext, persistent = false) {
   const request = (url: string, body: object, method = 'POST') => app.request('/api/' + url, {
     method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
   });
-  return { repos, bus, hub, adapters, store, app, request, workspacePath, config, ctx };
+  return { db, repos, bus, hub, adapters, store, app, request, workspacePath, config, ctx };
 }
 
 test('migrating an old messages table preserves rows across restarts', (t) => {
@@ -110,12 +110,18 @@ test('migrating an old personas table adds reasoning_effort and PersonaRepo upda
   legacy.close();
 
   const db = initDatabase(config);
-  const { personas } = createRepositories(db);
+  const { personas, rooms } = createRepositories(db);
   assert.equal(personas.getById('p1')?.reasoningEffort, undefined);
   assert.equal(personas.getById('p1')?.temperature, undefined);
   assert.equal(personas.getById('p1')?.maxSteps, undefined);
   // Custom personas with empty tools must remain untouched by default-personal tool migration.
   assert.deepEqual(personas.getById('p1')?.enabledTools, []);
+  const room = rooms.create({ defaultPersonaId: 'p1' }, 'p1');
+  assert.throws(() => personas.deleteWithReassign('p1', 'missing'), /fallback persona/);
+  assert.equal(rooms.getById(room.id)?.defaultPersonaId, 'p1');
+  assert.equal(personas.deleteWithReassign('p1', 'default-personal'), true);
+  assert.equal(rooms.getById(room.id)?.defaultPersonaId, 'default-personal');
+  assert.ok(personas.getById('default-personal'));
 
   const created = personas.create({
     name: 'Deep',
@@ -1143,6 +1149,23 @@ test('POST /api/rooms/:id/uploads persists text/binary files, serves safe raw/co
   const migrated = initDatabase(config);
   const cols = migrated.pragma('table_info(artifacts)') as Array<{ name: string }>;
   assert.equal(cols.some((c) => c.name === 'mime_type'), true);
+  const legacyRepos = createRepositories(migrated);
+  const legacyRoom = legacyRepos.rooms.create({}, 'default-personal');
+  const legacyStore = new ArtifactStore(config, legacyRepos.artifacts, new RoomEventBus());
+  const attachment = legacyStore.saveBuffer({
+    roomId: legacyRoom.id, taskId: 'user-upload', producer: 'user', type: 'uploaded_file',
+    title: 'legacy.txt', summary: 'text', mimeType: 'text/plain', data: Buffer.from('legacy'),
+  });
+  const files = createArtifactRoutes(legacyRepos.artifacts, legacyStore);
+  assert.equal((await files.request(`/${attachment.id}/raw`)).status, 200);
+  assert.equal(legacyRepos.rooms.delete(legacyRoom.id), true);
+  assert.equal(migrated.prepare('SELECT 1 FROM artifacts WHERE id = ?').get(attachment.id), undefined);
+  assert.equal((await files.request(`/${attachment.id}/raw`)).status, 404);
+  // A row orphaned before the upgrade must not be accessible by its previous id either.
+  legacyRepos.artifacts.create(attachment);
+  for (const suffix of ['', '/content', '/raw']) {
+    assert.equal((await files.request(`/${attachment.id}${suffix}`)).status, 404);
+  }
   migrated.close();
 
   const room = repos.rooms.create({ title: 'New session' }, 'default-personal');
@@ -1324,6 +1347,105 @@ test('RoomHub tracks interleaved segments across streaming & DB persistence and 
   void bus;
   void hub;
 });
+
+test('failed edits and rollbacks preserve history, tasks, room state and the event stream', async (t) => {
+  const { db, repos, adapters, bus, hub, request, workspacePath } = setup(t);
+  const folder = path.join(workspacePath, 'moved');
+  fs.mkdirSync(folder);
+  const room = repos.rooms.create({ workspacePath: folder }, 'default-personal');
+  adapters.register({
+    kind: 'personal',
+    healthCheck: async () => ({ kind: 'personal', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => emit({ type: 'completed', finalText: 'response' }),
+  });
+  for (const content of ['first', 'second']) {
+    hub.dispatchMessage(room.id, { content, inputArtifactIds: [] });
+    await t.waitFor(() => assert.equal(hub.isRoomBusy(room.id), false));
+  }
+  const messages = repos.messages.listByRoom(room.id);
+  const tasks = repos.tasks.listByRoom(room.id);
+  const before = repos.rooms.getById(room.id);
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (e) => events.push(e));
+  const edit = () => request(`rooms/${room.id}/messages/${messages[0].id}/edit`, { content: 'edited' });
+  const unchanged = () => {
+    assert.deepEqual(repos.messages.listByRoom(room.id), messages);
+    assert.deepEqual(repos.tasks.listByRoom(room.id), tasks);
+    assert.deepEqual(repos.rooms.getById(room.id), before);
+    assert.equal(hub.isRoomBusy(room.id), false);
+    assert.deepEqual(events, []);
+  };
+  fs.rmdirSync(folder);
+  assert.equal((await edit()).status, 400);
+  unchanged();
+  fs.mkdirSync(folder);
+  db.exec("CREATE TRIGGER reject_task BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'insert failed'); END");
+  assert.equal((await edit()).status, 400);
+  unchanged();
+  db.exec("CREATE TRIGGER reject_delete BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT, 'delete failed'); END");
+  assert.throws(() => hub.rollbackMessage(room.id, messages[0].id), /delete failed/);
+  unchanged();
+});
+
+test('task setup failure while saving overflow leaves the room usable', async (t) => {
+  const { repos, hub, store, adapters } = setup(t);
+  const room = repos.rooms.create({}, 'default-personal');
+  repos.messages.create({
+    roomId: room.id, senderType: 'user', senderName: 'u', content: 'x'.repeat(17000), artifactIds: [],
+  });
+  const save = t.mock.method(store, 'save', () => { throw new Error('overflow save failed'); });
+  adapters.register({
+    kind: 'personal',
+    healthCheck: async () => ({ kind: 'personal', ok: true }),
+    cancel: async () => {},
+    run: async ({ emit }) => emit({ type: 'completed', finalText: 'ok' }),
+  });
+  const send = () => hub.dispatchMessage(room.id, { content: 'hello', inputArtifactIds: [] }).task;
+  const failed = send();
+  await t.waitFor(() => assert.equal(hub.hasActiveTasks(), false));
+  assert.equal(repos.tasks.getById(failed.id)?.status, 'failed');
+  assert.match(repos.tasks.getById(failed.id)?.error ?? '', /overflow save failed/);
+  save.mock.restore();
+  const retry = send();
+  await t.waitFor(() => assert.equal(hub.hasActiveTasks(), false));
+  assert.equal(repos.tasks.getById(retry.id)?.status, 'completed');
+});
+
+for (const fault of ['message', 'task', 'sdk abort']) {
+  test(`failed completion (${fault}) never publishes success or starts the next turn`, async (t) => {
+    const { db, repos, hub, adapters, bus } = setup(t);
+    const room = repos.rooms.create({}, 'default-personal');
+    const events: RoomStreamEvent[] = [];
+    bus.subscribe(room.id, (e) => events.push(e));
+    if (fault === 'message') {
+      db.exec(`CREATE TRIGGER fail_message BEFORE INSERT ON messages WHEN NEW.sender_type = 'personal'
+        BEGIN SELECT RAISE(ABORT, 'message failed'); END`);
+    } else if (fault === 'task') {
+      db.exec(`CREATE TRIGGER fail_completion BEFORE UPDATE ON tasks WHEN NEW.status = 'completed'
+        BEGIN SELECT RAISE(ABORT, 'status failed'); END`);
+    }
+    adapters.register(new PersonalAgentAdapter({
+      resolveModel: () => new MockLanguageModelV4(),
+      streamText: () => ({
+        fullStream: (async function* () {
+          yield { type: 'text-delta', id: 'answer', text: 'partial' } as never;
+          if (fault === 'sdk abort') yield { type: 'abort' } as never;
+        })(),
+      }),
+    }));
+    const { task } = hub.dispatchMessage(room.id, { content: 'first', inputArtifactIds: [] });
+    hub.enqueueMessage(room.id, { content: 'second', inputArtifactIds: [] });
+    await t.waitFor(() => assert.equal(hub.hasActiveTasks(), false));
+    assert.equal(repos.tasks.getById(task.id)?.status, 'failed');
+    assert.equal(repos.tasks.listByRoom(room.id).length, 1);
+    assert.equal(hub.listQueuedMessages(room.id).length, 1);
+    assert.equal(events.some((e) => e.type === 'agent_event' && e.event.type === 'completed'), false);
+    assert.equal(events.some((e) => e.type === 'task_updated' && e.task.status === 'completed'), false);
+    const replies = repos.messages.listByRoom(room.id).filter((m) => m.senderType === 'personal');
+    assert.deepEqual(replies.map((m) => m.content), fault === 'message' ? [] : ['partial']);
+  });
+}
 
 test('POST rollback and edit truncate subsequent turns, preserve artifacts/session, and guard active/invalid runs', async (t) => {
   const { repos, adapters, bus, hub, app, store, workspacePath } = setup(t);

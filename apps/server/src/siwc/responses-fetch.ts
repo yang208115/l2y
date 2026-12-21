@@ -6,6 +6,7 @@ import {
   SIWC_UNSUPPORTED_RESPONSE_FIELDS,
 } from './constants.js';
 import { classifyCodexHttpFailure } from './http-error.js';
+import type { SiwcSession } from './types.js';
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -71,12 +72,12 @@ function createSiwcHttpError(message: string, statusCode: number, isRetryable: b
 
 export function createSiwcFetch(
   siwc: SiwcAuthManager,
-  reference = 'siwc:active',
+  reference: string | SiwcSession = 'siwc:active',
   baseFetch: typeof globalThis.fetch = siwc.fetcher,
 ): typeof globalThis.fetch {
   return async (input, init) => {
     const signal = init?.signal ?? undefined;
-    let authCtx = await siwc.getAuthContext(reference, signal);
+    const authCtx = await siwc.getAuthContext(reference, signal);
 
     let nextBody = init?.body;
     let promptCacheKey: string | undefined;
@@ -119,8 +120,7 @@ export function createSiwcFetch(
       });
 
       if (response.status === 401 && attempt === 0) {
-        await siwc.refreshAccessToken(reference, signal);
-        authCtx = await siwc.getAuthContext(reference, signal);
+        authCtx.accessToken = await siwc.refreshAccessToken(authCtx, signal);
         continue;
       }
 

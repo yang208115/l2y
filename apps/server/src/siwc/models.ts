@@ -10,7 +10,7 @@ import {
   SIWC_API_BASE_URL,
 } from './constants.js';
 import { classifyCodexHttpFailure } from './http-error.js';
-import { SiwcError } from './types.js';
+import { SiwcError, type SiwcSession } from './types.js';
 
 interface RawModelsPayload {
   models?: {
@@ -26,7 +26,7 @@ interface RawModelsPayload {
 export async function listSiwcModels(
   auth: SiwcAuthManager,
   options: {
-    reference?: string;
+    reference?: string | SiwcSession;
     apiBaseUrl?: string;
     fetch?: typeof globalThis.fetch;
     signal?: AbortSignal;
@@ -35,7 +35,7 @@ export async function listSiwcModels(
   const reference = options.reference ?? 'siwc:active';
   const fetcher = options.fetch ?? auth.fetcher;
 
-  let authCtx = await auth.getAuthContext(reference, options.signal);
+  const authCtx = await auth.getAuthContext(reference, options.signal);
   let response: Response;
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -80,8 +80,7 @@ export async function listSiwcModels(
 
     if (response.status === 401 && attempt === 0) {
       try {
-        await auth.refreshAccessToken(reference, options.signal);
-        authCtx = await auth.getAuthContext(reference, options.signal);
+        authCtx.accessToken = await auth.refreshAccessToken(authCtx, options.signal);
         continue;
       } catch (refreshError) {
         if (options.signal?.aborted) throw options.signal.reason;
@@ -319,7 +318,7 @@ export class SiwcModelsService {
   }
 
   private resolveCacheKey(profileId?: string): string | null {
-    if (profileId) return profileId;
+    if (profileId && profileId !== 'active') return profileId;
     const status = this.siwc.getAuthStatusSync();
     return status.connected ? status.activeProfileId : null;
   }
@@ -333,11 +332,9 @@ export class SiwcModelsService {
   ): Promise<SiwcModel[]> {
     options.signal?.throwIfAborted();
     const profileId = options.profileId?.trim() || undefined;
-    const reference = profileId ? `siwc:${profileId}` : 'siwc:active';
     const cacheKey = this.resolveCacheKey(profileId);
     if (!cacheKey) {
       return listSiwcModels(this.siwc, {
-        reference,
         fetch: this.fetcher,
         signal: options.signal,
       });
@@ -353,14 +350,16 @@ export class SiwcModelsService {
       }
     }
 
+    let reference: string | SiwcSession = `siwc:${cacheKey}`;
     const active = this.inFlight.get(cacheKey);
     if (active) {
       if (force && !active.force) {
+        reference = this.siwc.getSession(reference);
         const prevGen = this.generation;
         await active.promise.catch(() => undefined);
         options.signal?.throwIfAborted();
         if (this.generation === prevGen) {
-          return this.read({ ...options, force: true });
+          return this.read({ ...options, profileId: cacheKey, force: true });
         }
       } else {
         return structuredClone(await active.promise);

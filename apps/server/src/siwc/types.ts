@@ -42,8 +42,13 @@ export interface SiwcTokenSet {
   savedAt: string;
 }
 
-export interface SiwcProfileRecord {
+export interface SiwcSession {
   profileId: string;
+  /** Stable across token rotation. Profiles saved before session tracking omit this. */
+  sessionId?: string;
+}
+
+export interface SiwcProfileRecord extends SiwcSession {
   label: string;
   authMode?: SiwcAuthMode;
   accountId?: string | null;
@@ -84,21 +89,20 @@ export interface SiwcEndpoints {
   codexBackendBaseUrl: string;
 }
 
-export type SiwcAuthContext =
+export type SiwcAuthContext = SiwcSession & (
   | {
       authMode: 'codex';
       accessToken: string;
       accountId: string;
-      profileId: string;
       email: string | null;
     }
   | {
       authMode: 'siwc';
       accessToken: string;
       accountId: null;
-      profileId: string;
       email: string | null;
-    };
+    }
+);
 
 export interface SiwcSecretBackend {
   readonly kind: SiwcStorageBackend;

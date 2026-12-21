@@ -494,6 +494,7 @@ export interface SubscribePluginRoomEventsOptions {
   grantedEvents: readonly PluginEventTopic[];
   lookupTask: (taskId: string) => Task | undefined;
   maxQueueSize?: number;
+  onRoomUpdated?: (workspacePath: string) => void;
   onEvent: (event: PluginRoomEvent) => Promise<void> | void;
   onError?: (error: unknown) => void;
 }
@@ -522,6 +523,11 @@ export function subscribePluginRoomEvents(
   });
 
   const detach = options.bus.subscribe(options.roomId, (rawEvent) => {
+    // Process workspace changes synchronously, ahead of any queued panel events.
+    if (rawEvent.type === 'room_updated') {
+      if (rawEvent.room.id === options.roomId) options.onRoomUpdated?.(rawEvent.room.workspacePath);
+      return;
+    }
     const projected = projectRoomStreamEventToPluginEvents(
       options.roomId,
       rawEvent,
