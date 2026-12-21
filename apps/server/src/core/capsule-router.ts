@@ -8,6 +8,7 @@ import {
 import { z } from 'zod';
 import type { SettingsRepo } from '../db/repos.js';
 import type { SiwcAuthManager } from '../siwc/index.js';
+import { ensureSiwcAccessToken } from './provider-model.js';
 import {
   buildUtilityNoThinkingOptions,
   createUtilityLanguageModel,
@@ -433,10 +434,11 @@ export async function routeCapsules(params: RouteCapsulesParams): Promise<Capsul
 
   try {
     if (config.provider === 'chatgpt-oauth' && !params.resolveModel) {
-      if (!params.siwc) {
-        throw new Error('ChatGPT OAuth not configured');
-      }
-      await params.siwc.getAccessToken('siwc:active', routeSignal);
+      await ensureSiwcAccessToken(
+        params.siwc,
+        routeSignal,
+        'ChatGPT OAuth not configured',
+      );
     }
 
     const model = params.resolveModel

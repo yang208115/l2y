@@ -436,3 +436,32 @@ test('L0 injects statically right after basePrompt with day-level timestamp cach
   assert.doesNotMatch(subUserContent, /<relevant_memory>/);
   assert.deepEqual(subToolNames, ['remember']);
 });
+
+test('routeCapsules runs SIWC preflight for chatgpt-oauth and falls back cleanly on preflight error', async (t) => {
+  const { repos } = setupHarness(t);
+  const capsules = makeTestCapsules();
+  repos.settings.setMany({
+    utilityAiProvider: 'chatgpt-oauth',
+    utilityAiModel: 'gpt-5-mini',
+  });
+
+  let preflightCalls = 0;
+  const res = await routeCapsules({
+    prompt: '请帮我用 pnpm 检查 l2y 仓库',
+    capsules,
+    settings: repos.settings,
+    siwc: {
+      isProfileReadySync: () => true,
+      getAccessToken: async (profileId: string) => {
+        preflightCalls++;
+        assert.equal(profileId, 'siwc:active');
+        throw new Error('SIWC preflight failed');
+      },
+      getResponsesBaseUrl: () => 'https://example.com',
+    } as never,
+  });
+  assert.equal(preflightCalls, 1);
+  assert.equal(res.method, 'local_rules');
+  assert.equal(res.fallbackReason, 'SIWC preflight failed');
+  assert.ok(res.capsules.length > 0);
+});

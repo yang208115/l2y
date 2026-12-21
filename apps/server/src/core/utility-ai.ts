@@ -1,8 +1,4 @@
 import path from 'node:path';
-import { createAnthropic } from '@ai-sdk/anthropic';
-import { createGoogle } from '@ai-sdk/google';
-import { createOpenAI } from '@ai-sdk/openai';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import {
   ProviderKindSchema,
   type ChatMessage,
@@ -22,7 +18,8 @@ import {
   type ToolSet,
 } from 'ai';
 import type { SettingsRepo } from '../db/repos.js';
-import { createSiwcFetch, listSiwcModels, type SiwcAuthManager, type SiwcModelsService } from '../siwc/index.js';
+import { listSiwcModels, type SiwcAuthManager, type SiwcModelsService } from '../siwc/index.js';
+import { createProviderLanguageModel, ensureSiwcAccessToken } from './provider-model.js';
 import { resolveProviderSettings } from './provider-settings.js';
 
 export const DEFAULT_UTILITY_AI_PROVIDER: ProviderKind = 'openai-compatible';
@@ -788,14 +785,12 @@ export function createUtilityLanguageModel(
   }
 
   if (provider === 'chatgpt-oauth') {
-    if (!siwc) {
-      throw new Error('当前服务端未启用 ChatGPT 订阅授权');
-    }
-    return createOpenAI({
-      apiKey: 'siwc-oauth',
-      baseURL: siwc.getResponsesBaseUrl('siwc:active'),
-      fetch: createSiwcFetch(siwc, 'siwc:active'),
-    }).responses(model);
+    return createProviderLanguageModel({
+      provider,
+      model,
+      siwc,
+      siwcMissingMessage: '当前服务端未启用 ChatGPT 订阅授权',
+    });
   }
 
   if (!apiKey) {
@@ -803,20 +798,15 @@ export function createUtilityLanguageModel(
   }
 
   const validatedBase = validateUtilityHttpUrl(baseUrl);
-  switch (provider) {
-    case 'anthropic':
-      return createAnthropic({ apiKey, baseURL: validatedBase })(model);
-    case 'google':
-      return createGoogle({ apiKey, baseURL: validatedBase })(model);
-    case 'openai':
-      return createOpenAI({ apiKey, baseURL: validatedBase })(model);
-    case 'openai-compatible':
-      return createOpenAICompatible({
-        name: 'utility-openai-compatible',
-        apiKey,
-        baseURL: validatedBase ?? 'https://api.openai.com/v1',
-      })(model);
-  }
+  return createProviderLanguageModel({
+    provider,
+    model,
+    apiKey,
+    baseUrl: validatedBase,
+    openAiCompatibleName: 'utility-openai-compatible',
+    siwc,
+    siwcMissingMessage: '当前服务端未启用 ChatGPT 订阅授权',
+  });
 }
 
 export class UtilityAiService {
@@ -856,10 +846,11 @@ export class UtilityAiService {
 
     try {
       if (config.provider === 'chatgpt-oauth' && !this.options.resolveModel) {
-        if (!this.options.siwc) {
-          throw new Error('当前服务端未启用 ChatGPT 订阅授权');
-        }
-        await this.options.siwc.getAccessToken('siwc:active', effectiveSignal);
+        await ensureSiwcAccessToken(
+          this.options.siwc,
+          effectiveSignal,
+          '当前服务端未启用 ChatGPT 订阅授权',
+        );
       }
 
       const model = this.resolveLanguageModelSync(config);
