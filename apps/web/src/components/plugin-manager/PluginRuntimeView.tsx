@@ -54,7 +54,7 @@ export function PluginRuntimeView({
           <div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Cpu size={14} />
-              <strong className="text-[13.5px] text-[var(--ink-primary)]">
+              <strong className="text-[13.5px] text-ink-primary">
                 {runtimePlugin.name} (v{runtimePlugin.version})
               </strong>
               {(() => {
@@ -65,10 +65,10 @@ export function PluginRuntimeView({
                 return <span className={`status-pill ${st.className}`}>{st.label}</span>;
               })()}
             </div>
-            <p className="mt-1 font-mono text-[11px] text-[var(--ink-muted)]">
+            <p className="mt-1 font-mono text-[11px] text-ink-muted">
               入口：{runtimePlugin.runtime.entry} · 能力：[{runtimePlugin.runtime.capabilities.join(', ')}]
             </p>
-            <div className="mt-1.5 flex flex-wrap gap-2 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+            <div className="mt-1.5 flex flex-wrap gap-2 font-mono text-[10.5px] text-ink-secondary">
               {runtimePlugin.runtimeState?.wsBasePath && (
                 <span className="status-pill">WS: {runtimePlugin.runtimeState.wsBasePath}</span>
               )}
@@ -78,8 +78,8 @@ export function PluginRuntimeView({
             </div>
             {runtimePlugin.runtimeState?.wsBasePath && (
               ingress?.running && ingress.listeningPort ? (
-                <div className="mt-2 grid gap-1 text-[11px] text-[var(--ink-secondary)]">
-                  <span className="font-medium text-[var(--ink-primary)]">
+                <div className="mt-2 grid gap-1 text-[11px] text-ink-secondary">
+                  <span className="font-medium text-ink-primary">
                     外部反向 WS 地址（可点击复制）：
                   </span>
                   <div className="flex flex-wrap gap-1.5">
@@ -95,24 +95,24 @@ export function PluginRuntimeView({
                         <button
                           key={host}
                           type="button"
-                          className="status-pill cursor-pointer font-mono text-[10.5px] hover:border-[var(--accent)]"
+                          className="status-pill cursor-pointer border border-transparent font-mono text-[10.5px] hover:border-brand"
                           onClick={() => onCopyUrl(wsUrl)}
                           title="点击复制反向 WS 地址"
                         >
                           <span>{wsUrl}</span>
-                          {isCopied ? <Check size={11} className="text-emerald-600 dark:text-emerald-400" /> : <Copy size={11} />}
+                          {isCopied ? <Check size={11} className="text-good" /> : <Copy size={11} />}
                         </button>
                       );
                     })}
                   </div>
                   {runtimePlugin.runtimeState?.httpBasePath && ingress.reachableHosts[0] && (
-                    <span className="font-mono text-[10.5px] text-[var(--ink-muted)]">
+                    <span className="font-mono text-[10.5px] text-ink-muted">
                       外部 HTTP：{formatExternalUrl('http', ingress.reachableHosts[0], ingress.listeningPort, runtimePlugin.runtimeState.httpBasePath)}/*
                     </span>
                   )}
                 </div>
               ) : (
-                <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
+                <p className="mt-1.5 text-[11px] text-ink-muted">
                   反向 WS 当前仅监听本机回环；如需局域网设备接入，请返回插件列表开启「插件外部入口」。
                 </p>
               )
@@ -140,7 +140,7 @@ export function PluginRuntimeView({
                 </button>
                 <button
                   type="button"
-                  className="btn-secondary px-2.5 py-1 text-[11.5px] text-[var(--danger)]"
+                  className="btn-secondary px-2.5 py-1 text-[11.5px] text-danger"
                   disabled={runtimeBusy}
                   onClick={() => onSaveRuntime(false)}
                 >
@@ -152,7 +152,7 @@ export function PluginRuntimeView({
         </div>
 
         {runtimePlugin.runtimeState?.lastError && (
-          <div className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger)]/10 px-3 py-2 text-[12px] text-[var(--danger)]">
+          <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-[12px] text-danger">
             {runtimePlugin.runtimeState.lastError}
           </div>
         )}
@@ -171,12 +171,12 @@ export function PluginRuntimeView({
             );
             return (
               <label key={field.key} className="grid gap-1 text-[12px]">
-                <span className="font-medium text-[var(--ink-primary)]">
+                <span className="font-medium text-ink-primary">
                   {field.label}
-                  {field.required && <span className="ml-1 text-[var(--danger)]">*</span>}
+                  {field.required && <span className="ml-1 text-danger">*</span>}
                 </span>
                 {field.description && (
-                  <span className="text-[11px] text-[var(--ink-muted)]">{field.description}</span>
+                  <span className="text-[11px] text-ink-muted">{field.description}</span>
                 )}
                 {field.type === 'boolean' ? (
                   <div className="flex items-center gap-2">
@@ -187,7 +187,7 @@ export function PluginRuntimeView({
                         setRuntimeDraft((prev) => ({ ...prev, [field.key]: e.target.checked }))
                       }
                     />
-                    <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                    <span className="text-[11.5px] text-ink-secondary">
                       {rawValue ? '已开启' : '已关闭'}
                     </span>
                   </div>
@@ -233,7 +233,7 @@ export function PluginRuntimeView({
                         }
                       />
                       {isSecretSet && (
-                        <label className="flex items-center gap-1 text-[11px] text-[var(--danger)]">
+                        <label className="flex items-center gap-1 text-[11px] text-danger">
                           <input
                             type="checkbox"
                             checked={Boolean(runtimeClearSecrets[field.key])}
@@ -276,7 +276,7 @@ export function PluginRuntimeView({
             );
           })}
 
-          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11.5px] text-[var(--ink-primary)]">
+          <div className="rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-[11.5px] text-ink-primary">
             安全提示：此插件为同进程 Node ESM 插件，启用后将在 l2y 主服务进程内运行并拥有其声明的能力。请仅启用您完全信任的本地代码。
           </div>
 
@@ -302,7 +302,7 @@ export function PluginRuntimeView({
 
       <section className="settings-card grid gap-2">
         <div className="flex items-center justify-between gap-2">
-          <strong className="text-[12.5px] text-[var(--ink-primary)]">运行日志</strong>
+          <strong className="text-[12.5px] text-ink-primary">运行日志</strong>
           <button
             type="button"
             className="btn-secondary px-2 py-1 text-[11px]"
@@ -313,18 +313,18 @@ export function PluginRuntimeView({
           </button>
         </div>
         {runtimeLogs.length === 0 ? (
-          <p className="text-[11.5px] text-[var(--ink-muted)]">暂无日志</p>
+          <p className="text-[11.5px] text-ink-muted">暂无日志</p>
         ) : (
-          <div className="max-h-60 overflow-auto rounded-lg bg-[var(--bg-subtle)] p-2 font-mono text-[11px]">
+          <div className="max-h-60 overflow-auto rounded-lg bg-subtle p-2 font-mono text-[11px]">
             {runtimeLogs.map((entry) => (
               <div
                 key={entry.id}
                 className={`py-0.5 ${
                   entry.level === 'error'
-                    ? 'text-[var(--danger)]'
+                    ? 'text-danger'
                     : entry.level === 'warn'
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-[var(--ink-secondary)]'
+                      ? 'text-warn'
+                      : 'text-ink-secondary'
                 }`}
               >
                 [{new Date(entry.timestamp).toLocaleTimeString()}] [{entry.level}] {entry.message}

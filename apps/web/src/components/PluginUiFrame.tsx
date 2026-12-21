@@ -256,7 +256,7 @@ export function PluginUiFrame({
       sandbox="allow-scripts allow-forms"
       src={iframeSrc}
       title={plugin.runtime?.ui?.title || `${plugin.name} 控制台`}
-      className="plugin-ui-iframe"
+      className="block size-full border-0 bg-canvas"
       referrerPolicy="no-referrer"
     />
   );

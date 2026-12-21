@@ -51,7 +51,7 @@ export function PluginListItem({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <strong className="text-[13.5px] text-[var(--ink-primary)]">
+            <strong className="text-[13.5px] text-ink-primary">
               {plugin.name}
             </strong>
             <span className="status-pill">v{plugin.version}</span>
@@ -65,7 +65,7 @@ export function PluginListItem({
             {hasDeclarative && (
               plugin.activatedInWorkspace ? (
                 hasConflicts ? (
-                  <span className="status-pill text-[var(--danger)]">存在冲突已暂停</span>
+                  <span className="status-pill text-danger">存在冲突已暂停</span>
                 ) : (
                   <span className="status-pill">当前工作区已启用</span>
                 )
@@ -82,15 +82,15 @@ export function PluginListItem({
             )}
           </div>
           {plugin.description && (
-            <p className="mt-1 text-[12px] text-[var(--ink-secondary)]">
+            <p className="mt-1 text-[12px] text-ink-secondary">
               {plugin.description}
             </p>
           )}
           {plugin.runtimeState?.wsBasePath && (
-            <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[10.5px] text-[var(--ink-muted)]">
+            <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[10.5px] text-ink-muted">
               <span className="status-pill">WS: {plugin.runtimeState.wsBasePath}</span>
               {plugin.runtimeState.meta.connected === true && (
-                <span className="status-pill text-emerald-600 dark:text-emerald-400">
+                <span className="status-pill text-good">
                   已连接
                   {plugin.runtimeState.meta.selfId ? ` · QQ ${String(plugin.runtimeState.meta.selfId)}` : ''}
                 </span>
@@ -101,7 +101,7 @@ export function PluginListItem({
             {plugin.skills.map((skill) => (
               <code
                 key={skill.id}
-                className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-ink)]"
+                className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand-ink"
                 title={skill.description || skill.name}
               >
                 /{skill.slug}
@@ -110,7 +110,7 @@ export function PluginListItem({
             {plugin.agents.map((agent) => (
               <code
                 key={agent.id}
-                className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-primary)]"
+                className="rounded bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-primary"
                 title={agent.description || agent.name}
               >
                 @{agent.slug}
@@ -129,7 +129,7 @@ export function PluginListItem({
               </span>
             ))}
           </div>
-          <p className="mt-1.5 font-mono text-[10.5px] text-[var(--ink-muted)]">
+          <p className="mt-1.5 font-mono text-[10.5px] text-ink-muted">
             摘要 {plugin.digest.slice(0, 12)}… · 源目录：{plugin.sourceDir}
           </p>
           <ConflictBanner conflicts={plugin.conflicts} />
@@ -195,7 +195,7 @@ export function PluginListItem({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                className="btn-secondary px-2 py-1 text-[11px] text-[var(--danger)]"
+                className="btn-secondary px-2 py-1 text-[11px] text-danger"
                 disabled={busy}
                 onClick={() => onConfirmUninstall(plugin)}
               >
@@ -212,7 +212,7 @@ export function PluginListItem({
           ) : (
             <button
               type="button"
-              className="icon-btn text-[var(--danger)]"
+              className="icon-btn text-danger"
               title="卸载插件"
               aria-label={`卸载插件 ${plugin.name}`}
               disabled={busy}

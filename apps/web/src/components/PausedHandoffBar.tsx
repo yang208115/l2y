@@ -47,24 +47,33 @@ export function PausedHandoffBar({
   const isStagnation = first.reason === 'stagnation';
 
   return (
-    <div className="handoff-bar" role="region" aria-label="已暂停的 Agent 接力">
-      <div className="handoff-bar-info">
-        <span className="handoff-status-badge" data-reason={first.reason}>
+    <div
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-[color-mix(in_srgb,var(--warn-soft)_55%,var(--bg-surface))] px-[22px] py-2 text-[12.5px]"
+      role="region"
+      aria-label="已暂停的 Agent 接力"
+    >
+      <div className="flex min-w-0 flex-[1_1_320px] flex-wrap items-center gap-2">
+        <span
+          className="inline-flex items-center gap-[5px] rounded-full bg-warn-soft px-[9px] py-[3px] text-[11.5px] font-semibold text-warn"
+          data-reason={first.reason}
+        >
           <Pause size={12} aria-hidden="true" />
           <span>{isStagnation ? '接力已自动刹车' : '接力已暂停'}</span>
         </span>
-        <span className="handoff-bar-route">
+        <span className="inline-flex items-center gap-1 font-semibold text-ink-primary">
           @{AGENT_SHORT_LABELS[first.handoff.sourceAgent]}
           <ArrowRight size={12} aria-hidden="true" />
           @{AGENT_SHORT_LABELS[first.handoff.targetAgent]}
           {pausedHandoffs.length > 1 ? ` (+${pausedHandoffs.length - 1})` : ''}
         </span>
-        <span className="handoff-bar-reason">原因：{formatPausedHandoffReason(first.reason)}</span>
+        <span className="text-[12px] text-ink-secondary">
+          原因：{formatPausedHandoffReason(first.reason)}
+        </span>
       </div>
-      <div className="handoff-bar-actions">
+      <div className="flex flex-wrap items-center gap-[6px]">
         <button
           type="button"
-          className="btn-primary handoff-btn-sm"
+          className="btn-primary min-h-7 px-[10px] py-1 text-[12px]"
           disabled={blocked}
           title={
             busy || queuedCount > 0
@@ -78,7 +87,7 @@ export function PausedHandoffBar({
         </button>
         <button
           type="button"
-          className="btn-secondary handoff-btn-sm"
+          className="btn-secondary min-h-7 px-[10px] py-1 text-[12px]"
           disabled={acting}
           onClick={() => onDiscard(first.handoff.sourceTaskId)}
         >

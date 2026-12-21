@@ -1,23 +1,86 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 @import "./styles/01-tokens-base.css";
-@import "./styles/02-shell-sidebar.css";
-@import "./styles/03-header-timeline.css";
-@import "./styles/04-turn-jump-rail.css";
-@import "./styles/05-traces-and-plans.css";
-@import "./styles/06-question-and-markdown.css";
-@import "./styles/07-approval-composer.css";
-@import "./styles/08-btw-and-pickers.css";
-@import "./styles/09-agy-usage-and-actions.css";
-@import "./styles/10-modals-and-settings.css";
-@import "./styles/11-settings-panels.css";
-@import "./styles/12-siwc-dir-responsive.css";
-@import "./styles/13-pets-overlay.css";
-@import "./styles/14-session-and-handoff.css";
-@import "./styles/15-workbench-shell.css";
-@import "./styles/16-workbench-artifacts-review.css";
-@import "./styles/17-workbench-files-hljs.css";
-@import "./styles/18-workbench-terminal.css";
-@import "./styles/19-context-and-speed.css";
-@import "./styles/20-plugin-console.css";
-@import "./styles/21-side-question.css";
-@import "./styles/22-teamwork.css";
+@import "./styles/primitives.css" layer(components);
+@import "./styles/markdown.css" layer(components);
+@import "./styles/workbench-special.css" layer(components);
+@import "./styles/pets-effects.css" layer(components);
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  /* shadcn standard semantic tokens mapped to l2y light-dark() vars */
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--ink-primary);
+  --color-card: var(--bg-surface);
+  --color-card-foreground: var(--ink-primary);
+  --color-popover: var(--bg-surface);
+  --color-popover-foreground: var(--ink-primary);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--on-accent);
+  --color-secondary: var(--bg-subtle);
+  --color-secondary-foreground: var(--ink-primary);
+  --color-muted: var(--bg-subtle);
+  --color-muted-foreground: var(--ink-muted);
+  --color-accent: var(--bg-hover);
+  --color-accent-foreground: var(--ink-primary);
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: var(--on-accent);
+  --color-border: var(--border-subtle);
+  --color-input: var(--border-strong);
+  --color-ring: var(--accent);
+  --color-sidebar: var(--bg-rail);
+  --color-sidebar-foreground: var(--ink-primary);
+  --color-sidebar-primary: var(--accent);
+  --color-sidebar-primary-foreground: var(--on-accent);
+  --color-sidebar-accent: var(--bg-hover);
+  --color-sidebar-accent-foreground: var(--ink-primary);
+  --color-sidebar-border: var(--border-subtle);
+  --color-sidebar-ring: var(--accent);
+
+  /* l2y domain color tokens */
+  --color-canvas: var(--bg-canvas);
+  --color-rail: var(--bg-rail);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-hover: var(--bg-hover);
+  --color-user-surface: var(--bg-user);
+  --color-ink-primary: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-border-strong: var(--border-strong);
+  --color-brand: var(--accent);
+  --color-brand-strong: var(--accent-strong);
+  --color-brand-soft: var(--accent-soft);
+  --color-brand-ink: var(--accent-ink);
+  --color-on-brand: var(--on-accent);
+  --color-codex: var(--codex);
+  --color-codex-soft: var(--codex-soft);
+  --color-agy: var(--agy);
+  --color-agy-soft: var(--agy-soft);
+  --color-good: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-border: var(--warn-border);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-add-ink: var(--diff-add-ink);
+  --color-diff-del-bg: var(--diff-del-bg);
+  --color-diff-del-ink: var(--diff-del-ink);
+  --color-diff-hunk-bg: var(--diff-hunk-bg);
+  --color-diff-hunk-ink: var(--diff-hunk-ink);
+
+  /* Radius, typography & elevation */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --font-heading: var(--font-sans);
+  --font-sans: 'Plus Jakarta Sans', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
+  --shadow-l2y-composer: var(--shadow-composer);
+  --shadow-l2y-dialog: var(--shadow-dialog);
+}

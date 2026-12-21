@@ -195,8 +195,8 @@ export function SessionSettingsModal({
         ) : undefined
       }
     >
-      <div className="session-settings-body">
-        <div className="settings-section-list">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-1 pr-1 pb-6 pl-0">
+        <div className="flex flex-col">
           <ExternalSessionsSection
             room={room}
             stats={stats}

@@ -234,9 +234,9 @@ export function RoomShareModal({
     >
       <div className="flex flex-col gap-4">
         {!publicBaseUrl && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[12.5px] text-[var(--ink-secondary)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-strong bg-subtle px-3 py-2.5 text-[12.5px] text-ink-secondary">
             <span className="flex items-center gap-2">
-              <AlertTriangle size={14} className="shrink-0 text-[var(--accent)]" />
+              <AlertTriangle size={14} className="shrink-0 text-brand" />
               <span>尚未配置分享公网反代域名，当前生成的链接仅本机可访问。</span>
             </span>
             <button
@@ -253,27 +253,27 @@ export function RoomShareModal({
         )}
 
         {error && (
-          <div role="alert" className="rounded-lg border border-[var(--danger,#c0392b)]/30 bg-[var(--danger,#c0392b)]/10 px-3 py-2 text-[12.5px]">
+          <div role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px]">
             {error}
           </div>
         )}
 
         {loading ? (
-          <div className="py-8 text-center text-[13px] text-[var(--ink-muted)]">正在加载分享配置...</div>
+          <div className="py-8 text-center text-[13px] text-ink-muted">正在加载分享配置...</div>
         ) : activeShare ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-subtle p-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <Globe size={15} className="shrink-0 text-[var(--external,#1d6f6a)]" />
-                  <span className="truncate text-[14px] font-semibold text-[var(--ink-primary)]">
+                  <Globe size={15} className="shrink-0 text-[light-dark(#1d6f6a,#58bfb7)]" />
+                  <span className="truncate text-[14px] font-semibold text-ink-primary">
                     {activeShare.title}
                   </span>
                   <span className="agent-tag" data-agent="external">
                     {activeShare.status === 'active' ? '进行中' : '已暂停'}
                   </span>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-[var(--ink-muted)]">
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-ink-muted">
                   <span>{activeShare.permission === 'collaborate' ? '可上传与发言' : '只读'}</span>
                   <span>·</span>
                   <span>
@@ -299,8 +299,8 @@ export function RoomShareModal({
             </div>
 
             {activeShare.wakePaused && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3 py-2.5 text-[12.5px]">
-                <span className="text-[var(--ink-primary)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand/40 bg-brand-soft px-3 py-2.5 text-[12.5px]">
+                <span className="text-ink-primary">
                   外部协作连续自动唤醒已达上限并暂停（消息仍可正常发送）。
                 </span>
                 <button
@@ -341,12 +341,12 @@ export function RoomShareModal({
               </button>
             </div>
 
-            <div className="flex flex-col gap-2 rounded-xl border border-[var(--border-subtle)] p-3">
-              <label className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
+            <div className="flex flex-col gap-2 rounded-xl border border-border p-3">
+              <label className="text-[12.5px] font-medium text-ink-secondary">
                 任务背景与交付说明（外部 AI 读取 /agent 时可见）
               </label>
               <textarea
-                className="input min-h-[76px] resize-y text-[13px]"
+                className="min-h-[76px] w-full resize-y rounded-[9px] border border-border-strong bg-canvas px-[11px] py-2 text-[13px] text-ink-primary focus:border-brand focus:bg-surface focus:outline-none max-md:text-[16px]"
                 value={editBackground}
                 maxLength={2000}
                 placeholder="例如：请生成一个低多边形飞船 .glb 模型并上传，完成后 @personal 帮我导入检查"
@@ -363,13 +363,13 @@ export function RoomShareModal({
                     />
                     <span>允许 @ 自动唤醒 Agent</span>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
+                  <label className="inline-flex items-center gap-1.5 text-ink-muted">
                     <span>连续上限</span>
                     <input
                       type="number"
                       min={0}
                       max={100}
-                      className="input h-7 w-16 px-2 text-[12px]"
+                      className="settings-number-input !h-7 !w-16 !px-2 !text-[12px]"
                       value={editMaxTurns}
                       onChange={(e) => setEditMaxTurns(Number(e.target.value))}
                     />
@@ -392,11 +392,11 @@ export function RoomShareModal({
             </div>
 
             <div className="flex flex-col gap-2">
-              <div className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
+              <div className="text-[12.5px] font-medium text-ink-secondary">
                 已加入的外部协作者（{activeGuests.length}）
               </div>
               {activeGuests.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-3 text-[12.5px] text-[var(--ink-muted)]">
+                <div className="rounded-lg border border-dashed border-border px-3 py-3 text-[12.5px] text-ink-muted">
                   暂时还没有外部 AI 或访客加入。复制上方说明发给 Gemini 任务模式或访客即可接入。
                 </div>
               ) : (
@@ -404,21 +404,21 @@ export function RoomShareModal({
                   {activeGuests.map((guest) => (
                     <div
                       key={guest.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[12.5px]"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-subtle px-3 py-2 text-[12.5px]"
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold text-[var(--ink-primary)]">@{guest.name}</span>
+                          <span className="font-semibold text-ink-primary">@{guest.name}</span>
                           <span className="agent-tag" data-agent="external">
                             {guest.kind === 'ai' ? 'AI' : '访客'}
                           </span>
                           {(guest.model || guest.tool) && (
-                            <span className="text-[11.5px] text-[var(--ink-muted)]">
+                            <span className="text-[11.5px] text-ink-muted">
                               {[guest.tool, guest.model].filter(Boolean).join(' / ')}
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                        <div className="mt-0.5 text-[11.5px] text-ink-muted">
                           最近活跃：{formatRelativeTime(guest.lastSeenAt)} · 已读 #{guest.readSeq}
                         </div>
                       </div>
@@ -438,7 +438,7 @@ export function RoomShareModal({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
               <button
                 type="button"
                 className="btn-secondary"
@@ -455,7 +455,7 @@ export function RoomShareModal({
 
               {confirmRevoke ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-[12px] text-[var(--ink-muted)]">撤回后所有链接立即失效</span>
+                  <span className="text-[12px] text-ink-muted">撤回后所有链接立即失效</span>
                   <button
                     type="button"
                     className="btn-secondary px-2.5 py-1 text-[12px]"
@@ -489,10 +489,10 @@ export function RoomShareModal({
         ) : (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
-              <label className="text-[12.5px] font-medium text-[var(--ink-secondary)]">分享标题</label>
+              <label className="text-[12.5px] font-medium text-ink-secondary">分享标题</label>
               <input
                 type="text"
-                className="input text-[13px]"
+                className="settings-text-input"
                 maxLength={120}
                 value={createTitle}
                 onChange={(e) => setCreateTitle(e.target.value)}
@@ -500,11 +500,11 @@ export function RoomShareModal({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
+              <label className="text-[12.5px] font-medium text-ink-secondary">
                 任务背景说明（可选，外部 AI 打开 /agent 时可见）
               </label>
               <textarea
-                className="input min-h-[84px] resize-y text-[13px]"
+                className="min-h-[84px] w-full resize-y rounded-[9px] border border-border-strong bg-canvas px-[11px] py-2 text-[13px] text-ink-primary focus:border-brand focus:bg-surface focus:outline-none max-md:text-[16px]"
                 maxLength={2000}
                 placeholder="写清需要外部 AI 完成的交付内容、格式（如 .glb）和完成后要 @ 哪个本地 Agent"
                 value={createBackground}
@@ -513,10 +513,10 @@ export function RoomShareModal({
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="flex flex-col gap-1 text-[12.5px] text-[var(--ink-secondary)]">
+              <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
                 <span>权限</span>
                 <select
-                  className="input text-[13px]"
+                  className="settings-inline-select"
                   value={createPermission}
                   onChange={(e) => setCreatePermission(e.target.value as 'collaborate' | 'view')}
                 >
@@ -525,10 +525,10 @@ export function RoomShareModal({
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1 text-[12.5px] text-[var(--ink-secondary)]">
+              <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
                 <span>有效期</span>
                 <select
-                  className="input text-[13px]"
+                  className="settings-inline-select"
                   value={createDays}
                   onChange={(e) => setCreateDays(Number(e.target.value))}
                 >
@@ -539,20 +539,20 @@ export function RoomShareModal({
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1 text-[12.5px] text-[var(--ink-secondary)]">
+              <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
                 <span>连续自动唤醒上限</span>
                 <input
                   type="number"
                   min={0}
                   max={100}
-                  className="input text-[13px]"
+                  className="settings-number-input"
                   value={createMaxTurns}
                   onChange={(e) => setCreateMaxTurns(Number(e.target.value))}
                 />
               </label>
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-[var(--ink-primary)]">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-ink-primary">
               <input
                 type="checkbox"
                 checked={createAllowWake}
@@ -561,7 +561,7 @@ export function RoomShareModal({
               <span>允许外部 AI 直接 @ 唤醒房间内的本地 Agent（受本机审批 / AI Guard 保护）</span>
             </label>
 
-            <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex justify-end gap-2 border-t border-border pt-3">
               <button type="button" className="btn-secondary" onClick={onClose}>
                 取消
               </button>

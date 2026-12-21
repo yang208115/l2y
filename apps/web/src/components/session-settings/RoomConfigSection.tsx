@@ -74,9 +74,15 @@ export function RoomConfigSection({
         </p>
       )}
 
-      <div className="session-config-list">
-        <form className="session-config-item" onSubmit={onSaveTitle}>
-          <label htmlFor={titleInputId} className="session-config-label">
+      <div className="overflow-hidden rounded-[10px] border border-border bg-canvas">
+        <form
+          className="flex items-center gap-[14px] px-[14px] py-[11px] max-[639px]:flex-col max-[639px]:items-stretch max-[639px]:gap-[7px]"
+          onSubmit={onSaveTitle}
+        >
+          <label
+            htmlFor={titleInputId}
+            className="w-24 shrink-0 text-[12.5px] font-[550] text-ink-secondary max-[639px]:w-auto"
+          >
             会话标题
           </label>
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -101,11 +107,13 @@ export function RoomConfigSection({
           </div>
         </form>
 
-        <div className="session-config-item">
-          <span className="session-config-label">工作区目录</span>
+        <div className="flex items-center gap-[14px] border-t border-border px-[14px] py-[11px] max-[639px]:flex-col max-[639px]:items-stretch max-[639px]:gap-[7px]">
+          <span className="w-24 shrink-0 text-[12.5px] font-[550] text-ink-secondary max-[639px]:w-auto">
+            工作区目录
+          </span>
           <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
             <span
-              className="min-w-0 truncate font-mono text-[12.5px] text-[var(--ink-secondary)]"
+              className="min-w-0 truncate font-mono text-[12.5px] text-ink-secondary"
               title={workspacePath || '未绑定'}
             >
               {workspacePath || '未绑定（纯对话模式）'}
@@ -124,8 +132,11 @@ export function RoomConfigSection({
           </div>
         </div>
 
-        <div className="session-config-item">
-          <label htmlFor={personaSelectId} className="session-config-label">
+        <div className="flex items-center gap-[14px] border-t border-border px-[14px] py-[11px] max-[639px]:flex-col max-[639px]:items-stretch max-[639px]:gap-[7px]">
+          <label
+            htmlFor={personaSelectId}
+            className="w-24 shrink-0 text-[12.5px] font-[550] text-ink-secondary max-[639px]:w-auto"
+          >
             默认人设
           </label>
           <div className="min-w-0 flex-1">
@@ -144,8 +155,10 @@ export function RoomConfigSection({
           </div>
         </div>
 
-        <div className="session-config-item">
-          <span className="session-config-label">启用协作者</span>
+        <div className="flex items-center gap-[14px] border-t border-border px-[14px] py-[11px] max-[639px]:flex-col max-[639px]:items-stretch max-[639px]:gap-[7px]">
+          <span className="w-24 shrink-0 text-[12.5px] font-[550] text-ink-secondary max-[639px]:w-auto">
+            启用协作者
+          </span>
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2">
               {ALL_AGENTS.map((agent) => {
@@ -155,7 +168,7 @@ export function RoomConfigSection({
                   <button
                     key={agent}
                     type="button"
-                    className="session-participant-pill"
+                    className="h-[30px] gap-[6px] rounded-[8px] border border-border bg-surface px-[10px] text-[12px] font-[550] text-ink-muted hover:not-disabled:border-border-strong hover:not-disabled:text-ink-primary aria-pressed:border-[color-mix(in_srgb,var(--accent)_42%,var(--border-subtle))] aria-pressed:bg-brand-soft aria-pressed:text-brand-ink"
                     aria-pressed={enabled}
                     disabled={!room || savingParticipants || isLast}
                     title={
@@ -169,24 +182,30 @@ export function RoomConfigSection({
                     }
                     onClick={() => onToggleParticipant(agent)}
                   >
-                    <span className="collab-dot" data-agent={agent} aria-hidden="true" />
+                    <span
+                      className="size-[7px] rounded-full data-[agent=agy]:bg-agy data-[agent=codex]:bg-codex data-[agent=personal]:bg-brand"
+                      data-agent={agent}
+                      aria-hidden="true"
+                    />
                     <span>{AGENT_LABELS[agent]}</span>
                   </button>
                 );
               })}
             </div>
             {!room && (
-              <span className="text-[11.5px] text-[var(--ink-muted)]">
+              <span className="text-[11.5px] text-ink-muted">
                 发送首条消息创建会话后可自定义启用哪些协作者。
               </span>
             )}
           </div>
         </div>
 
-        <div className="session-config-item">
-          <span className="session-config-label">工具审批策略</span>
+        <div className="flex items-center gap-[14px] border-t border-border px-[14px] py-[11px] max-[639px]:flex-col max-[639px]:items-stretch max-[639px]:gap-[7px]">
+          <span className="w-24 shrink-0 text-[12.5px] font-[550] text-ink-secondary max-[639px]:w-auto">
+            工具审批策略
+          </span>
           <div className="flex min-w-0 flex-1 flex-col gap-2">
-            <span className="text-[12.5px] text-[var(--ink-muted)]">
+            <span className="text-[12.5px] text-ink-muted">
               {workspacePath
                 ? approvalMode === 'auto'
                   ? '自动批准：当前会话的所有工具调用将直接放行'
@@ -208,7 +227,7 @@ export function RoomConfigSection({
                   <button
                     key={value}
                     type="button"
-                    className="auto-approve-chip approval-mode-segment shrink-0"
+                    className="h-[30px] shrink-0 gap-[6px] rounded-[8px] border border-transparent bg-subtle px-[10px] text-[12px] font-[550] whitespace-nowrap text-ink-secondary hover:not-disabled:bg-hover hover:not-disabled:text-ink-primary aria-[pressed=false]:border-transparent aria-[pressed=false]:bg-subtle aria-[pressed=false]:text-ink-secondary aria-[pressed=false]:hover:not-disabled:bg-hover aria-[pressed=false]:hover:not-disabled:text-ink-primary aria-pressed:data-[mode=ai_guard]:border-[color-mix(in_srgb,var(--accent)_32%,transparent)] aria-pressed:data-[mode=ai_guard]:bg-brand-soft aria-pressed:data-[mode=ai_guard]:text-brand-ink aria-pressed:data-[mode=ai_guard]:hover:not-disabled:bg-[color-mix(in_srgb,var(--accent)_16%,var(--accent-soft))] aria-pressed:data-[mode=auto]:border-warn-border aria-pressed:data-[mode=auto]:bg-warn-soft aria-pressed:data-[mode=auto]:text-warn aria-pressed:data-[mode=auto]:hover:not-disabled:bg-[color-mix(in_srgb,var(--warn)_18%,var(--warn-soft))] aria-pressed:data-[mode=manual]:border-transparent aria-pressed:data-[mode=manual]:bg-subtle aria-pressed:data-[mode=manual]:text-ink-secondary aria-pressed:data-[mode=manual]:hover:not-disabled:bg-hover aria-pressed:data-[mode=manual]:hover:not-disabled:text-ink-primary"
                     data-mode={value}
                     aria-pressed={active}
                     disabled={!workspacePath || togglingAuto}
@@ -224,10 +243,15 @@ export function RoomConfigSection({
         </div>
 
         {room && (
-          <div className="session-config-item">
-            <span className="session-config-label">内部房间 ID</span>
+          <div className="flex items-center gap-[14px] border-t border-border px-[14px] py-[11px] max-[639px]:flex-col max-[639px]:items-stretch max-[639px]:gap-[7px]">
+            <span className="w-24 shrink-0 text-[12.5px] font-[550] text-ink-secondary max-[639px]:w-auto">
+              内部房间 ID
+            </span>
             <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
-              <code id={roomIdDom} className="session-id-inline">
+              <code
+                id={roomIdDom}
+                className="text-[12px] text-ink-primary select-all [overflow-wrap:anywhere]"
+              >
                 {room.id}
               </code>
               <CopyButton targetId={roomIdDom} ariaLabel="复制内部房间 ID" />

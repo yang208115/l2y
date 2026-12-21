@@ -142,7 +142,7 @@ export function ProviderModelFields({
 
       {providerDraft === 'chatgpt-oauth' ? (
         siwcStatus && (!siwcStatus.connected || !siwcStatus.sharingEnabled) ? (
-          <p className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] text-[var(--ink-primary)]">
+          <p className="rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-[12.5px] text-ink-primary">
             尚未完成 ChatGPT 订阅授权，请先切换到「接口与模型」标签页点击 Continue with ChatGPT 登录。
           </p>
         ) : siwcError ? (

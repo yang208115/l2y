@@ -1,15 +1,14 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useRef,
   useState,
-  type ButtonHTMLAttributes,
-  type CSSProperties,
 } from 'react';
 import type { AgentContextAnalysis, AgentKind, RoomContextAnalysis } from '@l2y/shared';
 import { getRoomContext, previewDraftContext } from '../api/client.js';
 import { formatContextPercent, formatContextTokens } from '../format.js';
+import { cn } from '@/lib/utils';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ContextBreakdownCard } from './ContextBreakdownCard.js';
 
 interface ContextUsagePopoverProps {
@@ -21,9 +20,6 @@ interface ContextUsagePopoverProps {
   refreshSeq: number;
   onOpenSessionStats?: () => void;
 }
-
-const SUPPORTS_POPOVER =
-  typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
 
 const RING_RADIUS = 6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -37,13 +33,6 @@ export function ContextUsagePopover({
   refreshSeq,
   onOpenSessionStats,
 }: ContextUsagePopoverProps) {
-  const rawId = useId();
-  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const popoverId = `ctx-popover-${safeId}`;
-  const anchorName = `--ctx-trigger-${safeId}`;
-
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
   const reqSeqRef = useRef(0);
   const lastFetchAtRef = useRef(0);
 
@@ -112,53 +101,6 @@ export function ContextUsagePopover({
     return () => window.clearTimeout(timer);
   }, [refreshSeq, fetchContext]);
 
-  // Sync open state with native Popover API toggle events
-  useEffect(() => {
-    if (!SUPPORTS_POPOVER) return;
-    const el = popoverRef.current;
-    if (!el) return;
-    const onToggle = (event: Event) => {
-      const toggleEvent = event as ToggleEvent;
-      const isNowOpen = toggleEvent.newState === 'open';
-      setOpen(isNowOpen);
-      if (isNowOpen) {
-        void fetchContext();
-      }
-    };
-    el.addEventListener('toggle', onToggle);
-    return () => el.removeEventListener('toggle', onToggle);
-  }, [fetchContext]);
-
-  // Fallback outside click / Escape close when native popover is unsupported
-  useEffect(() => {
-    if (SUPPORTS_POPOVER || !open) return;
-    const handlePointerDown = (event: globalThis.PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
-
-  function closePopover() {
-    if (SUPPORTS_POPOVER) {
-      const el = popoverRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
-      el?.hidePopover?.();
-    } else {
-      setOpen(false);
-    }
-  }
-
   const activeAnalysis: AgentContextAnalysis | null = roomId
     ? (roomContext?.agents[activeAgent] ?? null)
     : activeAgent === 'personal'
@@ -205,93 +147,51 @@ export function ContextUsagePopover({
       : `@${activeAgent} 上下文已使用 ${formatContextTokens(activeAnalysis.usedTokens)} tokens`
     : `查看 @${activeAgent} 上下文占用分析`;
 
-  const nativeTriggerAttrs = SUPPORTS_POPOVER
-    ? ({ popoverTarget: popoverId } as ButtonHTMLAttributes<HTMLButtonElement>)
-    : {};
-
-  const triggerStyle = SUPPORTS_POPOVER
-    ? ({ anchorName } as CSSProperties)
-    : undefined;
-
-  const popoverStyle = SUPPORTS_POPOVER
-    ? ({ positionAnchor: anchorName } as CSSProperties)
-    : undefined;
-
-  const cardNode = (
-    <ContextBreakdownCard
-      analysis={displayedAnalysis}
-      allAgents={roomId ? roomContext?.agents : undefined}
-      participants={participants}
-      selectedAgent={viewAgent}
-      onSelectAgent={setViewAgent}
-      loading={loading}
-      error={error}
-      onRefresh={() => void fetchContext()}
-      onOpenSessionStats={
-        onOpenSessionStats
-          ? () => {
-              closePopover();
-              onOpenSessionStats();
-            }
-          : undefined
-      }
-    />
-  );
-
   return (
-    <div ref={wrapRef} className="context-popover-wrap">
-      {SUPPORTS_POPOVER ? (
-        <div
-          ref={popoverRef}
-          id={popoverId}
-          {...({ popover: 'auto' } as Record<string, string>)}
-          className="context-popover"
-          style={popoverStyle}
-          aria-label="上下文占用分析"
-        >
-          {cardNode}
-        </div>
-      ) : (
-        open && (
-          <div className="context-popover context-popover-fallback" role="region" aria-label="上下文占用分析">
-            {cardNode}
-          </div>
-        )
-      )}
-
-      <button
-        type="button"
-        className="context-trigger-btn"
-        data-level={triggerLevel}
-        data-open={open ? 'true' : undefined}
-        aria-expanded={open}
-        aria-controls={SUPPORTS_POPOVER ? popoverId : undefined}
-        aria-label={triggerTitle}
-        title={triggerTitle}
-        style={triggerStyle}
-        onClick={
-          SUPPORTS_POPOVER
-            ? undefined
-            : () => {
-                setOpen((prev) => {
-                  const next = !prev;
-                  if (next) void fetchContext();
-                  return next;
-                });
-              }
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) void fetchContext();
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            className={cn(
+              'inline-flex h-7 items-center gap-[5px] rounded-[7px] bg-transparent px-2 text-[12px] font-[550] tabular-nums text-ink-secondary',
+              'hover:bg-subtle hover:text-ink-primary data-[open=true]:bg-subtle data-[open=true]:text-ink-primary',
+            )}
+            data-level={triggerLevel}
+            data-open={open ? 'true' : undefined}
+            aria-label={triggerTitle}
+            title={triggerTitle}
+          />
         }
-        {...nativeTriggerAttrs}
       >
         <svg
-          className="context-ring"
+          className="shrink-0"
           width="15"
           height="15"
           viewBox="0 0 16 16"
           aria-hidden="true"
         >
-          <circle className="context-ring-track" cx="8" cy="8" r={RING_RADIUS} />
           <circle
-            className="context-ring-fill"
+            className="fill-none stroke-[light-dark(rgba(43,35,25,0.16),rgba(255,255,255,0.16))] [stroke-width:2]"
+            cx="8"
+            cy="8"
+            r={RING_RADIUS}
+          />
+          <circle
+            className={cn(
+              'fill-none [stroke-linecap:round] [stroke-width:2] transition-[stroke-dashoffset,stroke] duration-200',
+              triggerLevel === 'warn'
+                ? 'stroke-warn'
+                : triggerLevel === 'danger'
+                  ? 'stroke-danger'
+                  : 'stroke-[light-dark(#52525b,#d4d4d8)]',
+            )}
             cx="8"
             cy="8"
             r={RING_RADIUS}
@@ -300,8 +200,43 @@ export function ContextUsagePopover({
             strokeDashoffset={strokeOffset}
           />
         </svg>
-        <span className="context-trigger-text">{triggerLabelText}</span>
-      </button>
-    </div>
+        <span
+          className={cn(
+            'leading-none',
+            triggerLevel === 'warn' && 'text-warn',
+            triggerLevel === 'danger' && 'text-danger',
+          )}
+        >
+          {triggerLabelText}
+        </span>
+      </PopoverTrigger>
+
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={10}
+        aria-label="上下文占用分析"
+        className="w-auto max-w-[calc(100vw-24px)] gap-0 rounded-none border-0 bg-transparent p-0 text-ink-primary shadow-none ring-0"
+      >
+        <ContextBreakdownCard
+          analysis={displayedAnalysis}
+          allAgents={roomId ? roomContext?.agents : undefined}
+          participants={participants}
+          selectedAgent={viewAgent}
+          onSelectAgent={setViewAgent}
+          loading={loading}
+          error={error}
+          onRefresh={() => void fetchContext()}
+          onOpenSessionStats={
+            onOpenSessionStats
+              ? () => {
+                  setOpen(false);
+                  onOpenSessionStats();
+                }
+              : undefined
+          }
+        />
+      </PopoverContent>
+    </Popover>
   );
 }

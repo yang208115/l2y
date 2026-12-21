@@ -32,6 +32,7 @@ function syncMeta(scheme: ColorScheme): void {
   if (meta) {
     meta.setAttribute('content', scheme);
   }
+  document.documentElement.classList.toggle('dark', scheme === 'dark');
 }
 
 function applyScheme(next: ColorScheme): void {

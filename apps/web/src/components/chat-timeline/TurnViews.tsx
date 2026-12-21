@@ -64,27 +64,39 @@ export function ExecutionProcessTrace({
   });
 
   return (
-    <details className="execution-process">
-      <summary>
+    <details
+      data-seg="process"
+      className="group/proc my-1.5 mb-3 text-[13px] [&::details-content]:overflow-clip [&::details-content]:[contain:layout] [&::details-content]:[interpolate-size:allow-keywords] [&:not([open])::details-content]:[block-size:0] motion-safe:[&::details-content]:transition-[block-size,content-visibility,display] motion-safe:[&::details-content]:duration-[220ms] motion-safe:[&::details-content]:ease-[ease] motion-safe:[&::details-content]:[transition-behavior:allow-discrete]"
+    >
+      <summary className="inline-flex list-none flex-wrap items-center gap-[7px] rounded-[9px] border border-border bg-subtle px-[11px] py-[5px] text-[12.5px] font-medium text-ink-secondary transition-[background-color,border-color,color] duration-[140ms] ease-[ease] hover:border-border-strong hover:bg-hover hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand [&::-webkit-details-marker]:hidden">
         <Layers size={14} aria-hidden="true" />
-        <span className="execution-process-title">执行过程</span>
+        <span className="font-[550] text-ink-primary">执行过程</span>
         {metaParts.length > 0 && (
-          <span className="execution-process-meta">{metaParts.join(' · ')}</span>
+          <span className="text-[12px] font-[450] text-ink-muted">{metaParts.join(' · ')}</span>
         )}
         {summary.hasToolError && (
-          <span className="execution-process-badge" data-error="true">
+          <span
+            className="inline-flex items-center rounded-full px-1.5 py-[1px] text-[11px] font-[550] data-[error=true]:bg-danger-soft data-[error=true]:text-danger"
+            data-error="true"
+          >
             含出错调用
           </span>
         )}
         {translating && (
-          <span className="trace-status-badge">
+          <span className="inline-flex items-center gap-1 rounded-full bg-subtle px-1.5 py-[1px] text-[11px] font-medium text-ink-muted">
             <Loader2 size={11} className="spin" aria-hidden="true" />
             <span>翻译中...</span>
           </span>
         )}
-        <ChevronRight size={14} className="chevron" aria-hidden="true" />
+        <ChevronRight
+          size={14}
+          className="transition-transform duration-[140ms] ease-[ease] group-open/proc:rotate-90"
+          aria-hidden="true"
+        />
       </summary>
-      <div className="execution-process-body">{children}</div>
+      <div className="mt-2 flex flex-col gap-2 rounded-[10px] border border-border border-l-[2.5px] border-l-border-strong bg-surface px-3.5 py-2.5 [&>*]:!m-0">
+        {children}
+      </div>
     </details>
   );
 }
@@ -251,7 +263,12 @@ export function TurnSegments({
     return (
       <div
         key={`m-${idx}`}
-        className={opts?.inProcess ? 'turn-text-segment is-process-report' : 'turn-text-segment'}
+        data-seg={opts?.inProcess ? undefined : 'text'}
+        className={
+          opts?.inProcess
+            ? 'm-0 rounded-[7px] border-l-2 border-l-border-strong bg-canvas px-2.5 py-1.5 text-[13px] text-ink-secondary [&_.markdown>*:first-child]:mt-0 [&_.markdown>*:last-child]:mb-0'
+            : '[.plan-exit-bar+&]:mt-0.5 [[data-seg=process]+&]:mt-1 [[data-seg=text]+&]:mt-2.5 [[data-seg=trace]+&]:mt-0.5 [&+.plan-exit-bar]:mt-2.5'
+        }
       >
         <MarkdownContent
           content={cleaned}
@@ -309,18 +326,22 @@ export function Author({
   }, [copied]);
 
   return (
-    <header className="author-bar">
+    <header className="mb-2.5 flex items-center gap-[9px]">
       <AgentAvatar agent={agent} persona={persona} size={28} />
-      <span className="author-name">{name}</span>
+      <span className="text-[14px] font-[650] text-ink-primary">{name}</span>
       <span className="agent-tag" data-agent={agent}>
         {agentLabel(agent)}
       </span>
-      <div className="author-actions">
-        {timestamp !== undefined && <span className="msg-time">{formatClockTime(timestamp)}</span>}
+      <div className="ml-auto inline-flex items-center gap-2">
+        {timestamp !== undefined && (
+          <span className="text-[11px] tabular-nums text-ink-muted opacity-0 transition-opacity duration-[140ms] ease-[ease] group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:inline-flex [@media(hover:none)]:opacity-100">
+            {formatClockTime(timestamp)}
+          </span>
+        )}
         {copyText && (
           <button
             type="button"
-            className="copy-msg-btn"
+            className="h-[26px] rounded-[6px] px-2 text-[11.5px] text-ink-muted opacity-0 hover:bg-subtle hover:text-ink-primary group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 data-[copied=true]:opacity-100 [@media(hover:none)]:inline-flex [@media(hover:none)]:opacity-100"
             data-copied={copied ? 'true' : 'false'}
             aria-label="复制消息"
             onClick={() => {
@@ -429,8 +450,11 @@ export function LiveAnswer({
   }
 
   return (
-    <article className="msg-row">
-      <div className="agent-turn" data-agent={draft.agent}>
+    <article className="group/msg text-[15px] leading-[1.72] [overflow-wrap:anywhere]">
+      <div
+        className="group/turn relative border-l-2 border-l-border pl-4 data-[agent=agy]:border-l-[color-mix(in_srgb,var(--agy)_48%,transparent)] data-[agent=codex]:border-l-[color-mix(in_srgb,var(--codex)_45%,transparent)] data-[agent=external]:border-l-[light-dark(color-mix(in_srgb,#1d6f6a_46%,transparent),color-mix(in_srgb,#58bfb7_52%,transparent))] data-[agent=personal]:border-l-[color-mix(in_srgb,var(--accent)_38%,transparent)]"
+        data-agent={draft.agent}
+      >
         <Author
           agent={draft.agent}
           name={draft.agent === 'personal' ? persona?.name ?? '个人助手' : agentLabel(draft.agent)}
@@ -472,11 +496,20 @@ export function LiveAnswer({
           />
         )}
         <StepsChecklist steps={draft.steps} />
-        <div className="elapsed-strip" data-phase={phase} role="status" aria-live="polite">
-          <span className="elapsed-pulse" data-phase={phase} aria-hidden="true" />
+        <div
+          className="mt-3 inline-flex items-center gap-2 rounded-full bg-subtle px-[11px] py-[5px] text-[12.5px] tabular-nums text-ink-secondary data-[phase=waiting_approval]:border data-[phase=waiting_approval]:border-warn-border data-[phase=waiting_approval]:bg-warn-soft data-[phase=waiting_approval]:text-warn"
+          data-phase={phase}
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            className="size-[7px] animate-pulse rounded-full bg-brand data-[phase=responding]:bg-good data-[phase=waiting_approval]:bg-warn"
+            data-phase={phase}
+            aria-hidden="true"
+          />
           <span>{phaseLabel}</span>
           <span>{seconds(now - draft.startedAt)}</span>
-          {liveDetail && <span className="muted truncate max-w-[340px]">{liveDetail}</span>}
+          {liveDetail && <span className="muted max-w-[340px] truncate">{liveDetail}</span>}
         </div>
       </div>
     </article>

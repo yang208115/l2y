@@ -81,12 +81,12 @@ export function SettingsSearch({
 
   if (matches.length === 0) {
     return (
-      <div className="settings-search-empty">
-        <SearchX size={28} className="text-[var(--ink-muted)]" />
-        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
+      <div className="flex flex-col items-center gap-2.5 px-4 py-10 text-center">
+        <SearchX size={28} className="text-ink-muted" />
+        <div className="text-[14px] font-semibold text-ink-primary">
           没有找到与「{query.trim()}」匹配的设置项
         </div>
-        <p className="max-w-md text-[12.5px] text-[var(--ink-muted)]">
+        <p className="max-w-md text-[12.5px] text-ink-muted">
           试试搜索设置名称、环境变量名、协作者或常用关键词：
         </p>
         <div className="flex flex-wrap justify-center gap-1.5">
@@ -94,7 +94,7 @@ export function SettingsSearch({
             <button
               key={chip}
               type="button"
-              className="recent-ws-chip"
+              className="h-[26px] max-w-[170px] rounded-full border border-border bg-canvas px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary"
               onClick={() => onQueryChange(chip)}
             >
               {chip}
@@ -226,30 +226,33 @@ export function SettingsSearch({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between text-[12px] text-[var(--ink-muted)]">
+      <div className="flex items-center justify-between text-[12px] text-ink-muted">
         <span>找到 {matches.length} 个相关设置</span>
         <span>按 Esc 清空搜索词</span>
       </div>
 
-      <div className="settings-section-list">
+      <div className="flex flex-col">
         {matches.map((entry) => {
           const inlineBody = entry.kind !== 'jump' ? renderInlineControl(entry) : null;
           const jumpSummary = entry.kind === 'jump' ? renderJumpSummary(entry) : undefined;
 
           return (
-            <section key={entry.id} className="settings-search-item">
+            <section
+              key={entry.id}
+              className="border-b border-border py-3.5 first:pt-0.5 last:border-b-0"
+            >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <div className="settings-search-breadcrumb">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-ink-muted">
                     <span>{entry.categoryLabel}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="text-[var(--ink-primary)]">{entry.title}</span>
+                    <span className="text-ink-primary">{entry.title}</span>
                   </div>
-                  <p className="mt-1 text-[12.5px] text-[var(--ink-muted)]">
+                  <p className="mt-1 text-[12.5px] text-ink-muted">
                     {entry.description}
                   </p>
                   {jumpSummary && (
-                    <p className="mt-1 text-[12px] font-medium text-[var(--ink-secondary)]">
+                    <p className="mt-1 text-[12px] font-medium text-ink-secondary">
                       {jumpSummary}
                     </p>
                   )}
@@ -260,7 +263,7 @@ export function SettingsSearch({
                   className={
                     entry.kind === 'jump'
                       ? 'btn-secondary shrink-0 px-2.5 py-1 text-[12px]'
-                      : 'settings-jump-link shrink-0'
+                      : 'h-[26px] shrink-0 gap-1 rounded-[7px] px-2 text-[12px] font-[550] text-brand-ink hover:bg-brand-soft'
                   }
                   onClick={() => onNavigate(entry.tab, entry.navigateOptions)}
                 >

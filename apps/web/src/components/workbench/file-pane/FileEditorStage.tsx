@@ -73,8 +73,12 @@ export function FileTopBar({
   onToggleTree,
 }: FileTopBarProps) {
   return (
-    <header className="wb-file-topbar">
-      <div className="wb-file-tabs" role="tablist" aria-label="Open files">
+    <header className="flex h-[35px] shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-chrome)_65%,var(--wb-bg))] ps-1.5 pe-2">
+      <div
+        className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        role="tablist"
+        aria-label="Open files"
+      >
         {openTabs.map((tab) => {
           const isSelected = tab.path === currentTab?.path;
           const tabDirty =
@@ -84,24 +88,31 @@ export function FileTopBar({
           return (
             <div
               key={tab.path}
-              className="wb-file-tab"
+              className="relative inline-flex shrink-0 items-center rounded-[6px] text-[var(--wb-muted)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink-secondary)] data-[active=true]:bg-[var(--wb-surface)] data-[active=true]:text-[var(--wb-ink)] data-[active=true]:shadow-[inset_0_-2px_0_var(--wb-focus-blue)]"
               data-active={isSelected ? 'true' : undefined}
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
-                className="wb-file-tab-main"
+                className="inline-flex h-[27px] items-center justify-center gap-1.5 rounded-[6px] ps-[9px] pe-[22px] text-[12.5px] font-medium text-inherit"
                 title={tab.absPath ?? tab.path}
                 onClick={() => onSelectTab(tab)}
               >
                 <FileTypeIcon name={tab.name} size={14} />
-                <span className="wb-file-tab-label">{tab.name}</span>
-                {tabDirty && <span className="wb-dirty-dot" aria-label="Unsaved changes" />}
+                <span className="max-w-[148px] overflow-hidden text-ellipsis whitespace-nowrap">
+                  {tab.name}
+                </span>
+                {tabDirty && (
+                  <span
+                    className="size-1.5 shrink-0 rounded-full bg-[var(--warn)]"
+                    aria-label="Unsaved changes"
+                  />
+                )}
               </button>
               <button
                 type="button"
-                className="wb-file-tab-close"
+                className="absolute end-1 inline-flex size-4 items-center justify-center rounded-[4px] p-0 text-[var(--wb-muted)] opacity-70 hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] hover:opacity-100"
                 title={`关闭 ${tab.name}`}
                 aria-label={`关闭 ${tab.name}`}
                 onClick={(e) => {
@@ -129,11 +140,11 @@ export function FileTopBar({
         )}
       </div>
 
-      <div className="wb-file-actions">
+      <div className="inline-flex shrink-0 items-center gap-[3px]">
         {isDirty && !currentTab?.readOnly && (
           <button
             type="button"
-            className="wb-save-pill"
+            className="inline-flex h-[23px] items-center justify-center gap-1 rounded-[6px] bg-[var(--wb-focus-blue)] px-2 text-[11.5px] font-semibold text-white"
             disabled={saving}
             title="保存修改 (Ctrl/Cmd+S)"
             onClick={onSave}
@@ -144,7 +155,10 @@ export function FileTopBar({
         )}
 
         {currentTab?.readOnly && (
-          <span className="wb-readonly-pill" title="工作区外本地文件（只读预览）">
+          <span
+            className="inline-flex h-[21px] items-center whitespace-nowrap rounded-full border border-[var(--wb-border-strong)] bg-[var(--wb-elevated)] px-[7px] text-[11px] font-medium text-[var(--wb-muted)]"
+            title="工作区外本地文件（只读预览）"
+          >
             只读
           </span>
         )}
@@ -191,7 +205,7 @@ export function FileTopBar({
           </button>
         )}
 
-        <span className="wb-toolbar-divider" aria-hidden="true" />
+        <span className="mx-[3px] h-3.5 w-px bg-[var(--wb-border-strong)]" aria-hidden="true" />
 
         <button
           type="button"
@@ -218,7 +232,7 @@ export function FileTopBar({
         {hasWorkspace && (
           <button
             type="button"
-            className="wb-file-tree-toggle"
+            className="inline-flex size-[26px] items-center justify-center rounded-[6px] bg-[var(--wb-elevated)] p-0 text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
             aria-pressed={showTree}
             title={showTree ? '隐藏目录文件树' : '显示目录文件树'}
             aria-label={showTree ? '隐藏目录文件树' : '显示目录文件树'}
@@ -280,57 +294,59 @@ export function FileEditorStage({
   onSelectLine,
 }: FileEditorStageProps) {
   return (
-    <div className="wb-code-stage">
+    <div className="relative flex min-h-0 min-w-0 flex-1 bg-[light-dark(#fffdf9,#15171a)]">
       {!currentTab ? (
-        <div className="wb-empty-state">
-          <span className="wb-empty-desc">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
+          <span className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
             {hasWorkspace
               ? '从右侧文件树点击任意文件即可查看内容'
               : '从对话中点击本地文件链接即可在此只读预览'}
           </span>
         </div>
       ) : currentTab.loading ? (
-        <div className="wb-empty-state">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
           <Loader2 size={18} className="spin text-[var(--wb-muted)]" />
-          <span className="wb-empty-desc">正在加载 {currentTab.name}...</span>
+          <span className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
+            正在加载 {currentTab.name}...
+          </span>
         </div>
       ) : currentTab.error ? (
-        <div className="wb-empty-state">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
           <span role="alert" className="text-[13px] text-[var(--danger)]">
             {currentTab.error}
           </span>
         </div>
       ) : currentTab.payload?.isImage && currentTab.payload.isBinary ? (
-        <div className="wb-image-stage">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 overflow-auto p-5">
           <img
             src={buildLocalFileUrl(currentTab.payload.absPath)}
             alt={currentTab.name}
-            className="wb-image-preview"
+            className="max-h-[72vh] max-w-full rounded-[8px] border border-[var(--wb-border)] object-contain"
           />
-          <div className="wb-image-caption">
+          <div className="flex items-center gap-2.5 font-mono text-[11.5px] text-[var(--wb-muted)]">
             <span>{currentTab.path}</span>
             <span>{formatBytes(currentTab.payload.size)}</span>
           </div>
         </div>
       ) : currentTab.payload?.isPdf ? (
-        <div className="wb-pdf-stage">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-2.5 p-3.5">
           <iframe
             title={currentTab.name}
             src={buildLocalFileUrl(currentTab.payload.absPath)}
-            className="wb-pdf-preview"
+            className="min-h-[320px] w-full flex-1 rounded-[8px] border border-[var(--wb-border)] bg-white"
           />
-          <div className="wb-image-caption">
+          <div className="flex items-center gap-2.5 font-mono text-[11.5px] text-[var(--wb-muted)]">
             <span>{currentTab.path}</span>
             <span>{formatBytes(currentTab.payload.size)}</span>
           </div>
         </div>
       ) : currentTab.payload?.isBinary ? (
-        <div className="wb-empty-state">
-          <div className="wb-empty-title">{currentTab.name}</div>
-          <p className="wb-empty-desc">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
+          <div className="text-[13.5px] font-semibold text-[var(--wb-ink)]">{currentTab.name}</div>
+          <p className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
             二进制文件（{currentTab.payload.mimeType}，{formatBytes(currentTab.payload.size)}）
           </p>
-          <div className="wb-binary-actions">
+          <div className="inline-flex flex-wrap items-center justify-center gap-2">
             {currentTab.payload.absPath && (
               <button
                 type="button"
@@ -353,9 +369,9 @@ export function FileEditorStage({
           </div>
         </div>
       ) : editing ? (
-        <div className="wb-editor-wrap">
+        <div className="flex min-h-0 min-w-0 flex-1">
           <textarea
-            className="wb-editor-textarea"
+            className="h-full w-full flex-1 resize-none overflow-auto border-0 bg-transparent px-3.5 py-2.5 font-['JetBrainsMono_Nerd_Font','JetBrains_Mono',ui-monospace,monospace] text-[12.5px] leading-[1.55] whitespace-pre text-[var(--wb-ink)] outline-none"
             spellCheck={false}
             value={activeText}
             onChange={(e) => onDraftChange(currentTab.path, e.target.value)}
@@ -367,7 +383,7 @@ export function FileEditorStage({
         <>
           <div
             ref={scrollerRef}
-            className="wb-code-scroller"
+            className="min-w-0 flex-1 overflow-auto overscroll-contain pt-2 pb-6 [scrollbar-gutter:stable]"
             onScroll={(e) => {
               const el = e.currentTarget;
               onScrollMetricsChange({
@@ -377,7 +393,7 @@ export function FileEditorStage({
               });
             }}
           >
-            <div className="wb-code-lines">
+            <div className="flex min-w-max flex-col font-['JetBrainsMono_Nerd_Font','JetBrains_Mono',ui-monospace,monospace] text-[12.5px] leading-[1.54]">
               {highlightedLines.map((htmlLine, idx) => {
                 const lineNumber = idx + 1;
                 const isActiveLine =
@@ -388,13 +404,15 @@ export function FileEditorStage({
                   <div
                     key={lineNumber}
                     data-ln={lineNumber}
-                    className="wb-code-line"
+                    className="group flex items-baseline pe-4 hover:bg-[color-mix(in_srgb,var(--wb-hover)_45%,transparent)] data-[active=true]:bg-[color-mix(in_srgb,var(--wb-focus-blue)_14%,transparent)]"
                     data-active={isActiveLine ? 'true' : undefined}
                     onClick={() => onSelectLine(lineNumber)}
                   >
-                    <span className="wb-code-gutter">{lineNumber}</span>
+                    <span className="w-[46px] shrink-0 select-none pe-3.5 text-right tabular-nums text-[light-dark(#9a9184,#5c6370)] group-data-[active=true]:text-[var(--wb-ink)]">
+                      {lineNumber}
+                    </span>
                     <span
-                      className="wb-code-content hljs"
+                      className="hljs whitespace-pre text-[light-dark(#28241e,#d7dae0)]"
                       dangerouslySetInnerHTML={{ __html: htmlLine || ' ' }}
                     />
                   </div>
@@ -402,7 +420,7 @@ export function FileEditorStage({
               })}
             </div>
             {currentTab.payload?.truncated && (
-              <div className="wb-truncated-banner">
+              <div className="mx-3.5 mt-2 rounded-[6px] bg-[var(--warn-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--warn)]">
                 文件较大（{formatBytes(currentTab.payload.size)}），已展示前 2 MiB 内容。
               </div>
             )}

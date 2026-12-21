@@ -44,7 +44,7 @@ export function CapabilityScopesSection({
 }) {
   return (
     <>
-      <div className="border-t border-[var(--border-subtle)] pt-3">
+      <div className="border-t border-border pt-3">
         <ToolPermissionGroups
           title="能力与本地工具"
           allToolNames={allToolNames}
@@ -56,22 +56,22 @@ export function CapabilityScopesSection({
 
       {(availableSkills.length > 0 || availableMcpServers.length > 0 || availableCustomAgents.length > 0) && (
         <details className="settings-card">
-          <summary className="flex items-center justify-between text-[13px] font-semibold text-[var(--ink-primary)]">
+          <summary className="flex items-center justify-between text-[13px] font-semibold text-ink-primary">
             <span>扩展能力范围（Skills / MCP / 自定义 Agent）</span>
-            <span className="text-[11.5px] font-normal text-[var(--ink-muted)]">
+            <span className="text-[11.5px] font-normal text-ink-muted">
               默认继承全部已启用项
             </span>
           </summary>
 
           <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
+            <div className="rounded-lg border border-border p-2.5">
               <label className="check">
                 <input
                   type="checkbox"
                   checked={allSkillsAllowed}
                   onChange={(e) => onChangeAllSkillsAllowed(e.target.checked)}
                 />
-                <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+                <span className="text-[12px] font-medium text-ink-primary">
                   全部技能 ({availableSkills.filter((s) => s.enabled).length})
                 </span>
               </label>
@@ -91,14 +91,14 @@ export function CapabilityScopesSection({
               )}
             </div>
 
-            <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
+            <div className="rounded-lg border border-border p-2.5">
               <label className="check">
                 <input
                   type="checkbox"
                   checked={allMcpAllowed}
                   onChange={(e) => onChangeAllMcpAllowed(e.target.checked)}
                 />
-                <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+                <span className="text-[12px] font-medium text-ink-primary">
                   全部 MCP ({availableMcpServers.filter((m) => m.enabled).length})
                 </span>
               </label>
@@ -118,14 +118,14 @@ export function CapabilityScopesSection({
               )}
             </div>
 
-            <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
+            <div className="rounded-lg border border-border p-2.5">
               <label className="check">
                 <input
                   type="checkbox"
                   checked={allAgentsAllowed}
                   onChange={(e) => onChangeAllAgentsAllowed(e.target.checked)}
                 />
-                <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+                <span className="text-[12px] font-medium text-ink-primary">
                   全部自定义 Agent ({availableCustomAgents.filter((a) => a.enabled).length})
                 </span>
               </label>

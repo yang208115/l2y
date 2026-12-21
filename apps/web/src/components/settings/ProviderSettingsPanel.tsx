@@ -26,6 +26,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { testPersonalProvider, updateSettings } from '../../api/client.js';
+import { cn } from '@/lib/utils';
 import { SiwcCard } from '../SiwcCard.js';
 import type { ProviderChannelId } from './types.js';
 
@@ -152,7 +153,7 @@ export function ApiKeyInlineControl({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] text-[var(--ink-muted)]">
+        <span className="text-[12px] text-ink-muted">
           环境变量 <code>{spec.envName}</code> · 本地保存值优先于环境变量
         </span>
         <span className={configured ? 'status-pill good' : 'status-pill'}>
@@ -185,7 +186,7 @@ export function ApiKeyInlineControl({
           />
           <button
             type="button"
-            className="settings-input-eye"
+            className="absolute top-1/2 right-[5px] h-[26px] w-[26px] -translate-y-1/2 rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
             title={reveal ? '隐藏密钥' : '显示密钥'}
             aria-label={reveal ? '隐藏密钥' : '显示密钥'}
             onClick={() => setReveal((prev) => !prev)}
@@ -449,8 +450,12 @@ export function ProviderSettingsPanel({
     : [];
 
   return (
-    <div className="provider-master-detail">
-      <div className="provider-master-list" role="tablist" aria-label="模型渠道列表">
+    <div className="grid grid-cols-[204px_minmax(0,1fr)] items-start gap-[18px] max-sm:grid-cols-1 max-sm:gap-3">
+      <div
+        className="flex flex-col gap-1 border-r border-border pr-3 max-sm:flex-row max-sm:overflow-x-auto max-sm:border-r-0 max-sm:border-b max-sm:pr-0 max-sm:pb-2"
+        role="tablist"
+        aria-label="模型渠道列表"
+      >
         {channels.map((ch) => {
           const active = ch.id === selectedChannel;
           const Icon = ch.Icon;
@@ -460,15 +465,21 @@ export function ProviderSettingsPanel({
               type="button"
               role="tab"
               aria-selected={active}
-              className="provider-channel-item"
+              className="relative w-full justify-start gap-[9px] rounded-[9px] border border-transparent px-2.5 py-[9px] text-left text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-selected:border-border aria-selected:bg-canvas aria-selected:text-ink-primary aria-selected:before:absolute aria-selected:before:top-2 aria-selected:before:bottom-2 aria-selected:before:left-0 aria-selected:before:rounded-r-[3px] aria-selected:before:border-s-[3px] aria-selected:before:border-brand aria-selected:before:content-[''] max-sm:w-auto max-sm:flex-none max-sm:aria-selected:before:top-auto max-sm:aria-selected:before:right-2.5 max-sm:aria-selected:before:bottom-0 max-sm:aria-selected:before:left-2.5 max-sm:aria-selected:before:rounded-none max-sm:aria-selected:before:border-s-0 max-sm:aria-selected:before:border-b-[2.5px]"
               onClick={() => onSelectChannel(ch.id)}
             >
-              <span className="provider-channel-icon" aria-hidden="true">
+              <span
+                className={cn(
+                  'inline-grid h-7 w-7 shrink-0 place-items-center rounded-[8px]',
+                  active ? 'bg-brand-soft text-brand-ink' : 'bg-subtle text-ink-secondary',
+                )}
+                aria-hidden="true"
+              >
                 <Icon size={15} />
               </span>
               <span className="min-w-0 flex-1 text-left">
                 <span className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                  <span className="truncate text-[12.5px] font-semibold text-ink-primary">
                     {ch.name}
                   </span>
                   <span
@@ -477,7 +488,7 @@ export function ProviderSettingsPanel({
                     aria-label={ch.badge}
                   />
                 </span>
-                <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+                <span className="block truncate text-[11px] text-ink-muted">
                   {ch.subtitle}
                 </span>
               </span>
@@ -486,7 +497,7 @@ export function ProviderSettingsPanel({
         })}
       </div>
 
-      <div className="provider-detail-pane" role="tabpanel" aria-label="渠道详情">
+      <div className="min-w-0" role="tabpanel" aria-label="渠道详情">
         {selectedChannel === 'chatgpt-oauth' ? (
           <SiwcCard
             embedded
@@ -498,19 +509,19 @@ export function ProviderSettingsPanel({
             onApplyModel={onApplyModel}
           />
         ) : activeApiSpec ? (
-          <div className="settings-section-list">
+          <div className="flex flex-col">
             <div className="settings-row !pt-0">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                    <h2 className="text-[15px] font-semibold text-ink-primary">
                       {activeApiSpec.name}
                     </h2>
-                    <code className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)]">
+                    <code className="rounded bg-subtle px-1.5 py-0.5 text-[11.5px] text-ink-secondary">
                       {activeApiSpec.envName}
                     </code>
                   </div>
-                  <p className="mt-1 text-[12.5px] text-[var(--ink-muted)]">
+                  <p className="mt-1 text-[12.5px] text-ink-muted">
                     {activeApiSpec.description}
                   </p>
                 </div>
@@ -586,20 +597,20 @@ export function ProviderSettingsPanel({
               )}
 
               {activeTestResult && (
-                <div className="provider-test-box">
+                <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-[12.5px] font-medium">
                       {activeTestResult.ok ? (
                         <>
-                          <CheckCircle2 size={15} className="text-[var(--good)]" />
-                          <span className="text-[var(--ink-primary)]">
+                          <CheckCircle2 size={15} className="text-good" />
+                          <span className="text-ink-primary">
                             连接成功 · {activeTestResult.models.length} 个可用模型
                           </span>
                         </>
                       ) : (
                         <>
-                          <XCircle size={15} className="text-[var(--danger)]" />
-                          <span className="text-[var(--danger)]">
+                          <XCircle size={15} className="text-danger" />
+                          <span className="text-danger">
                             {activeTestResult.error || '连接失败'}
                           </span>
                         </>
@@ -616,19 +627,20 @@ export function ProviderSettingsPanel({
                   </div>
 
                   {activeTestResult.warning && (
-                    <p className="text-[12px] text-[var(--warn)]">{activeTestResult.warning}</p>
+                    <p className="text-[12px] text-warn">{activeTestResult.warning}</p>
                   )}
 
                   {activeTestResult.models.length > 0 && (
                     <>
-                      <div className="memory-search-bar !h-8">
-                        <Search size={13} className="shrink-0 text-[var(--ink-muted)]" />
+                      <div className="flex h-8 items-center gap-2 rounded-[9px] border border-border-strong bg-canvas px-2.5">
+                        <Search size={13} className="shrink-0 text-ink-muted" />
                         <input
                           type="search"
                           aria-label="筛选可用模型"
                           placeholder="输入模型 ID 或名称过滤..."
                           value={modelFilter}
                           onChange={(e) => setModelFilter(e.target.value)}
+                          className="!m-0 min-w-0 flex-1 !border-0 !bg-transparent !p-0 text-[13px] text-ink-primary focus:outline-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none"
                         />
                         {modelFilter && (
                           <button
@@ -642,7 +654,7 @@ export function ProviderSettingsPanel({
                         )}
                       </div>
 
-                      <div className="provider-model-list">
+                      <div className="max-h-[210px] divide-y divide-border overflow-y-auto rounded-[8px] border border-border bg-surface">
                         {filteredModels.length === 0 ? (
                           <p className="muted py-3 text-center text-[12px]">
                             没有匹配「{modelFilter}」的模型
@@ -651,13 +663,13 @@ export function ProviderSettingsPanel({
                           filteredModels.map((model) => {
                             const copied = copiedModelId === model.id;
                             return (
-                              <div key={model.id} className="provider-model-row">
+                              <div key={model.id} className="flex items-center justify-between gap-2.5 px-2.5 py-1.5">
                                 <div className="min-w-0 flex-1">
-                                  <div className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
+                                  <div className="truncate text-[12.5px] font-medium text-ink-primary">
                                     {model.name}
                                   </div>
                                   {model.name !== model.id && (
-                                    <code className="block truncate text-[11px] text-[var(--ink-muted)]">
+                                    <code className="block truncate text-[11px] text-ink-muted">
                                       {model.id}
                                     </code>
                                   )}

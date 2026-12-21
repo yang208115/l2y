@@ -318,7 +318,7 @@ function XtermSessionView({
   return (
     <div
       ref={hostRef}
-      className="wb-xterm-host"
+      className="wb-xterm-host h-full w-full overflow-hidden pt-1.5 pe-1 pb-1 ps-2.5"
       style={{ display: active ? 'block' : 'none' }}
     />
   );
@@ -358,8 +358,8 @@ function BackgroundTaskLogView({ task }: { task: BackgroundCommandTask }) {
   }, [effectiveOutput, task.status]);
 
   return (
-    <div className="wb-bgtask-view">
-      <div className="wb-bgtask-banner">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between gap-2.5 border-b border-[#202026] bg-[#16161a] px-3.5 py-2">
         <div className="flex min-w-0 items-center gap-2">
           {task.status === 'running' ? (
             <Loader2 size={14} className="spin shrink-0 text-[#60a5fa]" />
@@ -372,7 +372,10 @@ function BackgroundTaskLogView({ task }: { task: BackgroundCommandTask }) {
             {task.command ? `$ ${task.command}` : task.title}
           </span>
         </div>
-        <span className="wb-bgtask-status" data-status={task.status}>
+        <span
+          className="shrink-0 rounded-full bg-[#24242b] px-[7px] py-0.5 text-[11px] font-semibold text-[#a1a1aa] data-[status=running]:bg-[rgba(59,130,246,0.16)] data-[status=running]:text-[#93c5fd] data-[status=completed]:bg-[rgba(34,197,94,0.15)] data-[status=completed]:text-[#86efac] data-[status=error]:bg-[rgba(239,68,68,0.16)] data-[status=error]:text-[#fca5a5]"
+          data-status={task.status}
+        >
           {task.status === 'running'
             ? 'Running'
             : task.status === 'error'
@@ -380,7 +383,10 @@ function BackgroundTaskLogView({ task }: { task: BackgroundCommandTask }) {
               : 'Completed'}
         </span>
       </div>
-      <pre ref={preRef} className="wb-bgtask-output">
+      <pre
+        ref={preRef}
+        className="m-0 flex-1 overflow-auto overscroll-contain px-3.5 py-3 font-['JetBrainsMono_Nerd_Font','JetBrains_Mono',ui-monospace,monospace] text-[12.5px] leading-[1.5] whitespace-pre-wrap break-words text-[#d4d4d8]"
+      >
         {loadingArt && !effectiveOutput
           ? 'Loading command log...'
           : effectiveOutput || (task.status === 'running' ? 'Waiting for command output...' : '(empty output)')}
@@ -519,17 +525,17 @@ export function TerminalPane({
   }
 
   return (
-    <div className="wb-terminal-pane">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#111113] text-[#e4e4e7]">
       {/* Sub-header matching Image 3: 'zsh' on left, circular list toggle on right */}
-      <header className="wb-terminal-subheader">
-        <span className="wb-terminal-title truncate" title={headerTitle}>
+      <header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[#202026] bg-[#121215] ps-3.5 pe-2.5">
+        <span className="truncate text-[12.5px] font-semibold text-[#f4f4f5]" title={headerTitle}>
           {headerTitle}
         </span>
 
-        <div className="wb-subheader-right">
+        <div className="inline-flex shrink-0 items-center gap-1">
           <button
             type="button"
-            className="wb-term-icon-btn"
+            className="inline-flex size-[26px] items-center justify-center rounded-[6px] p-0 text-[#a1a1aa] enabled:hover:bg-[#232329] enabled:hover:text-[#f4f4f5]"
             disabled={creating}
             title="新建终端会话"
             aria-label="新建终端会话"
@@ -539,7 +545,7 @@ export function TerminalPane({
           </button>
           <button
             type="button"
-            className="wb-term-circle-btn"
+            className="inline-flex size-7 items-center justify-center rounded-full bg-[#232329] p-0 text-[#d4d4d8] hover:bg-[#2e2e36] hover:text-white"
             aria-pressed={showRail}
             title={showRail ? '隐藏终端与后台任务列表' : '显示终端与后台任务列表'}
             aria-label={showRail ? '隐藏终端与后台任务列表' : '显示终端与后台任务列表'}
@@ -550,14 +556,14 @@ export function TerminalPane({
         </div>
       </header>
 
-      <div className="wb-terminal-body">
-        <div className="wb-terminal-stage">
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[#111113]">
           {error ? (
-            <div className="wb-terminal-fallback">
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <p className="text-[13px] text-[#fca5a5]">{error}</p>
               <button
                 type="button"
-                className="wb-term-retry-btn"
+                className="inline-flex h-[30px] items-center justify-center gap-[7px] rounded-[7px] border border-[#34343e] bg-[#24242b] px-3 text-[12.5px] text-[#e4e4e7] hover:bg-[#2e2e37]"
                 onClick={() => {
                   initWorkspaceRef.current = null;
                   void spawnNewSession();
@@ -570,7 +576,7 @@ export function TerminalPane({
           ) : selectedKind === 'task' && activeTask ? (
             <BackgroundTaskLogView task={activeTask} />
           ) : sessions.length === 0 ? (
-            <div className="wb-terminal-fallback">
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               {creating ? (
                 <>
                   <Loader2 size={18} className="spin text-[#a1a1aa]" />
@@ -579,7 +585,7 @@ export function TerminalPane({
               ) : (
                 <button
                   type="button"
-                  className="wb-term-retry-btn"
+                  className="inline-flex h-[30px] items-center justify-center gap-[7px] rounded-[7px] border border-[#34343e] bg-[#24242b] px-3 text-[12.5px] text-[#e4e4e7] hover:bg-[#2e2e37]"
                   onClick={() => void spawnNewSession()}
                 >
                   <Plus size={14} />
@@ -605,13 +611,16 @@ export function TerminalPane({
 
         {/* Right session & background task rail matching Image 3 */}
         {showRail && (
-          <aside className="wb-terminal-rail" aria-label="Terminals and background tasks">
-            <div className="wb-term-rail-section">
-              <div className="wb-term-rail-heading">
+          <aside
+            className="flex w-[234px] shrink-0 flex-col gap-3.5 overflow-y-auto overscroll-contain border-s border-[#202026] bg-[#121215] px-2 pt-2.5 pb-3.5 @max-[500px]/workbench:w-[172px]"
+            aria-label="Terminals and background tasks"
+          >
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between ps-2 pe-1 text-[11.5px] font-medium text-[#7c7c88]">
                 <span>Terminals</span>
                 <button
                   type="button"
-                  className="wb-term-rail-add"
+                  className="inline-flex size-5 items-center justify-center rounded-[5px] p-0 text-[#7c7c88] enabled:hover:bg-[#232329] enabled:hover:text-[#f4f4f5]"
                   disabled={creating}
                   title="新建终端"
                   aria-label="新建终端"
@@ -621,19 +630,19 @@ export function TerminalPane({
                 </button>
               </div>
 
-              <div className="wb-term-rail-list">
+              <div className="flex flex-col gap-0.5">
                 {sessions.map((session) => {
                   const isSelected =
                     selectedKind === 'terminal' && activeTerminal?.id === session.id;
                   return (
                     <div
                       key={session.id}
-                      className="wb-term-rail-row"
+                      className="group relative flex items-center rounded-[8px] text-[#a1a1aa] hover:bg-[#1c1c21] hover:text-[#e4e4e7] data-[active=true]:bg-[#25252b] data-[active=true]:text-[#f4f4f5]"
                       data-active={isSelected ? 'true' : undefined}
                     >
                       <button
                         type="button"
-                        className="wb-term-rail-btn"
+                        className="inline-flex h-[31px] min-w-0 flex-1 items-center justify-start gap-2 rounded-[8px] ps-[9px] pe-6 text-left text-[12.5px] font-[450] text-inherit"
                         title={`${session.title} (${session.cwd})`}
                         onClick={() => {
                           setSelectedKind('terminal');
@@ -645,7 +654,7 @@ export function TerminalPane({
                       </button>
                       <button
                         type="button"
-                        className="wb-term-rail-close"
+                        className="absolute end-[5px] inline-flex size-[18px] items-center justify-center rounded-[5px] p-0 text-[#8b8b97] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[#32323b] hover:text-white"
                         title={`关闭 ${session.title}`}
                         aria-label={`关闭 ${session.title}`}
                         onClick={(e) => {
@@ -661,26 +670,26 @@ export function TerminalPane({
               </div>
             </div>
 
-            <div className="wb-term-rail-section">
-              <div className="wb-term-rail-heading">
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between ps-2 pe-1 text-[11.5px] font-medium text-[#7c7c88]">
                 <span>Background Tasks</span>
               </div>
 
-              <div className="wb-term-rail-list">
+              <div className="flex flex-col gap-0.5">
                 {backgroundTasks.length === 0 ? (
-                  <div className="wb-term-rail-empty">暂无后台命令记录</div>
+                  <div className="px-2 py-1.5 text-[11.5px] text-[#63636e]">暂无后台命令记录</div>
                 ) : (
                   backgroundTasks.map((task) => {
                     const isSelected = selectedKind === 'task' && selectedId === task.id;
                     return (
                       <div
                         key={task.id}
-                        className="wb-term-rail-row"
+                        className="group relative flex items-center rounded-[8px] text-[#a1a1aa] hover:bg-[#1c1c21] hover:text-[#e4e4e7] data-[active=true]:bg-[#25252b] data-[active=true]:text-[#f4f4f5]"
                         data-active={isSelected ? 'true' : undefined}
                       >
                         <button
                           type="button"
-                          className="wb-term-rail-btn"
+                          className="inline-flex h-[31px] min-w-0 flex-1 items-center justify-start gap-2 rounded-[8px] ps-[9px] pe-6 text-left text-[12.5px] font-[450] text-inherit"
                           title={task.title}
                           onClick={() => {
                             setSelectedKind('task');

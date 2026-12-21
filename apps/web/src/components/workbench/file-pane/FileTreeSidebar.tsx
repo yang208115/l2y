@@ -25,11 +25,12 @@ export function QuickOpenPanel({
   onClose,
 }: QuickOpenPanelProps) {
   return (
-    <div className="wb-quick-open">
-      <div className="wb-quick-open-input">
+    <div className="shrink-0 border-b border-[var(--wb-border)] bg-[var(--wb-surface)] px-2 py-1.5">
+      <div className="flex h-[30px] items-center gap-[7px] rounded-[7px] border border-[var(--wb-focus-blue)] bg-[var(--wb-bg)] ps-[9px] pe-1">
         <Search size={13} className="text-[var(--wb-muted)]" />
         <input
           type="text"
+          className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-[var(--wb-ink)] outline-none"
           autoFocus
           value={quickQuery}
           onChange={(e) => onQueryChange(e.target.value)}
@@ -53,17 +54,19 @@ export function QuickOpenPanel({
         </button>
       </div>
       {quickMatches.length > 0 && (
-        <div className="wb-quick-open-list">
+        <div className="mt-[5px] flex max-h-[190px] flex-col gap-px overflow-y-auto">
           {quickMatches.map((item) => (
             <button
               key={item.path}
               type="button"
-              className="wb-quick-open-item"
+              className="inline-flex h-[27px] w-full items-center justify-start gap-[7px] rounded-[6px] px-2 text-[12px] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
               onClick={() => onSelectFile(item.path)}
             >
               <FileTypeIcon name={item.name} size={14} />
               <span className="font-medium">{item.name}</span>
-              <span className="wb-muted truncate font-mono text-[11px]">{item.path}</span>
+              <span className="truncate font-mono text-[11px] text-[var(--wb-muted)]">
+                {item.path}
+              </span>
             </button>
           ))}
         </div>
@@ -108,7 +111,7 @@ export function FileTreeSidebar({
           <div key={entry.path}>
             <button
               type="button"
-              className="wb-tree-row"
+              className="inline-flex h-[25px] w-full items-center justify-start gap-1.5 rounded-none pe-2 text-[12.5px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] data-[selected=true]:bg-[light-dark(#e3dbc9,#242930)] data-[selected=true]:font-[550] data-[selected=true]:text-[var(--wb-ink)] data-[selected=true]:shadow-[inset_2px_0_0_var(--wb-focus-blue)]"
               style={{ paddingInlineStart: `${paddingLeft}px` }}
               aria-expanded={open}
               title={entry.path}
@@ -134,7 +137,7 @@ export function FileTreeSidebar({
         <button
           key={entry.path}
           type="button"
-          className="wb-tree-row"
+          className="inline-flex h-[25px] w-full items-center justify-start gap-1.5 rounded-none pe-2 text-[12.5px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] data-[selected=true]:bg-[light-dark(#e3dbc9,#242930)] data-[selected=true]:font-[550] data-[selected=true]:text-[var(--wb-ink)] data-[selected=true]:shadow-[inset_2px_0_0_var(--wb-focus-blue)]"
           data-selected={isSelected ? 'true' : undefined}
           style={{ paddingInlineStart: `${paddingLeft + 15}px` }}
           title={entry.path}
@@ -148,10 +151,13 @@ export function FileTreeSidebar({
   }
 
   return (
-    <aside className="wb-file-tree" aria-label="Workspace file tree">
+    <aside
+      className="flex min-h-0 w-[220px] shrink-0 flex-col border-s border-[var(--wb-border)] bg-[light-dark(#f5f0e6,#131518)] @max-[500px]/workbench:w-[172px]"
+      aria-label="Workspace file tree"
+    >
       <button
         type="button"
-        className="wb-tree-root"
+        className="inline-flex h-[29px] w-full shrink-0 items-center justify-start gap-1.5 rounded-none ps-2 pe-2.5 text-[12.5px] text-[var(--wb-ink)] hover:bg-[var(--wb-hover)]"
         aria-expanded={rootExpanded}
         title={workspacePath}
         onClick={onToggleRoot}
@@ -168,7 +174,9 @@ export function FileTreeSidebar({
       </button>
 
       {rootExpanded && (
-        <div className="wb-tree-scroll">{renderTreeNodes('', 0)}</div>
+        <div className="flex-1 overflow-y-auto overscroll-contain pb-4">
+          {renderTreeNodes('', 0)}
+        </div>
       )}
     </aside>
   );

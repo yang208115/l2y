@@ -8,6 +8,7 @@
       try {
         if (localStorage.getItem('l2y.color-scheme') === 'dark') {
           document.querySelector('meta[name="color-scheme"]').setAttribute('content', 'dark');
+          document.documentElement.classList.add('dark');
         }
       } catch (e) {}
     </script>

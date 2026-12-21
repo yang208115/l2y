@@ -1,11 +1,8 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useRef,
   useState,
-  type ButtonHTMLAttributes,
-  type CSSProperties,
   type KeyboardEvent,
 } from 'react';
 import type {
@@ -25,6 +22,10 @@ import {
   formatSpeedTokPerSec,
   formatUsdCost,
 } from '../format.js';
+import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Separator } from '@/components/ui/separator';
 
 interface SessionSpeedPopoverProps {
   roomId?: string;
@@ -37,9 +38,6 @@ interface SessionSpeedPopoverProps {
 }
 
 type StatsScope = 'all' | AgentKind;
-
-const SUPPORTS_POPOVER =
-  typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
 
 const SCOPE_LABELS: Record<StatsScope, string> = {
   all: '全部',
@@ -83,13 +81,6 @@ export function SessionSpeedPopover({
   liveSpeed = null,
   onOpenMoreStats,
 }: SessionSpeedPopoverProps) {
-  const rawId = useId();
-  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const popoverId = `speed-popover-${safeId}`;
-  const anchorName = `--speed-trigger-${safeId}`;
-
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Partial<Record<StatsScope, HTMLButtonElement | null>>>({});
   const reqSeqRef = useRef(0);
   const lastFetchAtRef = useRef(0);
@@ -177,53 +168,6 @@ export function SessionSpeedPopover({
     return () => window.clearTimeout(timer);
   }, [refreshSeq, roomId, fetchStats]);
 
-  // Sync open state with native Popover API toggle events
-  useEffect(() => {
-    if (!SUPPORTS_POPOVER) return;
-    const el = popoverRef.current;
-    if (!el) return;
-    const onToggle = (event: Event) => {
-      const toggleEvent = event as ToggleEvent;
-      const isNowOpen = toggleEvent.newState === 'open';
-      setOpen(isNowOpen);
-      if (isNowOpen) {
-        void fetchStats();
-      }
-    };
-    el.addEventListener('toggle', onToggle);
-    return () => el.removeEventListener('toggle', onToggle);
-  }, [fetchStats]);
-
-  // Fallback outside click / Escape close when native popover is unsupported
-  useEffect(() => {
-    if (SUPPORTS_POPOVER || !open) return;
-    const handlePointerDown = (event: globalThis.PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
-
-  function closePopover() {
-    if (SUPPORTS_POPOVER) {
-      const el = popoverRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
-      el?.hidePopover?.();
-    } else {
-      setOpen(false);
-    }
-  }
-
   const scopeTabs: StatsScope[] =
     participants.length > 1 ? ['all', ...participants] : [participants[0] ?? followAgent];
 
@@ -305,245 +249,246 @@ export function SessionSpeedPopover({
     : scopedPerf?.latestSpeedTokPerSec;
   const cardLatestIsEstimate = liveMatchesScope ? Boolean(liveSpeed?.isEstimate) : false;
 
-  const nativeTriggerAttrs = SUPPORTS_POPOVER
-    ? ({ popoverTarget: popoverId } as ButtonHTMLAttributes<HTMLButtonElement>)
-    : {};
-  const triggerStyle = SUPPORTS_POPOVER ? ({ anchorName } as CSSProperties) : undefined;
-  const popoverStyle = SUPPORTS_POPOVER ? ({ positionAnchor: anchorName } as CSSProperties) : undefined;
-
-  const cardNode = (
-    <div className="speed-card">
-      <div className="context-card-head">
-        <div className="context-card-title-group">
-          <span className="context-card-title">会话统计</span>
-          {scopedPerf?.latestModel && (
-            <span className="context-model-badge" title={scopedPerf.latestModel}>
-              {scopedPerf.latestModel}
-            </span>
-          )}
-        </div>
-        {roomId && (
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) void fetchStats();
+      }}
+    >
+      <PopoverTrigger
+        render={
           <button
             type="button"
-            className="context-icon-btn"
-            title="刷新会话统计"
-            aria-label="刷新会话统计"
-            disabled={loading}
-            onClick={() => void fetchStats()}
-          >
-            <RefreshCw size={12.5} className={loading ? 'animate-spin' : ''} />
-          </button>
-        )}
-      </div>
+            className={cn(
+              'inline-flex h-7 items-center gap-[5px] rounded-full border border-transparent bg-transparent px-2.5 text-[12px] font-[550] whitespace-nowrap tabular-nums text-ink-muted transition-[background-color,border-color,color] duration-150',
+              'hover:bg-subtle hover:text-ink-primary data-[open=true]:bg-subtle data-[open=true]:text-ink-primary',
+              triggerHasData && [
+                'border-[light-dark(rgba(61,122,90,0.34),rgba(52,211,153,0.32))] bg-[light-dark(rgba(61,122,90,0.13),rgba(52,211,153,0.12))] text-[light-dark(#256442,#6ee7b7)]',
+                'hover:border-[light-dark(rgba(61,122,90,0.5),rgba(52,211,153,0.48))] hover:bg-[light-dark(rgba(61,122,90,0.2),rgba(52,211,153,0.2))] hover:text-[light-dark(#1d5336,#a7f3d0)]',
+                'data-[open=true]:border-[light-dark(rgba(61,122,90,0.5),rgba(52,211,153,0.48))] data-[open=true]:bg-[light-dark(rgba(61,122,90,0.2),rgba(52,211,153,0.2))] data-[open=true]:text-[light-dark(#1d5336,#a7f3d0)]',
+              ],
+            )}
+            data-has-data={triggerHasData ? 'true' : 'false'}
+            data-estimating={triggerIsEstimate ? 'true' : undefined}
+            data-open={open ? 'true' : undefined}
+            aria-label={triggerTitle}
+            title={triggerTitle}
+          />
+        }
+      >
+        <Gauge size={13.5} className="shrink-0" aria-hidden="true" />
+        <span className={cn('leading-none', triggerIsEstimate && 'opacity-85 motion-safe:animate-pulse')}>
+          {triggerText}
+        </span>
+      </PopoverTrigger>
 
-      {scopeTabs.length > 1 && (
-        <div
-          className="speed-tabs"
-          role="tablist"
-          aria-label="切换统计范围"
-          onKeyDown={handleTabKeyDown}
-        >
-          {scopeTabs.map((scope) => {
-            const active = scope === viewScope;
-            return (
-              <button
-                key={scope}
-                ref={(el) => {
-                  tabRefs.current[scope] = el;
-                }}
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={10}
+        aria-label="会话性能与速度统计"
+        className="w-auto max-w-[calc(100vw-24px)] gap-0 rounded-none border-0 bg-transparent p-0 text-ink-primary shadow-none ring-0"
+      >
+        <div className="flex w-[288px] max-w-[calc(100vw-24px)] flex-col gap-2.5 rounded-[14px] border border-[light-dark(rgba(43,35,25,0.12),rgba(255,255,255,0.1))] bg-[light-dark(#fffdf9,#1d1e22)] px-3.5 pt-3 pb-[13px] shadow-l2y-dialog">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span className="text-[12.5px] font-medium text-ink-muted">会话统计</span>
+              {scopedPerf?.latestModel && (
+                <span
+                  className="max-w-[165px] truncate rounded-[5px] bg-[light-dark(rgba(43,35,25,0.06),rgba(255,255,255,0.08))] px-1.5 py-[1px] font-mono text-[11px] text-ink-secondary"
+                  title={scopedPerf.latestModel}
+                >
+                  {scopedPerf.latestModel}
+                </span>
+              )}
+            </div>
+            {roomId && (
+              <Button
                 type="button"
-                role="tab"
-                aria-selected={active}
-                tabIndex={active ? 0 : -1}
-                className="speed-tab"
-                data-scope={scope}
-                onClick={() => setViewScope(scope)}
+                variant="ghost"
+                size="icon-xs"
+                className="shrink-0 rounded-[6px] text-ink-muted hover:bg-subtle hover:text-ink-primary"
+                title="刷新会话统计"
+                aria-label="刷新会话统计"
+                disabled={loading}
+                onClick={() => void fetchStats()}
               >
-                <span>{SCOPE_LABELS[scope]}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {error ? (
-        <p role="alert" className="m-0 py-2 text-[12px]">
-          {error}
-        </p>
-      ) : (
-        <>
-          <div className="speed-rows">
-            <div className="speed-row">
-              <span className="speed-row-label">轮次 / 步数</span>
-              <span className="speed-row-value">{formatTurnsAndSteps(turns, scopedPerf)}</span>
-            </div>
-
-            <div className="speed-row" title={`${formatExactNumber(totalTokens)} tokens`}>
-              <span className="speed-row-label">总 Token</span>
-              <span className="speed-row-value">{formatContextTokens(totalTokens)}</span>
-            </div>
-
-            <div
-              className="speed-row"
-              title={
-                scopedPerf && scopedPerf.pricedTaskCount > 0
-                  ? [
-                      `按内置模型单价估算（含缓存折扣），已统计 ${scopedPerf.pricedTaskCount} 项`,
-                      cacheSavingsTip,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : '当前模型暂无内置 API 单价或尚无记录'
-              }
-            >
-              <span className="speed-row-label">等效 API 费用</span>
-              <span className="speed-row-value">{formatUsdCost(scopedPerf?.apiEquivalentUsd)}</span>
-            </div>
-
-            <div className="speed-row" title="已结算请求优先按持续流式窗口（并剔除尾包脉冲与异常值）加权平均">
-              <span className="speed-row-label">平均速度</span>
-              <span className="speed-row-value">
-                {formatSpeedTokPerSec(scopedPerf?.averageSpeedTokPerSec)}
-              </span>
-            </div>
-
-            <div className="speed-row">
-              <span className="speed-row-label">峰值速度</span>
-              <span className="speed-row-value">
-                {formatSpeedTokPerSec(scopedPerf?.peakRequestSpeedTokPerSec)}
-              </span>
-            </div>
-
-            <div
-              className="speed-row"
-              title={
-                cardLatestIsEstimate
-                  ? '流式输出中实时估算速度，当前步结算后将校准为实测值'
-                  : '最新已完成步骤/轮次的纯生成速度'
-              }
-            >
-              <span className="speed-row-label">最新速度</span>
-              <span
-                className="speed-row-value"
-                data-estimating={cardLatestIsEstimate ? 'true' : undefined}
-              >
-                {formatSpeedTokPerSec(cardLatestSpeed, { approximate: cardLatestIsEstimate })}
-              </span>
-            </div>
-
-            <div className="speed-row" title={cacheSavingsTip}>
-              <span className="speed-row-label">缓存命中率</span>
-              <span className="speed-row-value">
-                {formatPercentOneDecimal(scopedPerf?.cacheHitPercent)}
-              </span>
-            </div>
+                <RefreshCw className={loading ? 'animate-spin' : undefined} />
+              </Button>
+            )}
           </div>
 
-          {onOpenMoreStats && (
-            <button
-              type="button"
-              className="speed-more-btn"
-              onClick={() => {
-                closePopover();
-                onOpenMoreStats();
-              }}
+          {scopeTabs.length > 1 && (
+            <div
+              className="flex flex-nowrap items-center gap-0.5 overflow-x-auto border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              role="tablist"
+              aria-label="切换统计范围"
+              onKeyDown={handleTabKeyDown}
             >
-              <span>更多统计</span>
-              <ChevronRight size={14} aria-hidden="true" />
-            </button>
+              {scopeTabs.map((scope) => {
+                const active = scope === viewScope;
+                return (
+                  <button
+                    key={scope}
+                    ref={(el) => {
+                      tabRefs.current[scope] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    tabIndex={active ? 0 : -1}
+                    className={cn(
+                      'relative flex-none rounded-t-[6px] rounded-b-none bg-transparent px-[9px] pt-[5px] pb-[7px] text-[11.5px] font-medium whitespace-nowrap text-ink-muted transition-[color,background-color] duration-150',
+                      'hover:bg-[light-dark(rgba(43,35,25,0.04),rgba(255,255,255,0.05))] hover:text-ink-primary',
+                      'aria-selected:text-ink-primary aria-selected:after:absolute aria-selected:after:inset-x-1 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-good aria-selected:after:content-[""]',
+                    )}
+                    data-scope={scope}
+                    onClick={() => setViewScope(scope)}
+                  >
+                    <span>{SCOPE_LABELS[scope]}</span>
+                  </button>
+                );
+              })}
+            </div>
           )}
 
-          <div className="speed-divider" role="separator" />
+          {error ? (
+            <p role="alert" className="m-0 py-2 text-[12px]">
+              {error}
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]">
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">轮次 / 步数</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {formatTurnsAndSteps(turns, scopedPerf)}
+                  </span>
+                </div>
 
-          <div className="speed-rows">
-            <div
-              className="speed-row"
-              title={
-                hasMeasured
-                  ? `纯吐字耗时 ${formatDurationCompact(scopedPerf?.decodeTimeMs)}`
-                  : undefined
-              }
-            >
-              <span className="speed-row-label">模型耗时</span>
-              <span className="speed-row-value">
-                {hasMeasured ? formatDurationCompact(scopedPerf?.modelTimeMs) : '—'}
-              </span>
-            </div>
+                <div className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]" title={`${formatExactNumber(totalTokens)} tokens`}>
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">总 Token</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {formatContextTokens(totalTokens)}
+                  </span>
+                </div>
 
-            <div className="speed-row">
-              <span className="speed-row-label">工具耗时</span>
-              <span className="speed-row-value">
-                {hasMeasured ? formatDurationCompact(scopedPerf?.toolTimeMs) : '—'}
-              </span>
-            </div>
+                <div
+                  className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]"
+                  title={
+                    scopedPerf && scopedPerf.pricedTaskCount > 0
+                      ? [
+                          `按内置模型单价估算（含缓存折扣），已统计 ${scopedPerf.pricedTaskCount} 项`,
+                          cacheSavingsTip,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : '当前模型暂无内置 API 单价或尚无记录'
+                  }
+                >
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">等效 API 费用</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {formatUsdCost(scopedPerf?.apiEquivalentUsd)}
+                  </span>
+                </div>
 
-            <div
-              className="speed-row"
-              title={ttftTooltip}
-            >
-              <span className="speed-row-label">首字延迟</span>
-              <span className="speed-row-value">
-                {formatLatencyMs(primaryTtftMs)}
-              </span>
-            </div>
-          </div>
-        </>
-      )}
-    </div>
-  );
+                <div
+                  className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]"
+                  title="已结算请求优先按持续流式窗口（并剔除尾包脉冲与异常值）加权平均"
+                >
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">平均速度</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {formatSpeedTokPerSec(scopedPerf?.averageSpeedTokPerSec)}
+                  </span>
+                </div>
 
-  return (
-    <div ref={wrapRef} className="speed-popover-wrap">
-      {SUPPORTS_POPOVER ? (
-        <div
-          ref={popoverRef}
-          id={popoverId}
-          {...({ popover: 'auto' } as Record<string, string>)}
-          className="speed-popover"
-          style={popoverStyle}
-          aria-label="会话性能与速度统计"
-        >
-          {cardNode}
+                <div className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]">
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">峰值速度</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {formatSpeedTokPerSec(scopedPerf?.peakRequestSpeedTokPerSec)}
+                  </span>
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]"
+                  title={
+                    cardLatestIsEstimate
+                      ? '流式输出中实时估算速度，当前步结算后将校准为实测值'
+                      : '最新已完成步骤/轮次的纯生成速度'
+                  }
+                >
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">最新速度</span>
+                  <span
+                    className={cn(
+                      'text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary',
+                      cardLatestIsEstimate && 'opacity-85',
+                    )}
+                    data-estimating={cardLatestIsEstimate ? 'true' : undefined}
+                  >
+                    {formatSpeedTokPerSec(cardLatestSpeed, { approximate: cardLatestIsEstimate })}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]" title={cacheSavingsTip}>
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">缓存命中率</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {formatPercentOneDecimal(scopedPerf?.cacheHitPercent)}
+                  </span>
+                </div>
+              </div>
+
+              {onOpenMoreStats && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-auto w-full justify-between rounded-[9px] border-[light-dark(rgba(43,35,25,0.14),rgba(255,255,255,0.14))] bg-[light-dark(rgba(43,35,25,0.03),rgba(255,255,255,0.03))] px-2.5 py-[7px] text-[12.5px] font-[550] text-ink-primary transition-[border-color,background-color] duration-150 hover:border-[light-dark(#3b82f6,#60a5fa)] hover:bg-[light-dark(rgba(59,130,246,0.07),rgba(96,165,250,0.1))] focus-visible:border-[light-dark(#3b82f6,#60a5fa)]"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenMoreStats();
+                  }}
+                >
+                  <span>更多统计</span>
+                  <ChevronRight data-icon="inline-end" aria-hidden="true" />
+                </Button>
+              )}
+
+              <Separator className="bg-[light-dark(rgba(43,35,25,0.1),rgba(255,255,255,0.08))]" />
+
+              <div className="flex flex-col gap-2">
+                <div
+                  className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]"
+                  title={
+                    hasMeasured
+                      ? `纯吐字耗时 ${formatDurationCompact(scopedPerf?.decodeTimeMs)}`
+                      : undefined
+                  }
+                >
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">模型耗时</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {hasMeasured ? formatDurationCompact(scopedPerf?.modelTimeMs) : '—'}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]">
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">工具耗时</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {hasMeasured ? formatDurationCompact(scopedPerf?.toolTimeMs) : '—'}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]" title={ttftTooltip}>
+                  <span className="min-w-0 whitespace-nowrap text-ink-muted">首字延迟</span>
+                  <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
+                    {formatLatencyMs(primaryTtftMs)}
+                  </span>
+                </div>
+              </div>
+            </>
+          )}
         </div>
-      ) : (
-        open && (
-          <div
-            className="speed-popover speed-popover-fallback"
-            role="region"
-            aria-label="会话性能与速度统计"
-          >
-            {cardNode}
-          </div>
-        )
-      )}
-
-      <button
-        type="button"
-        className="speed-trigger-btn"
-        data-has-data={triggerHasData ? 'true' : 'false'}
-        data-estimating={triggerIsEstimate ? 'true' : undefined}
-        data-open={open ? 'true' : undefined}
-        aria-expanded={open}
-        aria-controls={SUPPORTS_POPOVER ? popoverId : undefined}
-        aria-label={triggerTitle}
-        title={triggerTitle}
-        style={triggerStyle}
-        onClick={
-          SUPPORTS_POPOVER
-            ? undefined
-            : () => {
-                setOpen((prev) => {
-                  const next = !prev;
-                  if (next) void fetchStats();
-                  return next;
-                });
-              }
-        }
-        {...nativeTriggerAttrs}
-      >
-        <Gauge size={13.5} className="speed-trigger-icon" aria-hidden="true" />
-        <span className="speed-trigger-text">{triggerText}</span>
-      </button>
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }

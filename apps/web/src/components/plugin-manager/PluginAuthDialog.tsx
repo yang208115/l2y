@@ -46,24 +46,24 @@ export function PluginAuthDialog({
   return (
     <form className="settings-card grid gap-4" onSubmit={onSubmit}>
       <div>
-        <strong className="text-[13.5px] text-[var(--ink-primary)]">
+        <strong className="text-[13.5px] text-ink-primary">
           授权配置 · {authPlugin.name} (v{authPlugin.version})
         </strong>
-        <p className="mt-1 text-[12px] text-[var(--ink-muted)]">
+        <p className="mt-1 text-[12px] text-ink-muted">
           缺省不授予任何额外工具或 MCP 连接权限；房间自动审批不能替代此处的安装授权。
         </p>
       </div>
 
       {collectDeclaredTools(authPlugin).length > 0 && (
         <div className="grid gap-1.5">
-          <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+          <span className="text-[12px] font-medium text-ink-primary">
             子智能体工具授权（仅限插件声明范围，与宿主授权取交集）
           </span>
           <div className="flex flex-wrap gap-2">
             {collectDeclaredTools(authPlugin).map((toolName) => (
               <label
                 key={toolName}
-                className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px]"
+                className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-subtle px-2.5 py-1.5 text-[12px]"
               >
                 <input
                   type="checkbox"
@@ -81,7 +81,7 @@ export function PluginAuthDialog({
 
       {collectDeclaredEvents(authPlugin).length > 0 && (
         <div className="grid gap-2">
-          <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+          <span className="text-[12px] font-medium text-ink-primary">
             房间事件订阅授权（工作台面板仅接收获授权摘要，切换房间或停用立即释放）
           </span>
           {collectDeclaredEvents(authPlugin).map((topic) => {
@@ -89,7 +89,7 @@ export function PluginAuthDialog({
             return (
               <label
                 key={topic}
-                className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-[12px]"
+                className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-subtle px-3 py-2 text-[12px]"
               >
                 <input
                   type="checkbox"
@@ -100,8 +100,8 @@ export function PluginAuthDialog({
                   }
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium text-[var(--ink-primary)]">{meta.title}</div>
-                  <p className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">{meta.detail}</p>
+                  <div className="font-medium text-ink-primary">{meta.title}</div>
+                  <p className="mt-0.5 text-[11.5px] text-ink-muted">{meta.detail}</p>
                 </div>
               </label>
             );
@@ -111,7 +111,7 @@ export function PluginAuthDialog({
 
       {authPlugin.mcp.length > 0 && (
         <div className="grid gap-2.5">
-          <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+          <span className="text-[12px] font-medium text-ink-primary">
             MCP 服务授权（未勾选绝不连接或启动进程）
           </span>
           {authPlugin.mcp.map((mcp) => {
@@ -121,7 +121,7 @@ export function PluginAuthDialog({
             return (
               <div
                 key={mcp.id}
-                className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3"
+                className="rounded-lg border border-border bg-surface p-3"
               >
                 <label className="flex cursor-pointer items-start gap-2 text-[12.5px]">
                   <input
@@ -134,19 +134,19 @@ export function PluginAuthDialog({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <strong className="text-[var(--ink-primary)]">{mcp.name}</strong>
+                      <strong className="text-ink-primary">{mcp.name}</strong>
                       <span className="status-pill">
                         {mcp.mode === 'bind_host' ? '绑定宿主 MCP' : `随包声明 ${mcp.transport}`}
                       </span>
                     </div>
                     {mcp.mode === 'declared' && mcp.transport === 'stdio' && (
-                      <p className="mt-1 font-mono text-[11px] break-all text-[var(--ink-muted)]">
+                      <p className="mt-1 font-mono text-[11px] break-all text-ink-muted">
                         {[mcp.command ?? '', ...(mcp.args ?? [])].join(' ')}
                         {mcp.cwd ? ` (cwd: ${mcp.cwd})` : ''}
                       </p>
                     )}
                     {mcp.mode === 'declared' && mcp.transport !== 'stdio' && (
-                      <p className="mt-1 font-mono text-[11px] break-all text-[var(--ink-muted)]">
+                      <p className="mt-1 font-mono text-[11px] break-all text-ink-muted">
                         {mcp.url}
                       </p>
                     )}
@@ -155,7 +155,7 @@ export function PluginAuthDialog({
 
                 {checked && mcp.mode === 'bind_host' && (
                   <label className="mt-2 grid gap-1 text-[12px]">
-                    <span className="text-[var(--ink-secondary)]">选择宿主已有 MCP 服务</span>
+                    <span className="text-ink-secondary">选择宿主已有 MCP 服务</span>
                     <select
                       value={hostBindings[mcp.mcpId] ?? ''}
                       onChange={(e) =>
@@ -174,7 +174,7 @@ export function PluginAuthDialog({
 
                 {checked && mcp.mode === 'declared' && (mcp.envKeys?.length ?? 0) > 0 && (
                   <div className="mt-2 grid gap-1.5">
-                    <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                    <span className="text-[11.5px] text-ink-secondary">
                       绑定环境变量（凭据仅保存在宿主，不会回传原文）
                     </span>
                     {mcp.envKeys!.map((envKey) => (
@@ -204,7 +204,7 @@ export function PluginAuthDialog({
 
                 {checked && mcp.mode === 'declared' && (mcp.headerKeys?.length ?? 0) > 0 && (
                   <div className="mt-2 grid gap-1.5">
-                    <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                    <span className="text-[11.5px] text-ink-secondary">
                       绑定请求头（凭据仅保存在宿主）
                     </span>
                     {mcp.headerKeys!.map((headerKey) => (

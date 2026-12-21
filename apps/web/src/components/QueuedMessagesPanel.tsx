@@ -118,22 +118,28 @@ export function QueuedMessagesPanel({
 
   return (
     <details
-      className="queued-panel"
+      className="group/queued relative z-[2] mb-2 rounded-[15px] border border-border bg-surface shadow-[0_4px_18px_-12px_rgba(0,0,0,0.2)] [&::details-content]:overflow-clip [&::details-content]:[contain:layout] [&::details-content]:[interpolate-size:allow-keywords] [&:not([open])::details-content]:[block-size:0] motion-safe:[&::details-content]:transition-[block-size,content-visibility,display] motion-safe:[&::details-content]:duration-[220ms] motion-safe:[&::details-content]:ease-[ease] motion-safe:[&::details-content]:[transition-behavior:allow-discrete]"
       open={expanded}
       onToggle={(e) => setExpanded(e.currentTarget.open)}
     >
-      <summary className="queued-panel-summary">
-        <span className="queued-panel-summary-left">
-          <span className="queued-panel-title">排队消息</span>
-          <span className="queued-panel-count">{items.length}</span>
-          <span className="queued-panel-hint">
+      <summary className="flex list-none select-none items-center justify-between gap-2.5 rounded-[14px] px-3.5 py-[9px] transition-colors duration-[120ms] ease-[ease] hover:bg-[color-mix(in_srgb,var(--bg-subtle)_45%,transparent)] group-open/queued:rounded-b-none [&::-webkit-details-marker]:hidden">
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="whitespace-nowrap text-[12.5px] font-semibold text-ink-primary">排队消息</span>
+          <span className="inline-flex h-[19px] min-w-[19px] items-center justify-center rounded-full bg-subtle px-1.5 text-[11px] font-[650] tabular-nums text-ink-secondary">
+            {items.length}
+          </span>
+          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[12px] text-ink-muted">
             {isRunning ? '将在当前任务完成后自动发送' : '已暂停自动发送 · 点击箭头立即发送'}
           </span>
         </span>
-        <ChevronDown size={15} className="queued-panel-chevron" aria-hidden="true" />
+        <ChevronDown
+          size={15}
+          className="shrink-0 -rotate-90 text-ink-muted group-open/queued:rotate-0 motion-safe:transition-[rotate] motion-safe:duration-[180ms] motion-safe:ease-[ease]"
+          aria-hidden="true"
+        />
       </summary>
 
-      <ol className="queued-list">
+      <ol className="m-0 flex max-h-[196px] list-none flex-col gap-0.5 overflow-y-auto px-1.5 pb-1.5 pt-0.5">
         {items.map((item) => {
           const isEditing = editingId === item.id;
           const customAgent = item.customAgentId
@@ -158,12 +164,15 @@ export function QueuedMessagesPanel({
           const busy = Boolean(actingId) || savingEdit;
 
           return (
-            <li key={item.id} className="queued-item">
+            <li
+              key={item.id}
+              className="flex items-center justify-between gap-2.5 rounded-[10px] px-2 py-1.5 transition-colors duration-[120ms] ease-[ease] hover:bg-[color-mix(in_srgb,var(--bg-subtle)_55%,transparent)]"
+            >
               {isEditing ? (
-                <div className="queued-edit-row">
+                <div className="flex w-full items-end gap-1.5">
                   <textarea
                     ref={editInputRef}
-                    className="queued-edit-input"
+                    className="min-w-0 flex-1 resize-none rounded-[8px] border border-border-strong bg-canvas px-[9px] py-1.5 text-[13.5px] leading-[1.45] text-ink-primary outline-none [field-sizing:content] [max-block-size:5lh] focus:border-brand max-[780px]:text-[16px]"
                     rows={1}
                     value={editDraft}
                     disabled={savingEdit}
@@ -180,10 +189,10 @@ export function QueuedMessagesPanel({
                       }
                     }}
                   />
-                  <div className="queued-item-actions">
+                  <div className="inline-flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
-                      className="queued-action-btn save"
+                      className="size-7 shrink-0 rounded-[7px] text-good hover:not-disabled:bg-good-soft hover:not-disabled:text-good"
                       aria-label="保存修改"
                       title="保存修改"
                       disabled={savingEdit || (!editDraft.trim() && item.inputArtifactIds.length === 0)}
@@ -193,7 +202,7 @@ export function QueuedMessagesPanel({
                     </button>
                     <button
                       type="button"
-                      className="queued-action-btn"
+                      className="size-7 shrink-0 rounded-[7px] text-ink-muted hover:not-disabled:bg-hover hover:not-disabled:text-ink-primary"
                       aria-label="取消编辑"
                       title="取消编辑"
                       disabled={savingEdit}
@@ -205,7 +214,7 @@ export function QueuedMessagesPanel({
                 </div>
               ) : (
                 <>
-                  <div className="queued-item-main">
+                  <div className="flex min-w-0 flex-1 items-center gap-[7px]">
                     {showBuiltInTag && (
                       <span className="agent-tag shrink-0" data-agent={item.targetAgent}>
                         @{item.targetAgent}
@@ -216,21 +225,24 @@ export function QueuedMessagesPanel({
                         @{customAgent.slug}
                       </span>
                     )}
-                    <span className="queued-item-text">
+                    <span className="line-clamp-2 min-w-0 flex-1 whitespace-pre-wrap break-words text-[13.5px] leading-[1.45] text-ink-primary">
                       {item.content || `附 ${item.inputArtifactIds.length} 个文件`}
                     </span>
                     {item.inputArtifactIds.length > 0 && (
-                      <span className="queued-item-attachments" title={attachedTitles.join('、')}>
+                      <span
+                        className="inline-flex shrink-0 items-center gap-[3px] rounded-[6px] bg-subtle px-1.5 py-[1px] text-[11px] tabular-nums text-ink-muted"
+                        title={attachedTitles.join('、')}
+                      >
                         <Paperclip size={11} aria-hidden="true" />
                         <span>{item.inputArtifactIds.length}</span>
                       </span>
                     )}
                   </div>
 
-                  <div className="queued-item-actions">
+                  <div className="inline-flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
-                      className="queued-action-btn send-now"
+                      className="size-7 shrink-0 rounded-[7px] text-ink-muted hover:not-disabled:bg-brand-soft hover:not-disabled:text-brand-ink"
                       aria-label={
                         !isRunning
                           ? '立即发送此条排队消息'
@@ -252,7 +264,7 @@ export function QueuedMessagesPanel({
                     </button>
                     <button
                       type="button"
-                      className="queued-action-btn"
+                      className="size-7 shrink-0 rounded-[7px] text-ink-muted hover:not-disabled:bg-hover hover:not-disabled:text-ink-primary"
                       aria-label="编辑此条排队消息"
                       title="编辑"
                       disabled={busy}
@@ -262,7 +274,7 @@ export function QueuedMessagesPanel({
                     </button>
                     <button
                       type="button"
-                      className="queued-action-btn danger"
+                      className="size-7 shrink-0 rounded-[7px] text-ink-muted hover:not-disabled:bg-danger-soft hover:not-disabled:text-danger"
                       aria-label="删除此条排队消息"
                       title="删除"
                       disabled={busy}

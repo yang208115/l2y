@@ -1,11 +1,8 @@
 import {
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
-  type ButtonHTMLAttributes,
-  type CSSProperties,
 } from 'react';
 import type {
   AgyCapabilities,
@@ -15,6 +12,8 @@ import type {
 } from '@l2y/shared';
 import { Check, ChevronDown, ChevronRight, Gauge, RefreshCw } from 'lucide-react';
 import { summarizeAgyQuota } from '../agyUsage.js';
+import { cn } from '@/lib/utils';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { AgyUsageCard } from './AgyUsageCard.js';
 
 type AgentModelPickerProps = (
@@ -35,9 +34,6 @@ type AgentModelPickerProps = (
   onSelect: (modelValue: string) => Promise<void>;
   onRefresh: () => Promise<void>;
 };
-
-const SUPPORTS_POPOVER =
-  typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
 
 const USAGE_STALE_MS = 60_000;
 const FLYOUT_SPACE_PX = 308;
@@ -60,11 +56,6 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
   const usageError = !isCodex ? props.usageError : undefined;
   const onLoadUsage = !isCodex ? props.onLoadUsage : undefined;
 
-  const rawId = useId();
-  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const popoverId = `agent-model-popover-${safeId}`;
-  const anchorName = `--agent-model-trigger-${safeId}`;
-
   const [open, setOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [usagePinned, setUsagePinned] = useState(false);
@@ -72,8 +63,6 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
 
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const usageTriggerRef = useRef<HTMLButtonElement>(null);
@@ -104,35 +93,11 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
     clearHoverCloseTimer();
     setUsageOpen(false);
     setUsagePinned(false);
-    if (SUPPORTS_POPOVER) {
-      const el = popoverRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
-      el?.hidePopover?.();
-    } else {
-      setOpen(false);
-    }
+    autoFetchGuardRef.current = false;
+    setOpen(false);
   };
 
-  // Sync open state with native Popover API toggle events
-  useEffect(() => {
-    if (!SUPPORTS_POPOVER) return;
-    const el = popoverRef.current;
-    if (!el) return;
-    const onToggle = (event: Event) => {
-      const toggleEvent = event as ToggleEvent;
-      const isNowOpen = toggleEvent.newState === 'open';
-      setOpen(isNowOpen);
-      if (!isNowOpen) {
-        clearHoverCloseTimer();
-        setUsageOpen(false);
-        setUsagePinned(false);
-        autoFetchGuardRef.current = false;
-      }
-    };
-    el.addEventListener('toggle', onToggle);
-    return () => el.removeEventListener('toggle', onToggle);
-  }, []);
-
-  // Focus selected option on open and manage fallback outside-click / Escape dismissal
+  // Focus selected option on open and intercept Escape when the AGY usage subview is open
   useEffect(() => {
     if (!open) return;
     const focusTimer = window.requestAnimationFrame(() => {
@@ -150,34 +115,13 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
         setUsageOpen(false);
         setUsagePinned(false);
         usageTriggerRef.current?.focus();
-        return;
-      }
-      if (!SUPPORTS_POPOVER) {
-        setOpen(false);
-        setUsageOpen(false);
-        setUsagePinned(false);
-        triggerRef.current?.focus();
-      }
-    };
-
-    const handlePointerDown = (event: globalThis.PointerEvent) => {
-      if (!SUPPORTS_POPOVER && wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
-        setUsageOpen(false);
-        setUsagePinned(false);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
-    if (!SUPPORTS_POPOVER) {
-      window.addEventListener('pointerdown', handlePointerDown);
-    }
     return () => {
       window.cancelAnimationFrame(focusTimer);
       window.removeEventListener('keydown', handleKeyDown, true);
-      if (!SUPPORTS_POPOVER) {
-        window.removeEventListener('pointerdown', handlePointerDown);
-      }
     };
   }, [open, isCodex, usageOpen, flyoutSide, usagePinned]);
 
@@ -237,183 +181,8 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
     }
   }
 
-  const nativeTriggerAttrs = SUPPORTS_POPOVER
-    ? ({ popoverTarget: popoverId } as ButtonHTMLAttributes<HTMLButtonElement>)
-    : {};
-  const triggerStyle = SUPPORTS_POPOVER ? ({ anchorName } as CSSProperties) : undefined;
-  const popoverStyle = SUPPORTS_POPOVER ? ({ positionAnchor: anchorName } as CSSProperties) : undefined;
-
   const showInlineUsage = !isCodex && usageOpen && flyoutSide === 'inline';
   const showSideFlyout = !isCodex && usageOpen && flyoutSide !== 'inline';
-
-  const cardContent = (
-    <div
-      className="agent-model-popover-stage"
-      onMouseLeave={scheduleHoverClose}
-    >
-      <div
-        ref={cardRef}
-        className="agent-model-popover"
-        data-agent={agent}
-        tabIndex={-1}
-        aria-label={`${label} 模型`}
-      >
-        {showInlineUsage ? (
-          <AgyUsageCard
-            usage={usage}
-            loading={usageLoading}
-            error={usageError}
-            activeModelName={activeModel?.name}
-            activeModelValue={activeId}
-            variant="popover"
-            onRefresh={() => (onLoadUsage ? onLoadUsage(true) : undefined)}
-            onBack={() => {
-              clearHoverCloseTimer();
-              setUsageOpen(false);
-              setUsagePinned(false);
-              window.requestAnimationFrame(() => usageTriggerRef.current?.focus());
-            }}
-          />
-        ) : (
-          <>
-            <div className="agent-model-popover-header">
-              <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                {isCodex ? 'Codex 模型 · 当前工作区' : '@agy ACP 模型'}
-              </span>
-              <button
-                type="button"
-                className="icon-btn"
-                title={`刷新 ${label} 模型列表`}
-                aria-label={`刷新 ${label} 模型列表`}
-                disabled={loading || saving}
-                onClick={() => { setSaveError(''); void onRefresh(); }}
-              >
-                <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-              </button>
-            </div>
-
-            {error && (
-              <div role="alert" className="px-3 py-2.5 text-[12px] text-[var(--danger)] break-words">
-                {error}
-              </div>
-            )}
-            {!capabilities || (loading && models.length === 0) ? (
-              <div className="px-3 py-3 text-[12px] text-[var(--ink-muted)]">
-                正在读取 {label} 可用模型…
-              </div>
-            ) : models.length === 0 && !error ? (
-              <div className="px-3 py-3 text-[12px] text-[var(--ink-muted)]">
-                未找到可用模型，请刷新重试
-              </div>
-            ) : null}
-            {capabilities && (isCodex || models.length > 0) && (
-              <div className="agent-model-list" role="listbox" aria-label="可用模型">
-                {isCodex && (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={!capabilities.selectedModel}
-                    className="agent-model-item"
-                    disabled={saving || loading}
-                    onClick={() => void pick('')}
-                  >
-                    <span className="min-w-0 flex-1">
-                      跟随 Codex 默认
-                      {defaultId && <span className="block truncate text-[11px] font-normal">{defaultId}</span>}
-                    </span>
-                    {!capabilities.selectedModel && <Check size={13} />}
-                  </button>
-                )}
-                {models.map((model) => {
-                  const selected = model.value === (isCodex ? capabilities.selectedModel : activeId);
-                  return (
-                    <button
-                      key={model.value}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      className="agent-model-item"
-                      title={model.value}
-                      disabled={saving || loading}
-                      onClick={() => void pick(model.value)}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                      {'thoughtLevels' in model && model.thoughtLevels.length > 0 && (
-                        <span className="text-[11px] text-[var(--ink-muted)]">
-                          {model.thoughtLevels.length}档
-                        </span>
-                      )}
-                      {selected && <Check size={13} className="shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {!isCodex && (
-              <div className="agent-model-popover-footer">
-                <button
-                  ref={usageTriggerRef}
-                  type="button"
-                  className="agent-model-usage-trigger"
-                  aria-expanded={usageOpen}
-                  data-open={usageOpen ? 'true' : undefined}
-                  onMouseEnter={() => {
-                    clearHoverCloseTimer();
-                    setUsageOpen(true);
-                  }}
-                  onClick={() => {
-                    clearHoverCloseTimer();
-                    if (usageOpen && usagePinned) {
-                      setUsageOpen(false);
-                      setUsagePinned(false);
-                    } else {
-                      setUsageOpen(true);
-                      setUsagePinned(true);
-                    }
-                  }}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Gauge size={13.5} className="shrink-0" aria-hidden="true" />
-                    <span className="truncate">查看额度</span>
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1.5">
-                    {usageLoading ? (
-                      <RefreshCw size={11.5} className="animate-spin text-[var(--ink-muted)]" />
-                    ) : quotaSummary ? (
-                      <span className="agy-usage-mini-badge" data-level={quotaSummary.level}>
-                        {Math.round(quotaSummary.minRemainingPercent)}%
-                      </span>
-                    ) : null}
-                    <ChevronRight size={13} className="text-[var(--ink-muted)]" aria-hidden="true" />
-                  </span>
-                </button>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      {showSideFlyout && (
-        <div
-          className="agy-usage-flyout"
-          data-side={flyoutSide}
-          onMouseEnter={clearHoverCloseTimer}
-          onMouseLeave={scheduleHoverClose}
-        >
-          <AgyUsageCard
-            usage={usage}
-            loading={usageLoading}
-            error={usageError}
-            activeModelName={activeModel?.name}
-            activeModelValue={activeId}
-            variant="popover"
-            onRefresh={() => (onLoadUsage ? onLoadUsage(true) : undefined)}
-          />
-        </div>
-      )}
-    </div>
-  );
 
   const triggerTitle = isCodex
     ? `选择 @codex 模型 · ${activeId || '默认'}${effort ? ` (${effort})` : ''}`
@@ -422,67 +191,243 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
       : '选择 @agy ACP 模型';
 
   return (
-    <div ref={wrapRef} className="reasoning-popover-wrap min-w-0">
-      {SUPPORTS_POPOVER ? (
-        <div
-          ref={popoverRef}
-          id={popoverId}
-          {...({ popover: 'auto' } as Record<string, string>)}
-          className="agent-model-popover-layer"
-          data-agent={agent}
-          style={popoverStyle}
-          aria-label={`${label} 模型与额度`}
-        >
-          {cardContent}
-        </div>
-      ) : (
-        open && (
-          <div
-            className="agent-model-popover-layer agent-model-popover-fallback"
-            data-agent={agent}
-            aria-label={`${label} 模型与额度`}
-          >
-            {cardContent}
-          </div>
-        )
-      )}
-
-      <button
-        ref={triggerRef}
-        type="button"
-        className="model-chip"
-        aria-expanded={open}
-        aria-controls={SUPPORTS_POPOVER ? popoverId : undefined}
-        title={triggerTitle}
-        style={triggerStyle}
-        onClick={() => {
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
           setSaveError('');
-          if (!SUPPORTS_POPOVER) {
-            setOpen((prev) => {
-              const next = !prev;
-              if (!next) {
-                clearHoverCloseTimer();
-                setUsageOpen(false);
-                setUsagePinned(false);
-                autoFetchGuardRef.current = false;
-              }
-              return next;
-            });
-          }
-        }}
-        {...nativeTriggerAttrs}
+        } else {
+          clearHoverCloseTimer();
+          setUsageOpen(false);
+          setUsagePinned(false);
+          autoFetchGuardRef.current = false;
+        }
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <button
+            ref={triggerRef}
+            type="button"
+            className="inline-flex h-7 max-w-[240px] min-w-0 items-center gap-[7px] rounded-[7px] px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary"
+            title={triggerTitle}
+          />
+        }
       >
         <span className="truncate">{chipLabel}</span>
         {!isCodex && (
           <Gauge
             size={13}
-            className="agy-quota-chip-icon"
-            data-level={quotaSummary?.level ?? 'idle'}
+            className={cn(
+              'shrink-0',
+              quotaSummary?.level === 'ok'
+                ? 'text-good'
+                : quotaSummary?.level === 'warn'
+                  ? 'text-warn'
+                  : quotaSummary?.level === 'danger'
+                    ? 'text-danger'
+                    : 'text-ink-muted',
+            )}
             aria-hidden="true"
           />
         )}
         <ChevronDown size={13} />
-      </button>
-    </div>
+      </PopoverTrigger>
+
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={10}
+        aria-label={`${label} 模型与额度`}
+        className="w-auto max-w-[calc(100vw-24px)] gap-0 overflow-visible rounded-none border-0 bg-transparent p-0 text-ink-primary shadow-none ring-0"
+      >
+        <div
+          className="relative flex items-end"
+          onMouseLeave={scheduleHoverClose}
+        >
+          <div
+            ref={cardRef}
+            className="relative flex w-[min(268px,calc(100vw-32px))] flex-col overflow-hidden rounded-[14px] border border-[light-dark(rgba(43,35,25,0.12),rgba(255,255,255,0.1))] bg-[light-dark(#fffdf9,#252422)] shadow-l2y-dialog focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+            data-agent={agent}
+            tabIndex={-1}
+            aria-label={`${label} 模型`}
+          >
+            {showInlineUsage ? (
+              <AgyUsageCard
+                usage={usage}
+                loading={usageLoading}
+                error={usageError}
+                activeModelName={activeModel?.name}
+                activeModelValue={activeId}
+                variant="popover"
+                onRefresh={() => (onLoadUsage ? onLoadUsage(true) : undefined)}
+                onBack={() => {
+                  clearHoverCloseTimer();
+                  setUsageOpen(false);
+                  setUsagePinned(false);
+                  window.requestAnimationFrame(() => usageTriggerRef.current?.focus());
+                }}
+              />
+            ) : (
+              <>
+                <div className="flex items-center justify-between border-b border-border py-2 pr-2.5 pl-3">
+                  <span className="text-[12.5px] font-semibold text-ink-primary">
+                    {isCodex ? 'Codex 模型 · 当前工作区' : '@agy ACP 模型'}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={`刷新 ${label} 模型列表`}
+                    aria-label={`刷新 ${label} 模型列表`}
+                    disabled={loading || saving}
+                    onClick={() => { setSaveError(''); void onRefresh(); }}
+                  >
+                    <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+                  </button>
+                </div>
+
+                {error && (
+                  <div role="alert" className="px-3 py-2.5 text-[12px] break-words text-danger">
+                    {error}
+                  </div>
+                )}
+                {!capabilities || (loading && models.length === 0) ? (
+                  <div className="px-3 py-3 text-[12px] text-ink-muted">
+                    正在读取 {label} 可用模型…
+                  </div>
+                ) : models.length === 0 && !error ? (
+                  <div className="px-3 py-3 text-[12px] text-ink-muted">
+                    未找到可用模型，请刷新重试
+                  </div>
+                ) : null}
+                {capabilities && (isCodex || models.length > 0) && (
+                  <div className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto p-1" role="listbox" aria-label="可用模型">
+                    {isCodex && (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={!capabilities.selectedModel}
+                        className={cn(
+                          'w-full shrink-0 justify-start rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] text-ink-primary hover:bg-subtle',
+                          !capabilities.selectedModel && 'bg-codex-soft font-semibold text-codex hover:bg-codex-soft',
+                        )}
+                        disabled={saving || loading}
+                        onClick={() => void pick('')}
+                      >
+                        <span className="min-w-0 flex-1">
+                          跟随 Codex 默认
+                          {defaultId && <span className="block truncate text-[11px] font-normal">{defaultId}</span>}
+                        </span>
+                        {!capabilities.selectedModel && <Check size={13} />}
+                      </button>
+                    )}
+                    {models.map((model) => {
+                      const selected = model.value === (isCodex ? capabilities.selectedModel : activeId);
+                      return (
+                        <button
+                          key={model.value}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          className={cn(
+                            'w-full shrink-0 justify-start rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] text-ink-primary hover:bg-subtle',
+                            selected && (isCodex
+                              ? 'bg-codex-soft font-semibold text-codex hover:bg-codex-soft'
+                              : 'bg-agy-soft font-semibold text-agy hover:bg-agy-soft'),
+                          )}
+                          title={model.value}
+                          disabled={saving || loading}
+                          onClick={() => void pick(model.value)}
+                        >
+                          <span className="min-w-0 flex-1 truncate">{model.name}</span>
+                          {'thoughtLevels' in model && model.thoughtLevels.length > 0 && (
+                            <span className="text-[11px] text-ink-muted">
+                              {model.thoughtLevels.length}档
+                            </span>
+                          )}
+                          {selected && <Check size={13} className="shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!isCodex && (
+                  <div className="border-t border-border bg-[light-dark(rgba(43,35,25,0.02),rgba(255,255,255,0.02))] p-1">
+                    <button
+                      ref={usageTriggerRef}
+                      type="button"
+                      className="w-full justify-between gap-2 rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] font-medium text-ink-primary hover:bg-subtle data-[open=true]:bg-subtle"
+                      aria-expanded={usageOpen}
+                      data-open={usageOpen ? 'true' : undefined}
+                      onMouseEnter={() => {
+                        clearHoverCloseTimer();
+                        setUsageOpen(true);
+                      }}
+                      onClick={() => {
+                        clearHoverCloseTimer();
+                        if (usageOpen && usagePinned) {
+                          setUsageOpen(false);
+                          setUsagePinned(false);
+                        } else {
+                          setUsageOpen(true);
+                          setUsagePinned(true);
+                        }
+                      }}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Gauge size={13.5} className="shrink-0" aria-hidden="true" />
+                        <span className="truncate">查看额度</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {usageLoading ? (
+                          <RefreshCw size={11.5} className="animate-spin text-ink-muted" />
+                        ) : quotaSummary ? (
+                          <span
+                            className={cn(
+                              'text-[11px] leading-none font-semibold tabular-nums',
+                              quotaSummary.level === 'warn'
+                                ? 'text-warn'
+                                : quotaSummary.level === 'danger'
+                                  ? 'text-danger'
+                                  : 'text-good',
+                            )}
+                          >
+                            {Math.round(quotaSummary.minRemainingPercent)}%
+                          </span>
+                        ) : null}
+                        <ChevronRight size={13} className="text-ink-muted" aria-hidden="true" />
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {showSideFlyout && (
+            <div
+              className={cn(
+                'absolute bottom-0 z-[2] w-[296px] overflow-hidden rounded-[14px] border border-[light-dark(rgba(43,35,25,0.12),rgba(255,255,255,0.1))] bg-[light-dark(#fffdf9,#252422)] shadow-l2y-dialog',
+                flyoutSide === 'right' ? 'left-[calc(100%+8px)]' : 'right-[calc(100%+8px)]',
+              )}
+              onMouseEnter={clearHoverCloseTimer}
+              onMouseLeave={scheduleHoverClose}
+            >
+              <AgyUsageCard
+                usage={usage}
+                loading={usageLoading}
+                error={usageError}
+                activeModelName={activeModel?.name}
+                activeModelValue={activeId}
+                variant="popover"
+                onRefresh={() => (onLoadUsage ? onLoadUsage(true) : undefined)}
+              />
+            </div>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

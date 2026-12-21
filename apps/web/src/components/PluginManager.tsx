@@ -483,7 +483,7 @@ export function PluginManager({
     <div className="fields">
       {!inSubView && (
         <>
-          <p className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+          <p className="text-[12.5px] leading-relaxed text-ink-muted">
             支持声明式插件（<code>skills</code>、<code>agents</code>、受控 <code>mcp</code>、宿主渲染 <code>panels</code>）以及同进程 Node ESM 可执行插件（<code>runtime</code>，如 OneBot v11 QQ 适配器）。预览绝不执行代码，安装默认停用。
           </p>
 
@@ -529,12 +529,12 @@ export function PluginManager({
       )}
 
       {error && (
-        <div className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger)]/10 px-3 py-2 text-[12.5px] text-[var(--danger)]">
+        <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-[12.5px] text-danger">
           {error}
         </div>
       )}
       {notice && (
-        <div className="rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-2 text-[12.5px] text-[var(--accent-ink)]">
+        <div className="rounded-lg border border-brand/35 bg-brand-soft px-3 py-2 text-[12.5px] text-brand-ink">
           {notice}
         </div>
       )}
@@ -597,7 +597,7 @@ export function PluginManager({
       ) : loading ? (
         <p className="muted text-[12.5px]">正在加载插件...</p>
       ) : plugins.length === 0 ? (
-        <div className="settings-card items-center py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
+        <div className="settings-card items-center py-6 text-center text-[12.5px] text-ink-muted">
           尚未安装任何插件。点击右上角「从本地目录安装」预览并导入插件。
         </div>
       ) : (

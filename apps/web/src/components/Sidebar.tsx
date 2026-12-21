@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { Room, Workspace } from '@l2y/shared';
 import { formatRelativeTime, workspaceDisplayLabels } from '../format.js';
+import { cn } from '@/lib/utils';
 import { ServerBrand } from './ServerBrand.js';
 
 interface Props {
@@ -93,23 +94,40 @@ function CollapsibleSessionList({
       {visibleRooms.map((room) => {
         const isCurrent = currentId === room.id;
         return (
-          <div key={room.id} className={isCurrent ? 'session-row current' : 'session-row'}>
+          <div
+            key={room.id}
+            className={cn(
+              'group/row relative flex items-center rounded-[9px] text-ink-secondary',
+              isCurrent
+                ? "bg-surface text-ink-primary shadow-[0_1px_2px_rgba(0,0,0,0.05)] before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-[3px] before:bg-brand before:content-['']"
+                : 'hover:bg-hover',
+            )}
+          >
             <button
               type="button"
-              className="session-link"
+              className="flex min-w-0 flex-1 flex-col items-stretch justify-center gap-0.5 rounded-[9px] py-2 pr-[10px] pl-3 text-left"
               title={room.title}
               onClick={() => onSelect(room.id)}
             >
-              <div className="session-link-top">
-                <span className="session-title">{room.title}</span>
-                <span className="session-time">{formatRelativeTime(room.updatedAt)}</span>
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={cn(
+                    'min-w-0 truncate text-[13px] text-inherit',
+                    isCurrent ? 'font-semibold' : 'font-medium',
+                  )}
+                >
+                  {room.title}
+                </span>
+                <span className="shrink-0 text-[11px] tabular-nums text-ink-muted">
+                  {formatRelativeTime(room.updatedAt)}
+                </span>
               </div>
             </button>
             <button
               type="button"
               title="删除会话"
               aria-label={`删除 ${room.title}`}
-              className="session-delete"
+              className="mr-1 hidden size-7 shrink-0 rounded-[7px] text-ink-muted group-hover/row:inline-flex group-focus-within/row:inline-flex hover:bg-danger-soft hover:text-danger [@media(hover:none)]:inline-flex [@media(hover:none)]:opacity-100"
               onClick={() => onDelete(room)}
             >
               <Trash2 size={14} />
@@ -120,7 +138,7 @@ function CollapsibleSessionList({
       {hasOverflow && (
         <button
           type="button"
-          className="session-overflow-toggle"
+          className="min-h-7 w-full justify-start gap-[6px] rounded-[8px] py-[5px] pr-[10px] pl-3 text-left text-[12px] font-medium text-ink-muted hover:bg-hover hover:text-ink-secondary [@media(pointer:coarse)]:min-h-9"
           aria-expanded={expanded}
           aria-label={`${toggleText}（${groupLabel}）`}
           onClick={onToggleExpand}
@@ -247,8 +265,11 @@ export function Sidebar(props: Props) {
   const isIndependentDraft = !current && !activeWorkspacePath;
 
   return (
-    <aside className="sidebar" aria-label="会话导航">
-      <header className="sidebar-header">
+    <aside
+      className="flex w-[274px] shrink-0 flex-col border-r border-border bg-rail px-[14px] pt-4 pb-[14px] max-[780px]:fixed max-[780px]:inset-y-0 max-[780px]:left-0 max-[780px]:z-20 max-[780px]:max-w-[85vw] max-[780px]:shadow-l2y-dialog"
+      aria-label="会话导航"
+    >
+      <header className="flex items-center gap-[10px] px-[6px] pt-1 pb-[14px]">
         <ServerBrand online={online} />
         <button
           type="button"
@@ -261,10 +282,15 @@ export function Sidebar(props: Props) {
         </button>
       </header>
 
-      <div className="sidebar-actions">
+      <div className="mb-3 flex gap-[6px]">
         <button
           type="button"
-          className={current && props.activeView === 'chat' ? 'new-session-btn' : props.activeView === 'chat' ? 'new-session-btn active' : 'new-session-btn'}
+          className={cn(
+            'h-9 flex-1 justify-start rounded-[10px] border border-border bg-surface px-3 text-[13px] font-semibold text-ink-primary hover:not-disabled:border-border-strong hover:not-disabled:bg-surface hover:not-disabled:text-brand-ink [&_svg]:text-brand',
+            !current &&
+              props.activeView === 'chat' &&
+              'border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-soft)_50%,var(--bg-surface))]',
+          )}
           onClick={() => props.onNewChat(activeWorkspacePath)}
         >
           <Plus size={16} />
@@ -272,7 +298,7 @@ export function Sidebar(props: Props) {
         </button>
         <button
           type="button"
-          className="new-workspace-btn"
+          className="h-9 shrink-0 gap-[5px] rounded-[10px] border border-border bg-surface px-[10px] text-[12.5px] font-[550] text-ink-secondary hover:not-disabled:border-border-strong hover:not-disabled:text-brand-ink"
           title="添加本地工作区"
           aria-label="添加本地工作区"
           onClick={props.onAddWorkspace}
@@ -284,7 +310,11 @@ export function Sidebar(props: Props) {
 
       <button
         type="button"
-        className={props.activeView === 'plugin-console' ? 'sidebar-console-btn active' : 'sidebar-console-btn'}
+        className={cn(
+          'mb-[10px] h-[34px] w-full justify-start rounded-[9px] border border-border bg-surface px-[10px] text-[12.5px] font-[550] text-ink-secondary hover:not-disabled:border-border-strong hover:not-disabled:text-brand-ink',
+          props.activeView === 'plugin-console' &&
+            'border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-soft)_55%,var(--bg-surface))] text-brand-ink',
+        )}
         aria-current={props.activeView === 'plugin-console' ? 'page' : undefined}
         onClick={props.onOpenPluginConsole}
       >
@@ -292,11 +322,12 @@ export function Sidebar(props: Props) {
         <span className="truncate">插件控制台</span>
         {props.hasRuntimePlugins && (
           <span
-            className={
+            className={cn(
+              'ml-auto rounded-full px-[7px] py-[1px] text-[10.5px] font-semibold whitespace-nowrap',
               props.runningRuntimePluginCount > 0
-                ? 'sidebar-console-badge running'
-                : 'sidebar-console-badge'
-            }
+                ? 'bg-good-soft text-good'
+                : 'bg-subtle text-ink-muted',
+            )}
           >
             {props.runningRuntimePluginCount > 0
               ? `${props.runningRuntimePluginCount} 运行中`
@@ -306,10 +337,14 @@ export function Sidebar(props: Props) {
       </button>
 
       {(rooms.length > 0 || workspaces.length > 0) && (
-        <div className="sidebar-search">
-          <Search size={14} />
+        <div className="relative mb-[10px]">
+          <Search
+            size={14}
+            className="pointer-events-none absolute top-1/2 left-[10px] -translate-y-1/2 text-ink-muted"
+          />
           <input
             type="search"
+            className="h-8 w-full rounded-[8px] border border-border bg-surface/75 pr-7 pl-[30px] text-[12.5px] text-ink-primary placeholder:text-ink-muted focus:border-brand focus:bg-surface focus:outline-none"
             aria-label="搜索会话或工作区"
             placeholder="搜索会话或工作区..."
             value={query}
@@ -318,7 +353,7 @@ export function Sidebar(props: Props) {
           {query && (
             <button
               type="button"
-              className="sidebar-search-clear"
+              className="absolute top-1/2 right-1 size-6 -translate-y-1/2 rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
               aria-label="清除搜索"
               onClick={() => setQuery('')}
             >
@@ -328,16 +363,16 @@ export function Sidebar(props: Props) {
         </div>
       )}
 
-      <div className="session-list">
-        <section className="sidebar-section" aria-label="工作区">
-          <div className="sidebar-section-header">
-            <span className="sidebar-section-title">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5">
+        <section className="flex flex-col gap-0.5" aria-label="工作区">
+          <div className="flex items-center justify-between pt-0.5 pr-1 pb-1 pl-2 text-[11.5px] font-semibold text-ink-muted">
+            <span className="inline-flex items-center gap-[6px]">
               <span>工作区</span>
-              <span className="sidebar-section-count">{visibleGroups.length}</span>
+              <span className="text-[11px] tabular-nums opacity-[0.78]">{visibleGroups.length}</span>
             </span>
             <button
               type="button"
-              className="sidebar-section-action"
+              className="size-[22px] rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
               title="添加本地工作区"
               aria-label="添加本地工作区"
               onClick={props.onAddWorkspace}
@@ -349,7 +384,7 @@ export function Sidebar(props: Props) {
           {visibleGroups.length === 0 && !q && (
             <button
               type="button"
-              className="workspace-empty-btn"
+              className="h-[34px] w-full justify-start rounded-[8px] border border-dashed border-border-strong bg-transparent px-[10px] text-[12px] font-medium text-ink-muted hover:border-brand hover:bg-[color-mix(in_srgb,var(--accent-soft)_35%,transparent)] hover:text-brand-ink"
               onClick={props.onAddWorkspace}
             >
               <FolderPlus size={14} />
@@ -361,34 +396,39 @@ export function Sidebar(props: Props) {
             const isDraftHere = !current && activeWorkspacePath === group.path;
             const isCollapsed = q ? false : Boolean(collapsedWorkspaces[group.path]);
             return (
-              <div key={group.path} className="workspace-group">
-                <div className="workspace-row" data-active={activeWorkspacePath === group.path}>
+              <div key={group.path} className="flex flex-col">
+                <div
+                  className="group/wsrow flex items-center gap-0.5 rounded-[8px] pr-0.5 text-ink-secondary hover:bg-hover data-[active=true]:text-ink-primary"
+                  data-active={activeWorkspacePath === group.path}
+                >
                   <button
                     type="button"
-                    className="workspace-toggle"
+                    className="min-w-0 flex-1 justify-start gap-[6px] rounded-[8px] py-[6px] pr-[6px] pl-2 text-left text-[12.5px] font-semibold text-inherit"
                     aria-expanded={!isCollapsed}
                     title={group.path}
                     onClick={() => props.onToggleWorkspace(group.path)}
                   >
                     {isCollapsed ? (
-                      <ChevronRight size={13} className="shrink-0 text-[var(--ink-muted)]" />
+                      <ChevronRight size={13} className="shrink-0 text-ink-muted" />
                     ) : (
-                      <ChevronDown size={13} className="shrink-0 text-[var(--ink-muted)]" />
+                      <ChevronDown size={13} className="shrink-0 text-ink-muted" />
                     )}
                     {isCollapsed ? (
-                      <Folder size={14} className="shrink-0 text-[var(--accent-ink)]" />
+                      <Folder size={14} className="shrink-0 text-brand-ink" />
                     ) : (
-                      <FolderOpen size={14} className="shrink-0 text-[var(--accent-ink)]" />
+                      <FolderOpen size={14} className="shrink-0 text-brand-ink" />
                     )}
-                    <span className="workspace-name">{group.label}</span>
+                    <span className="min-w-0 flex-1 truncate">{group.label}</span>
                     {isCollapsed && group.totalRooms > 0 && (
-                      <span className="workspace-count">{group.totalRooms}</span>
+                      <span className="shrink-0 rounded-full bg-subtle px-[6px] text-[11px] leading-4 font-medium tabular-nums text-ink-muted">
+                        {group.totalRooms}
+                      </span>
                     )}
                   </button>
-                  <div className="workspace-row-actions">
+                  <div className="flex shrink-0 items-center gap-[1px]">
                     <button
                       type="button"
-                      className="workspace-action-btn"
+                      className="size-6 rounded-[6px] text-ink-muted opacity-[0.72] group-hover/wsrow:opacity-100 group-focus-within/wsrow:opacity-100 hover:bg-[color-mix(in_srgb,var(--bg-surface)_80%,var(--bg-hover))] hover:text-ink-primary"
                       title={`在 ${group.label} 中新建会话`}
                       aria-label={`在 ${group.label} 中新建会话`}
                       onClick={() => props.onNewChat(group.path)}
@@ -398,7 +438,7 @@ export function Sidebar(props: Props) {
                     {group.totalRooms === 0 && (
                       <button
                         type="button"
-                        className="workspace-action-btn danger"
+                        className="size-6 rounded-[6px] text-ink-muted opacity-[0.72] group-hover/wsrow:opacity-100 group-focus-within/wsrow:opacity-100 hover:bg-danger-soft hover:text-danger"
                         title="移除空工作区"
                         aria-label={`移除空工作区 ${group.label}`}
                         onClick={() => props.onRemoveWorkspace(group.path)}
@@ -410,13 +450,20 @@ export function Sidebar(props: Props) {
                 </div>
 
                 {!isCollapsed && (
-                  <div className="workspace-sessions">
+                  <div className="mt-0.5 mb-[6px] ml-[13px] flex flex-col gap-0.5 border-l border-border pl-2">
                     {isDraftHere && !q && (
-                      <div className="session-row current draft">
-                        <div className="session-link" title={group.path}>
-                          <div className="session-link-top">
-                            <span className="session-title">新会话</span>
-                            <span className="session-draft-badge">草稿</span>
+                      <div className="relative flex items-center rounded-[9px] bg-surface text-ink-primary shadow-[0_1px_2px_rgba(0,0,0,0.05)] before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-[3px] before:bg-brand before:content-['']">
+                        <div
+                          className="flex min-w-0 flex-1 flex-col items-stretch justify-center gap-0.5 rounded-[9px] py-2 pr-[10px] pl-3 text-left"
+                          title={group.path}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="min-w-0 truncate text-[13px] font-semibold italic text-inherit">
+                              新会话
+                            </span>
+                            <span className="shrink-0 rounded-full bg-brand-soft px-[6px] text-[10.5px] leading-4 font-[550] text-brand-ink">
+                              草稿
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -441,7 +488,7 @@ export function Sidebar(props: Props) {
                     {group.rooms.length === 0 && !isDraftHere && !q && (
                       <button
                         type="button"
-                        className="workspace-start-btn"
+                        className="w-full justify-start gap-[5px] rounded-[8px] px-[10px] py-[6px] text-left text-[12px] text-ink-muted hover:bg-hover hover:text-brand-ink"
                         onClick={() => props.onNewChat(group.path)}
                       >
                         <Plus size={12} />
@@ -455,15 +502,15 @@ export function Sidebar(props: Props) {
           })}
         </section>
 
-        <section className="sidebar-section" aria-label="独立对话">
-          <div className="sidebar-section-header">
-            <span className="sidebar-section-title">
+        <section className="flex flex-col gap-0.5" aria-label="独立对话">
+          <div className="flex items-center justify-between pt-0.5 pr-1 pb-1 pl-2 text-[11.5px] font-semibold text-ink-muted">
+            <span className="inline-flex items-center gap-[6px]">
               <span>独立对话</span>
-              <span className="sidebar-section-count">{visibleIndependent.length}</span>
+              <span className="text-[11px] tabular-nums opacity-[0.78]">{visibleIndependent.length}</span>
             </span>
             <button
               type="button"
-              className="sidebar-section-action"
+              className="size-[22px] rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
               title="新建独立对话"
               aria-label="新建独立对话"
               onClick={() => props.onNewChat('')}
@@ -473,11 +520,15 @@ export function Sidebar(props: Props) {
           </div>
 
           {isIndependentDraft && !q && (
-            <div className="session-row current draft">
-              <div className="session-link">
-                <div className="session-link-top">
-                  <span className="session-title">新对话</span>
-                  <span className="session-draft-badge">草稿</span>
+            <div className="relative flex items-center rounded-[9px] bg-surface text-ink-primary shadow-[0_1px_2px_rgba(0,0,0,0.05)] before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-[3px] before:bg-brand before:content-['']">
+              <div className="flex min-w-0 flex-1 flex-col items-stretch justify-center gap-0.5 rounded-[9px] py-2 pr-[10px] pl-3 text-left">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-[13px] font-semibold italic text-inherit">
+                    新对话
+                  </span>
+                  <span className="shrink-0 rounded-full bg-brand-soft px-[6px] text-[10.5px] leading-4 font-[550] text-brand-ink">
+                    草稿
+                  </span>
                 </div>
               </div>
             </div>
@@ -502,14 +553,22 @@ export function Sidebar(props: Props) {
         </section>
       </div>
 
-      <footer className="sidebar-footer">
-        <button type="button" className="sidebar-settings-btn" onClick={props.onSettings}>
+      <footer className="mt-2 flex items-center justify-between gap-2 border-t border-border px-1 pt-[10px] pb-0.5">
+        <button
+          type="button"
+          className="h-[34px] flex-1 justify-start px-[10px] text-[13px] font-[550] text-ink-secondary hover:bg-hover hover:text-ink-primary"
+          onClick={props.onSettings}
+        >
           <Settings size={15} />
           <span>设置</span>
         </button>
         <button
           type="button"
-          className={props.petsEnabled ? 'icon-btn active-pet-toggle' : 'icon-btn'}
+          className={cn(
+            'icon-btn',
+            props.petsEnabled &&
+              'bg-brand-soft text-brand-ink hover:not-disabled:bg-[color-mix(in_srgb,var(--accent-soft)_75%,var(--bg-hover))] hover:not-disabled:text-brand-strong',
+          )}
           onClick={props.onTogglePets}
           aria-pressed={props.petsEnabled}
           title={props.petsEnabled ? '隐藏网页像素伙伴' : '显示网页像素伙伴'}

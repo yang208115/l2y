@@ -39,9 +39,12 @@ export function AutocompletePopover({
   onSelect,
 }: AutocompletePopoverProps) {
   return (
-    <div className="composer-autocomplete" aria-label="快捷指令补全">
-      <div className="composer-autocomplete-header">
-        <span className="truncate font-medium text-[var(--ink-secondary)]">
+    <div
+      className="absolute bottom-[calc(100%+6px)] left-2.5 right-2.5 z-30 flex flex-col overflow-hidden rounded-[12px] border border-border bg-surface shadow-l2y-composer"
+      aria-label="快捷指令补全"
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-1.5 text-[11.5px]">
+        <span className="truncate font-medium text-ink-secondary">
           {acContext?.kind === 'agent'
             ? '提及智能体'
             : acContext?.agent === 'personal'
@@ -52,7 +55,7 @@ export function AutocompletePopover({
         </span>
         <div className="flex items-center gap-2">
           {acTotalCount > 0 && (
-            <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+            <span className="font-mono text-[11px] text-ink-muted">
               {acItems.length === acTotalCount ? `${acTotalCount} 项` : `${acItems.length} / ${acTotalCount}`}
             </span>
           )}
@@ -88,7 +91,7 @@ export function AutocompletePopover({
       {acItems.length > 0 ? (
         <div
           ref={acListRef}
-          className="composer-autocomplete-list"
+          className="flex max-h-[260px] flex-col gap-[1px] overflow-y-auto p-1"
           role="listbox"
           aria-label="可用命令列表"
           onScroll={onScrollList}
@@ -102,38 +105,47 @@ export function AutocompletePopover({
                 type="button"
                 role="option"
                 aria-selected={active}
-                className="composer-autocomplete-item"
+                className="flex w-full items-center justify-start gap-3 rounded-[7px] px-2 py-[5px] text-left text-[12.5px] text-ink-primary hover:bg-subtle data-[active=true]:bg-subtle"
                 data-active={active ? 'true' : undefined}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   onSelect(item.value);
                 }}
               >
-                <span className="composer-autocomplete-cmd-col">
-                  <span className="composer-autocomplete-caret" aria-hidden="true">
+                <span className="flex min-w-[168px] max-w-[48%] shrink-0 items-center gap-1.5">
+                  <span
+                    className="w-2.5 shrink-0 text-center font-mono font-bold text-brand-ink"
+                    aria-hidden="true"
+                  >
                     {active ? '>' : ''}
                   </span>
-                  <code className="truncate font-semibold text-[var(--accent-ink)]">
+                  <code className="truncate font-semibold text-brand-ink">
                     {item.title}
                   </code>
                   {item.hint && (
-                    <span className="truncate font-mono text-[11px] text-[var(--ink-muted)] opacity-75">
+                    <span className="truncate font-mono text-[11px] text-ink-muted opacity-75">
                       {item.hint}
                     </span>
                   )}
                   {item.category && item.category !== 'skill' && (
-                    <span className="composer-autocomplete-badge" data-category={item.category}>
+                    <span
+                      className="shrink-0 rounded-full border border-border bg-canvas px-[5px] py-[1px] text-[10px] leading-[1.35] text-ink-muted data-[category=builtin]:border-[color-mix(in_srgb,var(--accent)_30%,var(--border-subtle))] data-[category=builtin]:text-brand-ink data-[category=prompt]:text-codex"
+                      data-category={item.category}
+                    >
                       {categoryBadgeLabel(item.category, item.source)}
                     </span>
                   )}
                   {item.category === 'skill' && item.source?.startsWith('plugin') && (
-                    <span className="composer-autocomplete-badge" data-category="skill">
+                    <span
+                      className="shrink-0 rounded-full border border-border bg-canvas px-[5px] py-[1px] text-[10px] leading-[1.35] text-ink-muted"
+                      data-category="skill"
+                    >
                       插件
                     </span>
                   )}
                 </span>
                 <span
-                  className="min-w-0 flex-1 truncate text-[12px] text-[var(--ink-muted)]"
+                  className="min-w-0 flex-1 truncate text-[12px] text-ink-muted"
                   title={item.subtitle}
                 >
                   {item.subtitle || ''}
@@ -143,24 +155,24 @@ export function AutocompletePopover({
           })}
         </div>
       ) : (
-        <div className="composer-autocomplete-empty">
+        <div className="px-3.5 py-3 text-center">
           {acCommandLoading ? (
-            <span className="text-[12px] text-[var(--ink-muted)]">
+            <span className="text-[12px] text-ink-muted">
               正在读取 @{acContext?.kind === 'command' ? acContext.agent : ''} 可用指令与技能...
             </span>
           ) : acCommandError ? (
-            <span className="text-[12px] text-[var(--danger)]">{acCommandError}</span>
+            <span className="text-[12px] text-danger">{acCommandError}</span>
           ) : (
-            <span className="text-[12px] text-[var(--ink-muted)]">暂无匹配的指令</span>
+            <span className="text-[12px] text-ink-muted">暂无匹配的指令</span>
           )}
         </div>
       )}
 
-      <div className="composer-autocomplete-footer">
-        <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+      <div className="flex items-center justify-between gap-3 border-t border-border bg-[color-mix(in_srgb,var(--bg-canvas)_65%,var(--bg-surface))] px-2.5 py-[5px]">
+        <span className="font-mono text-[11px] text-ink-muted">
           {acBelowCount > 0 ? `↓ 还有 ${acBelowCount} 项` : `共 ${acItems.length} 项`}
         </span>
-        <span className="text-[11px] text-[var(--ink-muted)]">
+        <span className="text-[11px] text-ink-muted">
           ↑↓ 选择 · Tab / Enter 补全 · Esc 关闭
         </span>
       </div>

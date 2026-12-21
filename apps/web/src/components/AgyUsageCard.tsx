@@ -9,6 +9,9 @@ import {
   matchAgyGroupForModel,
 } from '../agyUsage.js';
 import { formatClockTime } from '../format.js';
+import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 
 interface AgyUsageCardProps {
   usage?: AgyUsageSnapshot | null;
@@ -51,28 +54,33 @@ export function AgyUsageCard({
 
   return (
     <div
-      className={variant === 'embedded' ? 'agy-usage-card agy-usage-card-embedded' : 'agy-usage-card'}
+      className={cn(
+        'flex w-full flex-col',
+        variant === 'embedded' && 'overflow-hidden rounded-[10px] border border-border bg-subtle',
+      )}
       aria-label="Antigravity 额度预览"
     >
-      <div className="agy-usage-header">
+      <div className="flex items-center justify-between gap-2 border-b border-border py-2 pr-2.5 pl-3">
         <div className="flex min-w-0 items-center gap-1.5">
           {onBack && (
-            <button
+            <Button
               type="button"
-              className="icon-btn agy-usage-icon-btn"
+              variant="ghost"
+              size="icon-xs"
+              className="rounded-[6px] text-ink-secondary hover:bg-hover hover:text-ink-primary"
               title="返回模型列表"
               aria-label="返回模型列表"
               onClick={onBack}
             >
-              <ArrowLeft size={13} />
-            </button>
+              <ArrowLeft />
+            </Button>
           )}
-          <span className="truncate text-[12.5px] font-semibold text-[var(--ink-primary)]">
+          <span className="truncate text-[12.5px] font-semibold text-ink-primary">
             Antigravity 额度
           </span>
           {usage?.description && (
             <span
-              className="inline-flex shrink-0 items-center text-[var(--ink-muted)]"
+              className="inline-flex shrink-0 items-center text-ink-muted"
               title={usage.description}
               aria-label={usage.description}
             >
@@ -83,81 +91,98 @@ export function AgyUsageCard({
         <div className="flex shrink-0 items-center gap-1.5">
           {updatedLabel && (
             <span
-              className="text-[11px] font-normal tabular-nums text-[var(--ink-muted)]"
+              className="text-[11px] font-normal tabular-nums text-ink-muted"
               title={`上次更新：${new Date(usage!.fetchedAt).toLocaleString('zh-CN')}`}
             >
               {updatedLabel}
             </span>
           )}
-          <button
+          <Button
             type="button"
-            className="icon-btn agy-usage-icon-btn"
+            variant="ghost"
+            size="icon-xs"
+            className="rounded-[6px] text-ink-secondary hover:bg-hover hover:text-ink-primary"
             title="刷新 Antigravity 额度"
             aria-label="刷新 Antigravity 额度"
             disabled={loading}
             onClick={() => void onRefresh()}
           >
-            <RefreshCw size={12.5} className={loading ? 'animate-spin' : ''} />
-          </button>
+            <RefreshCw className={loading ? 'animate-spin' : undefined} />
+          </Button>
         </div>
       </div>
 
-      <div className="agy-usage-body">
+      <div className="flex flex-col gap-2.5 px-3 pt-2.5 pb-3">
         {displayError && (
-          <div role="alert" className="agy-usage-error">
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-2 rounded-[8px] border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-[9px] py-[7px] text-[11.5px] leading-[1.45] text-danger"
+          >
             <span className="min-w-0 flex-1 break-words">{displayError}</span>
-            <button
+            <Button
               type="button"
-              className="agy-usage-retry-btn shrink-0"
+              variant="outline"
+              size="xs"
+              className="h-[22px] shrink-0 rounded-[6px] border-border bg-surface px-2 text-[11px] font-[550] text-ink-primary hover:bg-subtle"
               disabled={loading}
               onClick={() => void onRefresh()}
             >
               重试
-            </button>
+            </Button>
           </div>
         )}
 
         {loading && !hasGroups && (
-          <div className="agy-usage-empty">
+          <div className="flex flex-col items-start gap-1 py-1 text-[12px] text-ink-secondary">
             <span>正在查询 Antigravity 额度…</span>
-            <span className="text-[11px] text-[var(--ink-muted)]">
+            <span className="text-[11px] text-ink-muted">
               CLI 查询通常需要 5–8 秒
             </span>
           </div>
         )}
 
         {!loading && !hasGroups && !displayError && (
-          <div className="agy-usage-empty">
+          <div className="flex flex-col items-start gap-1 py-1 text-[12px] text-ink-secondary">
             <span>暂无额度分组数据</span>
-            <button
+            <Button
               type="button"
-              className="agy-usage-retry-btn"
+              variant="outline"
+              size="xs"
+              className="h-[22px] rounded-[6px] border-border bg-surface px-2 text-[11px] font-[550] text-ink-primary hover:bg-subtle"
               onClick={() => void onRefresh()}
             >
               立即查询
-            </button>
+            </Button>
           </div>
         )}
 
         {hasGroups && (
-          <div className="agy-usage-groups">
+          <div className="flex flex-col gap-3">
             {groups.map((group) => {
               const isCurrent = activeGroup?.name === group.name;
               const groupSubtitle = group.models.length > 0 ? group.models.join('、') : '';
               return (
-                <section key={group.name} className="agy-usage-group">
-                  <div className="agy-usage-group-head">
+                <section
+                  key={group.name}
+                  className="flex flex-col gap-1.5 [&+&]:border-t [&+&]:border-border [&+&]:pt-2.5"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <h3 className="agy-usage-group-title truncate" title={group.name}>
+                      <h3 className="m-0 truncate text-[12.5px] font-semibold text-ink-primary" title={group.name}>
                         {group.name}
                       </h3>
                       {isCurrent && (
-                        <span className="agy-usage-current-pill">当前模型</span>
+                        <Badge
+                          variant="secondary"
+                          className="h-auto shrink-0 rounded-full bg-agy-soft px-1.5 py-px text-[10px] leading-[1.4] font-semibold text-agy"
+                        >
+                          当前模型
+                        </Badge>
                       )}
                     </div>
                     {group.description && variant !== 'embedded' && (
                       <span
-                        className="inline-flex shrink-0 items-center text-[var(--ink-muted)]"
+                        className="inline-flex shrink-0 items-center text-ink-muted"
                         title={group.description}
                         aria-label={group.description}
                       >
@@ -167,12 +192,12 @@ export function AgyUsageCard({
                   </div>
 
                   {variant === 'embedded' && groupSubtitle && (
-                    <p className="agy-usage-group-models" title={group.description || groupSubtitle}>
+                    <p className="m-0 text-[11px] leading-[1.4] text-ink-muted" title={group.description || groupSubtitle}>
                       {groupSubtitle}
                     </p>
                   )}
 
-                  <div className="agy-usage-buckets">
+                  <div className="flex flex-col gap-2">
                     {group.buckets.map((bucket) => {
                       const level = getAgyQuotaLevel(bucket.remainingPercent);
                       const clampedFraction = Math.min(1, Math.max(0, bucket.remainingFraction));
@@ -184,37 +209,57 @@ export function AgyUsageCard({
                       return (
                         <div
                           key={bucket.id}
-                          className="agy-usage-bucket"
+                          className="flex items-center justify-between gap-2.5"
                           title={bucket.description || undefined}
                         >
-                          <div className="agy-usage-bucket-meta">
-                            <span className="agy-usage-bucket-label">
+                          <div className="flex min-w-0 flex-col gap-px">
+                            <span className="text-[12px] font-medium text-ink-secondary">
                               {formatAgyBucketLabel(bucket)}
                             </span>
                             {countdown && (
                               <span
-                                className="agy-usage-bucket-reset"
+                                className="text-[11px] text-ink-muted"
                                 title={absoluteReset ? `预计重置时间：${absoluteReset}` : undefined}
                               >
                                 {countdown}
                               </span>
                             )}
                           </div>
-                          <div className="agy-usage-bucket-value">
-                            <span className="agy-usage-pct" data-level={level}>
+                          <div className="inline-flex shrink-0 items-center gap-[7px]">
+                            <span
+                              className={cn(
+                                'text-[12px] font-semibold tabular-nums',
+                                level === 'warn'
+                                  ? 'text-warn'
+                                  : level === 'danger'
+                                    ? 'text-danger'
+                                    : 'text-ink-primary',
+                              )}
+                            >
                               剩余 {roundedPct}%
                             </span>
                             <svg
-                              className="agy-usage-ring"
+                              className="shrink-0"
                               width="18"
                               height="18"
                               viewBox="0 0 18 18"
                               aria-hidden="true"
                             >
-                              <circle className="agy-usage-ring-track" cx="9" cy="9" r={RING_RADIUS} />
                               <circle
-                                className="agy-usage-ring-fill"
-                                data-level={level}
+                                className="fill-none stroke-[light-dark(rgba(43,35,25,0.14),rgba(255,255,255,0.16))] [stroke-width:2.2]"
+                                cx="9"
+                                cy="9"
+                                r={RING_RADIUS}
+                              />
+                              <circle
+                                className={cn(
+                                  'fill-none [stroke-linecap:round] [stroke-width:2.2] transition-[stroke-dashoffset,stroke] duration-200',
+                                  level === 'warn'
+                                    ? 'stroke-warn'
+                                    : level === 'danger'
+                                      ? 'stroke-danger'
+                                      : 'stroke-good',
+                                )}
                                 cx="9"
                                 cy="9"
                                 r={RING_RADIUS}

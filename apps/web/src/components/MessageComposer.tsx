@@ -8,6 +8,7 @@ import {
 } from 'react';
 import type { AgentKind, AgentSlashCommand } from '@l2y/shared';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import {
   detectActiveSlashInvocation,
   formatCommandDisplay,
@@ -355,8 +356,13 @@ export function MessageComposer({
   }
 
   return (
-    <div className={empty ? 'composer-wrap welcome' : 'composer-wrap'}>
-      <div className="composer-inner">
+    <div
+      className={cn(
+        'shrink-0 px-7 pb-[18px] pt-2.5 max-[780px]:px-3.5 max-[780px]:pb-[max(env(safe-area-inset-bottom),14px)] max-[780px]:pt-2 @max-[680px]/chatcol:px-4 @max-[680px]/chatcol:pb-3.5 @max-[680px]/chatcol:pt-2',
+        empty && 'flex min-h-0 flex-1 overflow-y-auto pb-[8vh] pt-6',
+      )}
+    >
+      <div className={cn('mx-auto w-full max-w-[780px]', empty && 'my-auto')}>
         {empty && (
           <ComposerWelcomeHero
             bound={bound}
@@ -381,7 +387,7 @@ export function MessageComposer({
 
         <form
           ref={formRef}
-          className="composer-deck"
+          className="relative z-[2] rounded-[20px] border border-border bg-surface px-[17px] pb-3 pt-[15px] shadow-l2y-composer transition-[border-color,box-shadow] duration-[140ms] ease-[ease] focus-within:border-border-strong data-[dragging=true]:border-brand data-[dragging=true]:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--bg-surface))] data-[dragging=true]:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_18%,transparent)]"
           data-dragging={dragging ? 'true' : undefined}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
@@ -438,7 +444,10 @@ export function MessageComposer({
           <textarea
             id={inputId}
             ref={boxRef}
-            className="composer-textarea"
+            className={cn(
+              'block h-auto w-full resize-none border-0 bg-transparent text-[14.5px] leading-[1.58] text-ink-primary outline-none placeholder:text-ink-muted [field-sizing:content] [max-block-size:11lh] max-[780px]:text-[16px]',
+              empty ? '[min-block-size:3.4lh]' : '[min-block-size:2.6lh]',
+            )}
             rows={2}
             value={content}
             readOnly={busy}
@@ -556,14 +565,14 @@ export function MessageComposer({
           />
         </form>
 
-        <div className="composer-hint">
+        <div className="mt-[7px] flex flex-wrap items-center justify-between gap-2 px-1 text-[11.5px] text-ink-muted">
           <span>
             {hint ||
               (isRunning && onEnqueue
                 ? 'Enter 加入排队（当前任务完成后自动发送），Shift+Enter 换行，输入 / 选技能、@ 选智能体'
                 : 'Enter 发送，Shift+Enter 换行，输入 / 选技能、@ 选智能体，Ctrl+V 粘贴文件')}
           </span>
-          <div className="composer-hint-right">
+          <div className="ml-auto inline-flex items-center gap-2">
             {btwSubmission && (
               <span>
                 将作为 @{btwSubmission.agent} 旁路提问发送（不打断主任务）
@@ -583,7 +592,12 @@ export function MessageComposer({
             {bound && approvalMode !== 'manual' && onChangeApprovalMode && (
               <button
                 type="button"
-                className="composer-auto-approve-badge"
+                className={cn(
+                  'h-[22px] gap-1 rounded-[6px] border px-2 text-[11.5px] font-[550]',
+                  approvalMode === 'ai_guard'
+                    ? 'border-[color-mix(in_srgb,var(--accent)_32%,transparent)] bg-brand-soft text-brand-ink hover:not-disabled:bg-[color-mix(in_srgb,var(--accent)_16%,var(--accent-soft))]'
+                    : 'border-warn-border bg-warn-soft text-warn hover:not-disabled:bg-[color-mix(in_srgb,var(--warn)_18%,var(--warn-soft))]',
+                )}
                 data-mode={approvalMode}
                 title="点击切回手动审批"
                 onClick={() => void onChangeApprovalMode('manual')}
@@ -598,12 +612,12 @@ export function MessageComposer({
         </div>
 
         {empty && (
-          <div className="suggestions-pills">
+          <div className="mt-[18px] flex flex-wrap justify-center gap-2">
             {starters.map(([Icon, title, desc, prompt]) => (
               <button
                 key={title}
                 type="button"
-                className="suggestion-pill"
+                className="h-[34px] gap-[7px] rounded-full border border-transparent bg-rail px-3.5 text-[13px] font-medium text-ink-secondary hover:border-border-strong hover:bg-surface hover:text-ink-primary [&_svg]:text-brand"
                 title={desc}
                 onClick={() => {
                   setContent((old) => prompt + old);

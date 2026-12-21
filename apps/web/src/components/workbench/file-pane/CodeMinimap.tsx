@@ -89,7 +89,7 @@ export function CodeMinimap({
 
   return (
     <div
-      className="wb-minimap"
+      className="group relative w-[58px] shrink-0 cursor-pointer select-none overflow-clip border-s border-[color-mix(in_srgb,var(--wb-border)_55%,transparent)] bg-transparent @max-[500px]/workbench:hidden"
       aria-hidden="true"
       onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
         if (!canScroll) return;
@@ -108,10 +108,10 @@ export function CodeMinimap({
         }
       }}
     >
-      <canvas ref={canvasRef} />
+      <canvas ref={canvasRef} className="block" />
       {canScroll && (
         <div
-          className="wb-minimap-slider"
+          className="pointer-events-none absolute inset-x-0 border-y border-[light-dark(rgba(110,98,82,0.24),rgba(255,255,255,0.16))] bg-[light-dark(rgba(110,98,82,0.14),rgba(255,255,255,0.10))] transition-[background-color] duration-120 ease-in-out group-hover:bg-[light-dark(rgba(110,98,82,0.22),rgba(255,255,255,0.16))]"
           style={{
             top: `${thumbTop}px`,
             height: `${thumbHeight}px`,

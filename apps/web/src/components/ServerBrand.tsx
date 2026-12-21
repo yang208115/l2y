@@ -100,15 +100,15 @@ export function ServerBrand({ online }: { online: boolean }) {
       >
         <BrandMark size={36} />
         <span>
-          <span className="sidebar-brand-name block">l2y</span>
-          <span className="sidebar-presence" role="status">
+          <span className="block text-[14.5px] font-[650] tracking-[-0.01em] text-ink-primary">l2y</span>
+          <span className="flex items-center gap-[6px] text-[11.5px] text-ink-muted" role="status">
             <span className={online && !busy ? 'presence-dot online' : 'presence-dot'} aria-hidden="true" />
             <span>{status}</span>
           </span>
         </span>
         <span
           aria-hidden="true"
-          className="absolute inset-x-0 -bottom-1 h-0.5 origin-left rounded-full bg-[var(--accent)] transition-transform ease-linear motion-reduce:transition-none"
+          className="absolute inset-x-0 -bottom-1 h-0.5 origin-left rounded-full bg-brand transition-transform ease-linear motion-reduce:transition-none"
           style={{
             transform: holding ? 'scaleX(1)' : 'scaleX(0)',
             transitionDuration: holding ? `${HOLD_MS}ms` : '0ms',

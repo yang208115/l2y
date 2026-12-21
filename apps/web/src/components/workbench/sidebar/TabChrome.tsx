@@ -82,23 +82,30 @@ export function WorkbenchTopChrome({
   onClose,
 }: WorkbenchTopChromeProps) {
   return (
-    <header className="wb-top-chrome">
+    <header className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[var(--wb-chrome)] px-2">
       {isSingleLauncher ? (
-        <div className="wb-chrome-left">
-          <span className="wb-chrome-menu-badge" aria-hidden="true">
+        <div className="flex items-center gap-1.5">
+          <span
+            className="inline-flex size-[26px] items-center justify-center rounded-[6px] text-[var(--wb-muted)]"
+            aria-hidden="true"
+          >
             <PanelLeft size={14} />
           </span>
         </div>
       ) : (
-        <div className="wb-chrome-tabs-wrap">
-          <div role="tablist" aria-label="Workbench tabs" className="wb-tablist">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <div
+            role="tablist"
+            aria-label="Workbench tabs"
+            className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
             {tabs.map((tab) => {
               const isSelected = tab.id === activeTabId;
               const tabDomId = `${baseDomId}-tab-${tab.id}`;
               return (
                 <div
                   key={tab.id}
-                  className="wb-tab-pill-wrap"
+                  className="group relative inline-flex shrink-0 items-center rounded-full border border-transparent text-[var(--wb-muted)] transition-[background-color,color] duration-120 ease-in-out hover:bg-[color-mix(in_srgb,var(--wb-hover)_70%,transparent)] hover:text-[var(--wb-ink-secondary)] data-[selected=true]:border-[var(--wb-border-strong)] data-[selected=true]:bg-[var(--wb-surface)] data-[selected=true]:text-[var(--wb-ink)] data-[selected=true]:shadow-[0_1px_2px_rgba(0,0,0,0.06)] forced-colors:data-[selected=true]:border-[Highlight] forced-colors:data-[selected=true]:outline-1 forced-colors:data-[selected=true]:outline-[Highlight]"
                   data-selected={isSelected ? 'true' : undefined}
                 >
                   <button
@@ -109,15 +116,17 @@ export function WorkbenchTopChrome({
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
-                    className="wb-tab-pill"
+                    className="relative inline-flex h-[26px] items-center justify-center gap-1.5 rounded-full ps-2.5 pe-[22px] text-[12px] font-medium text-inherit aria-selected:font-semibold"
                     onClick={() => onSelectTab(tab.id)}
                   >
                     <TabIcon descriptor={findWorkbenchTool(toolRegistry, tab.kind)} />
-                    <span className="wb-tab-pill-label">{tab.title}</span>
+                    <span className="max-w-[132px] overflow-hidden text-ellipsis whitespace-nowrap">
+                      {tab.title}
+                    </span>
                   </button>
                   <button
                     type="button"
-                    className="wb-tab-pill-close"
+                    className="absolute end-1 inline-flex size-4 items-center justify-center rounded-full p-0 text-[var(--wb-muted)] opacity-0 group-hover:opacity-85 group-focus-within:opacity-85 group-data-[selected=true]:opacity-85 hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] hover:opacity-100!"
                     title={`关闭 ${tab.title}`}
                     aria-label={`关闭 ${tab.title}`}
                     onClick={(e) => {
@@ -144,7 +153,7 @@ export function WorkbenchTopChrome({
         </div>
       )}
 
-      <div className="wb-chrome-right">
+      <div className="inline-flex shrink-0 items-center gap-0.5">
         <button
           type="button"
           className="wb-icon-btn"

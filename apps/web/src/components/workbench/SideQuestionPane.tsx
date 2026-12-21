@@ -233,7 +233,7 @@ function TurnCopyButton({ text }: { text: string }) {
   return (
     <button
       type="button"
-      className="sq-turn-action-btn"
+      className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent p-0 text-[var(--wb-muted)] transition-[color,background-color] duration-120 ease-out hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--wb-focus-blue)]"
       title={copied ? '已复制' : '复制回答'}
       aria-label={copied ? '已复制回答' : '复制回答'}
       onClick={() => void handleCopy()}
@@ -449,16 +449,16 @@ export function SideQuestionPane({
   const resolvedTitle = thread ? resolveBtwThreadTitle(thread) : '';
 
   return (
-    <div className="sq-pane">
-      <header className="sq-subheader">
-        <div className="sq-subheader-title" title={thread ? `Side Question: ${resolvedTitle}` : 'New Side Question'}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--wb-bg)] text-[var(--wb-ink)]">
+      <header className="flex h-[38px] shrink-0 items-center justify-between gap-2.5 border-b border-[var(--wb-border)] pr-2.5 pl-4">
+        <div className="min-w-0 truncate text-[12.5px] font-medium text-[var(--wb-ink)]" title={thread ? `Side Question: ${resolvedTitle}` : 'New Side Question'}>
           <span>{thread ? `Side Question: ${resolvedTitle}` : 'New Side Question'}</span>
         </div>
 
-        <div className="sq-subheader-actions">
+        <div className="inline-flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            className="wb-icon-btn"
+            className="wb-icon-btn disabled:cursor-not-allowed disabled:opacity-[0.36]"
             disabled={!thread || isRunning || promoting || !onPromote}
             title={
               !thread
@@ -479,7 +479,7 @@ export function SideQuestionPane({
 
           <button
             type="button"
-            className="wb-icon-btn"
+            className="wb-icon-btn disabled:cursor-not-allowed disabled:opacity-[0.36]"
             disabled={deleting}
             title="删除侧边对话"
             aria-label="删除侧边对话"
@@ -492,21 +492,21 @@ export function SideQuestionPane({
 
       <div
         ref={scrollRef}
-        className="sq-scroll"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onScroll={({ currentTarget }) => {
           const atBottom =
             currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 56;
           followRef.current = atBottom;
         }}
       >
-        <div className="sq-thread">
+        <div className="mx-auto flex w-full max-w-[740px] flex-col gap-[26px] px-7 pt-6 pb-5">
           {turns.length === 0 ? (
-            <div className="sq-empty">
-              <div className="sq-empty-icon" aria-hidden="true">
+            <div className="flex flex-col items-center justify-center gap-2 px-5 pt-16 pb-8 text-center">
+              <div className="mb-1 inline-flex size-[42px] items-center justify-center rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] text-[var(--wb-ink-secondary)]" aria-hidden="true">
                 <MessageSquarePlus size={22} />
               </div>
-              <p className="sq-empty-title">Side Question (/btw)</p>
-              <p className="sq-empty-desc">
+              <p className="m-0 text-[14px] font-semibold text-[var(--wb-ink)]">Side Question (/btw)</p>
+              <p className="m-0 max-w-[360px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
                 在这里随时追问顺带的小问题，不会打断左侧主对话的任务进度，也不会污染主对话上下文。
               </p>
             </div>
@@ -517,23 +517,23 @@ export function SideQuestionPane({
               const showFooter = turn.status !== 'running';
 
               return (
-                <div key={turn.id} className="sq-turn-group">
-                  <div className="sq-user-row">
-                    <div className="sq-user-card">
+                <div key={turn.id} className="flex flex-col gap-5">
+                  <div className="flex justify-end">
+                    <div className="max-w-[min(86%,460px)] rounded-2xl border border-[var(--wb-border-strong)] bg-[var(--wb-surface)] px-[15px] pt-2.5 pb-[11px] text-[var(--wb-ink)] shadow-[0_2px_10px_rgba(0,0,0,0.08)] forced-colors:border forced-colors:border-[CanvasText]">
                       {turn.anchorExcerpt && (
-                        <div className="sq-anchor-meta">
+                        <div className="mb-1.5 flex min-w-0 items-center gap-[5px] text-[11.5px] leading-[1.35] text-[var(--wb-muted)]">
                           <BranchSplitIcon size={11.5} />
-                          <span className="sq-anchor-label" title={turn.anchorExcerpt}>
-                            <span className="sq-anchor-prefix">
+                          <span className="inline-flex min-w-0 max-w-[290px] items-center" title={turn.anchorExcerpt}>
+                            <span className="shrink-0 whitespace-pre">
                               {turn.startedDuringTask ? 'Started during' : 'Context from'} “
                             </span>
-                            <span className="sq-anchor-excerpt">{turn.anchorExcerpt}</span>
-                            <span className="sq-anchor-suffix">”</span>
+                            <span className="min-w-0 truncate">{turn.anchorExcerpt}</span>
+                            <span className="shrink-0 whitespace-pre">”</span>
                           </span>
                           {turn.anchorMessageId && onShowAnchor && (
                             <button
                               type="button"
-                              className="sq-anchor-show"
+                              className="shrink-0 cursor-pointer rounded-[4px] border-0 bg-transparent px-1 py-px text-[11.5px] font-medium text-[var(--wb-ink-secondary)] transition-[color,background-color] duration-120 ease-out hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--wb-focus-blue)]"
                               onClick={() => onShowAnchor(turn.anchorMessageId!)}
                             >
                               Show
@@ -541,14 +541,14 @@ export function SideQuestionPane({
                           )}
                         </div>
                       )}
-                      <div className="sq-user-text">{turn.question}</div>
+                      <div className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.52]">{turn.question}</div>
                     </div>
                   </div>
 
-                  <div className="sq-assistant-row">
+                  <div className="flex min-w-0 flex-col gap-2">
                     {hasReasoning && (
-                      <details className="sq-thought">
-                        <summary className="sq-thought-summary">
+                      <details className="group m-0">
+                        <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-[4px] py-0.5 text-[12.5px] text-[var(--wb-muted)] select-none transition-colors duration-120 ease-out hover:text-[var(--wb-ink-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--wb-focus-blue)] [&::-webkit-details-marker]:hidden">
                           <span>
                             Thought for{' '}
                             {formatThoughtDuration(
@@ -558,15 +558,15 @@ export function SideQuestionPane({
                               now,
                             )}
                           </span>
-                          <ChevronRight size={13} className="sq-thought-chevron" aria-hidden="true" />
+                          <ChevronRight size={13} className="transition-transform duration-140 ease-out group-open:rotate-90" aria-hidden="true" />
                         </summary>
-                        <div className="sq-thought-body">{turn.reasoning}</div>
+                        <div className="my-1.5 mb-2 border-l-2 border-[var(--wb-border-strong)] pl-3 whitespace-pre-wrap break-words text-[12.5px] leading-[1.58] text-[var(--wb-ink-secondary)]">{turn.reasoning}</div>
                       </details>
                     )}
 
-                    <div className="sq-answer">
+                    <div className="min-w-0 text-[13.8px] leading-[1.65] text-[var(--wb-ink)]">
                       {turn.error ? (
-                        <p className="sq-error">{turn.error}</p>
+                        <p className="m-0 text-[13px] text-danger">{turn.error}</p>
                       ) : turn.answer.trim() ? (
                         <MarkdownContent
                           content={turn.answer}
@@ -576,21 +576,21 @@ export function SideQuestionPane({
                         />
                       ) : turn.status === 'running' ? (
                         !hasReasoning && !turn.activeToolLabel && (
-                          <div className="sq-thinking-placeholder">
-                            <span className="sq-thinking-dot" aria-hidden="true" />
+                          <div className="inline-flex items-center gap-[7px] text-[12.5px] text-[var(--wb-muted)]">
+                            <span className="size-1.5 animate-[pulse_1.2s_ease-in-out_infinite] rounded-full bg-brand" aria-hidden="true" />
                             <span>Thinking...</span>
                           </div>
                         )
                       ) : turn.status === 'cancelled' ? (
-                        <p className="sq-muted-note">已停止生成</p>
+                        <p className="m-0 text-[12.5px] text-[var(--wb-muted)]">已停止生成</p>
                       ) : (
-                        <p className="sq-muted-note">（无输出内容）</p>
+                        <p className="m-0 text-[12.5px] text-[var(--wb-muted)]">（无输出内容）</p>
                       )}
                     </div>
 
                     {turn.status === 'running' && (turn.activeToolLabel || turn.answer.trim()) && (
-                      <div className="sq-thinking-placeholder">
-                        <span className="sq-thinking-dot" aria-hidden="true" />
+                      <div className="inline-flex items-center gap-[7px] text-[12.5px] text-[var(--wb-muted)]">
+                        <span className="size-1.5 animate-[pulse_1.2s_ease-in-out_infinite] rounded-full bg-brand" aria-hidden="true" />
                         <span>
                           {turn.activeToolLabel
                             ? `只读检查中 (${turn.activeToolLabel})...`
@@ -600,14 +600,14 @@ export function SideQuestionPane({
                     )}
 
                     {showFooter && (
-                      <div className="sq-turn-footer">
+                      <div className="mt-0.5 flex items-center gap-1 text-[var(--wb-muted)]">
                         {turn.answer.trim() && (
                           <>
                             <TurnCopyButton text={turn.answer} />
                             {onInsertToMainChat && (
                               <button
                                 type="button"
-                                className="sq-turn-action-btn"
+                                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent p-0 text-[var(--wb-muted)] transition-[color,background-color] duration-120 ease-out hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--wb-focus-blue)]"
                                 title="引用到主对话输入框"
                                 aria-label="引用回答到主对话输入框"
                                 onClick={() => onInsertToMainChat(turn.answer, turn.agent)}
@@ -617,7 +617,7 @@ export function SideQuestionPane({
                             )}
                           </>
                         )}
-                        <span className="sq-turn-time">
+                        <span className="ml-1 text-[11.5px] text-[var(--wb-muted)]">
                           {formatSideRelativeTime(turn.finishedAt ?? turn.startedAt, now)}
                         </span>
                       </div>
@@ -630,9 +630,9 @@ export function SideQuestionPane({
         </div>
       </div>
 
-      <div className="sq-composer-area">
+      <div className="shrink-0 px-5 pt-2 pb-4">
         <form
-          className="sq-composer-deck"
+          className="relative mx-auto flex w-full max-w-[740px] flex-col gap-2 rounded-[18px] border border-[var(--wb-border-strong)] bg-[var(--wb-surface)] px-3.5 pt-3 pb-2.5 shadow-[0_4px_20px_rgba(0,0,0,0.12)] transition-[border-color,box-shadow] duration-160 ease-out focus-within:border-[color-mix(in_srgb,#f59e0b_48%,var(--wb-border-strong))] focus-within:shadow-[0_-1px_12px_color-mix(in_srgb,#f59e0b_14%,transparent),0_6px_24px_rgba(0,0,0,0.16)] data-[running=true]:border-[color-mix(in_srgb,#fb7185_52%,var(--wb-border-strong))] data-[running=true]:shadow-[0_-2px_16px_color-mix(in_srgb,#f59e0b_20%,transparent),0_2px_16px_color-mix(in_srgb,#ec4899_16%,transparent)] forced-colors:border forced-colors:border-[CanvasText]"
           data-running={isRunning ? 'true' : undefined}
           onSubmit={(e) => void handleSubmit(e)}
         >
@@ -642,7 +642,7 @@ export function SideQuestionPane({
           <textarea
             id={inputId}
             ref={textareaRef}
-            className="sq-composer-textarea"
+            className="min-h-6 max-h-[148px] w-full resize-none border-0 bg-transparent p-0 font-[inherit] text-[13.5px] leading-normal text-[var(--wb-ink)] outline-none placeholder:text-[var(--wb-muted)]"
             rows={1}
             value={draft}
             readOnly={submitting}
@@ -654,13 +654,13 @@ export function SideQuestionPane({
             onKeyDown={handleKeyDown}
           />
 
-          {hint && <div className="sq-composer-hint" role="status">{hint}</div>}
+          {hint && <div className="text-[11.5px] text-warn" role="status">{hint}</div>}
 
-          <div className="sq-composer-toolbar">
-            <div className="sq-composer-left">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
-                className="sq-plus-btn"
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent p-0 text-[var(--wb-muted)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--wb-focus-blue)]"
                 title="提及智能体 (@)"
                 aria-label="插入 @ 提及智能体"
                 onClick={() => {
@@ -671,10 +671,10 @@ export function SideQuestionPane({
                 <Plus size={14} aria-hidden="true" />
               </button>
 
-              <div className="sq-model-picker-wrap" ref={agentMenuRef}>
+              <div className="relative min-w-0" ref={agentMenuRef}>
                 <button
                   type="button"
-                  className="sq-model-trigger"
+                  className="inline-flex h-6 max-w-[260px] cursor-pointer items-center justify-start gap-1.5 rounded-[6px] border-0 bg-transparent pr-2 pl-1.5 text-[12px] text-[var(--wb-ink-secondary)] transition-[background-color,color] duration-120 ease-out hover:not-disabled:bg-[var(--wb-hover)] hover:not-disabled:text-[var(--wb-ink)] disabled:cursor-default focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--wb-focus-blue)]"
                   aria-expanded={participants.length > 1 ? agentMenuOpen : undefined}
                   aria-haspopup={participants.length > 1 ? 'menu' : undefined}
                   disabled={participants.length <= 1}
@@ -685,17 +685,17 @@ export function SideQuestionPane({
                     }
                   }}
                 >
-                  <span className="sq-model-agent-badge" data-agent={effectiveAgent}>
+                  <span className="shrink-0 font-mono text-[11px] font-semibold text-brand-ink" data-agent={effectiveAgent}>
                     @{effectiveAgent}
                   </span>
-                  <span className="sq-model-label">{activeModelLabel}</span>
+                  <span className="min-w-0 truncate">{activeModelLabel}</span>
                   {participants.length > 1 && (
                     <ChevronDown size={12} className="shrink-0 opacity-70" aria-hidden="true" />
                   )}
                 </button>
 
                 {agentMenuOpen && participants.length > 1 && (
-                  <div className="sq-agent-menu" role="menu" aria-label="选择侧边对话智能体">
+                  <div className="absolute bottom-[calc(100%+6px)] left-0 z-[35] flex min-w-[230px] max-w-[300px] flex-col gap-0.5 rounded-[10px] border border-[var(--wb-border-strong)] bg-[var(--wb-surface)] p-1 shadow-[0_10px_28px_rgba(0,0,0,0.28)]" role="menu" aria-label="选择侧边对话智能体">
                     {participants.map((kind) => {
                       const label = resolveAgentModelLabel(kind, persona, agyCaps, codexCaps);
                       const active = kind === effectiveAgent;
@@ -705,7 +705,7 @@ export function SideQuestionPane({
                           type="button"
                           role="menuitemradio"
                           aria-checked={active}
-                          className="sq-agent-menu-item"
+                          className="flex w-full cursor-pointer items-center justify-start gap-2 rounded-[7px] border-0 bg-transparent px-2 py-1.5 text-[12px] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] data-[active=true]:bg-[var(--wb-hover)] data-[active=true]:text-[var(--wb-ink)]"
                           data-active={active ? 'true' : undefined}
                           onClick={() => {
                             setLocalAgent(kind);
@@ -713,7 +713,7 @@ export function SideQuestionPane({
                             textareaRef.current?.focus();
                           }}
                         >
-                          <span className="sq-model-agent-badge" data-agent={kind}>
+                          <span className="shrink-0 font-mono text-[11px] font-semibold text-brand-ink" data-agent={kind}>
                             @{kind}
                           </span>
                           <span className="min-w-0 flex-1 truncate text-left">{label}</span>
@@ -726,17 +726,17 @@ export function SideQuestionPane({
               </div>
 
               {speedText && (
-                <span className="sq-speed-pill" title="实时生成速度">
+                <span className="inline-flex shrink-0 items-center rounded-full px-1.5 py-px font-mono text-[11px] text-[light-dark(#059669,#34d399)]" title="实时生成速度">
                   {speedText}
                 </span>
               )}
             </div>
 
-            <div className="sq-composer-right">
+            <div className="inline-flex shrink-0 items-center gap-1.5">
               {isRunning && thread && onCancel ? (
                 <button
                   type="button"
-                  className="sq-stop-btn"
+                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[9px] border-0 bg-[color-mix(in_srgb,#ef4444_20%,var(--wb-elevated))] p-0 text-[light-dark(#dc2626,#f87171)] transition-[background-color] duration-120 ease-out hover:bg-[color-mix(in_srgb,#ef4444_32%,var(--wb-elevated))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--wb-focus-blue)] forced-colors:border forced-colors:border-[ButtonText]"
                   title="Stop side question"
                   aria-label="Stop side question"
                   onClick={() => void onCancel(thread.id)}
@@ -746,7 +746,7 @@ export function SideQuestionPane({
               ) : (
                 <button
                   type="button"
-                  className="sq-send-btn"
+                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--wb-ink)] p-0 text-[var(--wb-bg)] transition-[opacity,transform] duration-140 ease-out hover:not-disabled:opacity-90 disabled:cursor-not-allowed disabled:opacity-[0.28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--wb-focus-blue)] forced-colors:border forced-colors:border-[ButtonText]"
                   disabled={!draft.trim() || submitting || isRunning}
                   title="发送侧边提问 (Enter)"
                   aria-label="发送侧边提问"

@@ -8,6 +8,7 @@ import {
   type UtilityAiSettingsStatus,
 } from '@l2y/shared';
 import { ArrowLeft, Search, X } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import {
   getAgentsHealth,
   getSettings,
@@ -258,11 +259,14 @@ export function SettingsModal({
         }
       }}
     >
-      <div className="settings-workbench">
-        <aside className="settings-rail" aria-label="设置导航">
-          <div className="settings-rail-top">
-            <div className="settings-search-box">
-              <Search size={14} className="shrink-0 text-[var(--ink-muted)]" />
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden max-md:flex-col">
+        <aside
+          className="flex min-h-0 w-[222px] shrink-0 flex-col border-r border-border bg-rail max-md:w-full max-md:border-r-0 max-md:border-b"
+          aria-label="设置导航"
+        >
+          <div className="flex shrink-0 items-center gap-2 px-3 pt-3.5 pb-2.5 max-md:px-3 max-md:pt-2.5 max-md:pb-1.5">
+            <div className="relative flex h-[34px] min-w-0 flex-1 items-center gap-[7px] rounded-[9px] border border-border bg-surface pr-2 pl-2.5 transition-[border-color] duration-150 focus-within:border-brand">
+              <Search size={14} className="shrink-0 text-ink-muted" />
               <input
                 ref={searchInputRef}
                 type="search"
@@ -271,11 +275,12 @@ export function SettingsModal({
                 placeholder="搜索设置..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                className="min-w-0 flex-1 border-0 bg-transparent p-0 text-[12.5px] leading-[1.4] text-ink-primary placeholder:text-ink-muted focus:outline-none max-md:text-[16px] [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none"
               />
               {searchQuery && (
                 <button
                   type="button"
-                  className="settings-search-clear"
+                  className="h-[22px] w-[22px] shrink-0 rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
                   title="清空搜索"
                   aria-label="清空搜索"
                   onClick={() => {
@@ -289,7 +294,7 @@ export function SettingsModal({
             </div>
             <button
               type="button"
-              className="icon-btn settings-mobile-close"
+              className="icon-btn hidden max-md:inline-flex"
               title="关闭设置"
               aria-label="关闭设置"
               onClick={onClose}
@@ -298,11 +303,22 @@ export function SettingsModal({
             </button>
           </div>
 
-          <nav className="settings-nav" aria-label="设置分类">
-            {SETTINGS_NAV_GROUPS.map((group) => (
-              <div key={group.id} className="settings-nav-group">
-                <div className="settings-nav-group-label">{group.label}</div>
-                <div className="settings-nav-group-items">
+          <nav
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-1 pb-3.5 max-md:flex-none max-md:flex-row max-md:items-center max-md:gap-1 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:px-3 max-md:pt-1 max-md:pb-2.5 max-md:[scroll-padding-inline:12px] max-md:[scroll-snap-type:inline_proximity] max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
+            aria-label="设置分类"
+          >
+            {SETTINGS_NAV_GROUPS.map((group, groupIndex) => (
+              <div
+                key={group.id}
+                className={cn(
+                  'max-md:contents',
+                  groupIndex > 0 && 'mt-2.5 border-t border-border pt-2.5 max-md:m-0 max-md:border-0 max-md:p-0',
+                )}
+              >
+                <div className="px-[9px] pt-0.5 pb-[5px] text-[11px] font-[650] tracking-[0.02em] text-ink-muted max-md:hidden">
+                  {group.label}
+                </div>
+                <div className="flex flex-col gap-0.5 max-md:contents">
                   {group.items.map((item) => {
                     const Icon = item.Icon;
                     const active = !isSearching && tab === item.id;
@@ -313,11 +329,11 @@ export function SettingsModal({
                           navRefs.current[item.id] = el;
                         }}
                         type="button"
-                        className="settings-nav-item"
+                        className="relative h-[34px] w-full justify-start gap-[9px] rounded-[8px] pr-2.5 pl-3 text-left text-[13px] font-medium whitespace-nowrap text-ink-secondary hover:bg-hover hover:text-ink-primary aria-[current=page]:bg-surface aria-[current=page]:font-semibold aria-[current=page]:text-ink-primary aria-[current=page]:before:absolute aria-[current=page]:before:top-[7px] aria-[current=page]:before:bottom-[7px] aria-[current=page]:before:left-0 aria-[current=page]:before:rounded-r-[3px] aria-[current=page]:before:border-s-[3px] aria-[current=page]:before:border-brand aria-[current=page]:before:content-[''] max-md:h-8 max-md:w-auto max-md:flex-none max-md:snap-start max-md:px-[11px] max-md:aria-[current=page]:before:top-auto max-md:aria-[current=page]:before:right-2 max-md:aria-[current=page]:before:bottom-0 max-md:aria-[current=page]:before:left-2 max-md:aria-[current=page]:before:rounded-t-[2px] max-md:aria-[current=page]:before:rounded-br-none max-md:aria-[current=page]:before:border-s-0 max-md:aria-[current=page]:before:border-b-[2.5px]"
                         aria-current={active ? 'page' : undefined}
                         onClick={() => navigateToTab(item.id)}
                       >
-                        <Icon size={15} />
+                        <Icon size={15} className={cn(active && 'text-brand-ink')} />
                         <span>{item.label}</span>
                       </button>
                     );
@@ -328,23 +344,23 @@ export function SettingsModal({
           </nav>
         </aside>
 
-        <section className="settings-main" aria-label="设置内容区">
-          <header className="settings-header">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface" aria-label="设置内容区">
+          <header className="flex shrink-0 items-center justify-between gap-3.5 border-b border-border bg-surface px-6 pt-[15px] pb-[13px] max-md:px-3.5 max-md:py-2.5">
             <div className="min-w-0 flex-1">
               {!isSearching && subView ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    className="settings-back-btn"
+                    className="h-7 rounded-[7px] border border-border bg-canvas px-[9px] text-[12px] font-[550] text-ink-secondary hover:border-border-strong hover:bg-subtle hover:text-ink-primary"
                     onClick={subView.onBack}
                   >
                     <ArrowLeft size={14} />
                     <span>返回</span>
                   </button>
-                  <span className="text-[12.5px] text-[var(--ink-muted)]">
+                  <span className="text-[12.5px] text-ink-muted">
                     {activeMeta.label}
                   </span>
-                  <span className="text-[12.5px] text-[var(--ink-muted)]" aria-hidden="true">
+                  <span className="text-[12.5px] text-ink-muted" aria-hidden="true">
                     /
                   </span>
                   <h1 className="dialog-title truncate">{headerTitle}</h1>
@@ -359,7 +375,7 @@ export function SettingsModal({
 
             <button
               type="button"
-              className="icon-btn settings-desktop-close"
+              className="icon-btn max-md:hidden"
               title="关闭设置"
               aria-label="关闭设置"
               onClick={onClose}
@@ -368,7 +384,7 @@ export function SettingsModal({
             </button>
           </header>
 
-          <div ref={contentRef} className="settings-content">
+          <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-[26px] max-md:p-3.5">
             {isSearching ? (
               <SettingsSearch
                 query={searchQuery}

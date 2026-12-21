@@ -259,9 +259,9 @@ export function SessionView({
 
   return (
     <>
-      <div className="session-workbench-shell">
+      <div className="flex min-h-0 min-w-0 flex-auto overflow-clip">
         <div
-          className="session-chat-column"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col @container/chatcol [&[hidden]]:hidden!"
           hidden={workbenchOpen && workbenchMaximized ? true : undefined}
         >
           <WorkspaceBar
@@ -298,7 +298,10 @@ export function SessionView({
           />
 
           {!connected && loaded && (
-            <div role="status" className="notice-strip">
+            <div
+              role="status"
+              className="flex items-center justify-between gap-3 border-b border-border bg-subtle px-[22px] py-2 text-[13px] [overflow-wrap:anywhere]"
+            >
               <span>正在重新连接会话流...</span>
             </div>
           )}
@@ -330,7 +333,7 @@ export function SessionView({
           )}
 
           {!loaded && !streaming && (
-            <div className="m-auto text-[13.5px] text-[var(--ink-muted)]">
+            <div className="m-auto text-[13.5px] text-ink-muted">
               {connected ? '正在加载会话...' : '正在连接...'}
             </div>
           )}
@@ -457,7 +460,7 @@ export function SessionView({
           onClose={() => setConfirmCancelTaskId(null)}
         >
           <div className="flex flex-col gap-4">
-            <p className="text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+            <p className="text-[13px] leading-relaxed text-ink-secondary">
               取消当前 AGY 任务会同时关闭底层的 <code>agy acp</code> 会话进程，所有正在执行的 Teamwork 子智能体将被中断。确定要停止吗？
             </p>
             <div className="flex justify-end gap-2">

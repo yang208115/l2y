@@ -7,6 +7,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { cn } from '@/lib/utils';
 import type { WorkbenchFilePayload } from '../../api/client.js';
 import { ArtifactsPane, type ArtifactSelectRequest } from './ArtifactsPane.js';
 import { FilePane } from './FilePane.js';
@@ -456,7 +457,13 @@ export function WorkbenchSidebar({
   return (
     <aside
       ref={panelRef}
-      className="wb-panel"
+      className={cn(
+        'group/panel @container/workbench relative flex h-full min-w-[360px] max-w-[max(360px,calc(100%-420px))] shrink-0 flex-col border-s border-[var(--wb-border)] bg-[var(--wb-bg)] text-[var(--wb-ink)]',
+        'data-[maximized=true]:flex-1 data-[maximized=true]:basis-full data-[maximized=true]:w-full! data-[maximized=true]:max-w-full data-[maximized=true]:border-s-0',
+        'data-[resizing=true]:select-none',
+        'max-[960px]:data-[open=true]:absolute max-[960px]:data-[open=true]:inset-0 max-[960px]:data-[open=true]:z-[25] max-[960px]:data-[open=true]:w-full! max-[960px]:data-[open=true]:max-w-full max-[960px]:data-[open=true]:min-w-0 max-[960px]:data-[open=true]:border-s-0',
+        !open && 'hidden',
+      )}
       data-open={open ? 'true' : 'false'}
       data-maximized={maximized ? 'true' : undefined}
       data-resizing={resizing ? 'true' : undefined}
@@ -470,7 +477,7 @@ export function WorkbenchSidebar({
     >
       {!maximized && (
         <div
-          className="wb-resize-handle"
+          className="absolute inset-y-0 -start-[3px] z-20 w-[6px] cursor-col-resize hover:bg-[color-mix(in_srgb,var(--wb-focus-blue)_55%,transparent)] group-data-[resizing=true]/panel:bg-[color-mix(in_srgb,var(--wb-focus-blue)_55%,transparent)] max-[960px]:hidden"
           role="separator"
           aria-orientation="vertical"
           aria-label="调整工作台侧边栏宽度"
@@ -494,7 +501,7 @@ export function WorkbenchSidebar({
       />
 
       {/* Mounted Tab Panels (preserving PTY xterm state and editor scroll positions across tab switches) */}
-      <div className="wb-panels-stage">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {tabs.map((tab) => {
           const isSelected = tab.id === activeTab?.id;
           const tabDomId = `${baseDomId}-tab-${tab.id}`;
@@ -506,9 +513,9 @@ export function WorkbenchSidebar({
               aria-labelledby={isDomTabRendered(isSingleLauncher) ? tabDomId : undefined}
               aria-label={!isDomTabRendered(isSingleLauncher) ? tab.title : undefined}
               hidden={!isSelected || undefined}
-              className="wb-tabpanel"
+              className={cn('flex min-h-0 min-w-0 flex-1 flex-col', !isSelected && 'hidden')}
             >
-              <div className="wb-tabpanel-inner">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {tab.kind === 'launcher' && (
                   <WorkbenchLauncher
                     workspacePath={workspacePath}

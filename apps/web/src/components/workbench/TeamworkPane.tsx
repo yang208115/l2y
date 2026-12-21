@@ -78,36 +78,42 @@ function MessageCard({
 
   return (
     <article
-      className="tw-msg-card"
+      className="flex flex-col gap-1.5 rounded-[9px] border border-border bg-surface px-2.5 py-2 data-[kind=background_task]:bg-subtle/60 data-[kind=system_notice]:bg-subtle/60"
       data-kind={msg.kind}
       data-undelivered={msg.delivered ? undefined : 'true'}
     >
-      <header className="tw-msg-head">
-        <span className="tw-msg-route">
-          <span className="tw-role-pill" data-root={msg.sender.isRoot ? 'true' : undefined}>
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-[5px]">
+          <span
+            className="rounded-full bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] px-1.5 py-px text-[11px] font-[550] text-ink-primary data-[root=true]:bg-subtle"
+            data-root={msg.sender.isRoot ? 'true' : undefined}
+          >
             {msg.sender.label}
           </span>
-          <span className="tw-arrow" aria-hidden="true">→</span>
-          <span className="tw-role-pill" data-root={msg.recipient.isRoot ? 'true' : undefined}>
+          <span className="text-[11px] text-ink-muted" aria-hidden="true">→</span>
+          <span
+            className="rounded-full bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] px-1.5 py-px text-[11px] font-[550] text-ink-primary data-[root=true]:bg-subtle"
+            data-root={msg.recipient.isRoot ? 'true' : undefined}
+          >
             {msg.recipient.label}
           </span>
         </span>
-        <span className="tw-msg-meta">
-          {isBg && <span className="tw-kind-tag">后台任务</span>}
-          {isSys && <span className="tw-kind-tag is-system">系统</span>}
-          {!msg.delivered && <span className="tw-kind-tag is-pending">待送达</span>}
+        <span className="inline-flex items-center gap-[5px] text-[11px] text-ink-muted">
+          {isBg && <span className="rounded-[4px] bg-subtle px-[5px] text-[10.5px]">后台任务</span>}
+          {isSys && <span className="rounded-[4px] bg-subtle px-[5px] text-[10.5px]">系统</span>}
+          {!msg.delivered && <span className="rounded-[4px] bg-subtle px-[5px] text-[10.5px] text-warn">待送达</span>}
           {msg.readByRecipient && msg.kind === 'agent_message' && (
-            <CheckCheck size={12} className="tw-read-icon" aria-label="对方已读" />
+            <CheckCheck size={12} className="text-good" aria-label="对方已读" />
           )}
-          <span className="tw-msg-time">{formatClockTime(msg.timestampMs)}</span>
+          <span>{formatClockTime(msg.timestampMs)}</span>
         </span>
       </header>
 
-      {msg.title && <div className="tw-msg-title">{msg.title}</div>}
+      {msg.title && <div className="text-[11.5px] font-semibold text-ink-secondary">{msg.title}</div>}
 
-      <div className="tw-msg-body">
+      <div className="text-[12px] leading-normal wrap-anywhere">
         {isBg || isSys ? (
-          <pre className="tw-msg-pre">{displayBody}</pre>
+          <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.45] text-ink-secondary">{displayBody}</pre>
         ) : (
           <MarkdownContent content={displayBody} dark={dark} />
         )}
@@ -116,7 +122,7 @@ function MessageCard({
       {msg.truncated && (
         <button
           type="button"
-          className="tw-expand-btn"
+          className="inline-flex cursor-pointer items-center gap-1 self-start rounded-none border-0 bg-transparent px-0 py-0.5 text-[11.5px] text-brand-ink"
           disabled={loadingFull}
           onClick={() => void handleExpand()}
         >
@@ -125,7 +131,7 @@ function MessageCard({
           ) : (
             <ChevronRight
               size={12}
-              className="tw-expand-chevron"
+              className="transition-transform duration-120 ease-out data-[open=true]:rotate-90"
               data-open={expandedText !== null ? 'true' : undefined}
             />
           )}
@@ -304,11 +310,11 @@ export function TeamworkPane({
 
   if (!roomId || !teamwork || (!teamwork.hasTeamwork && teamwork.keepAlive.state === 'none')) {
     return (
-      <div className="tw-pane">
-        <div className="tw-empty-state">
+      <div className="flex h-full min-h-0 flex-col text-[12.5px]">
+        <div className="m-auto flex max-w-[280px] flex-col items-center gap-2 p-6 text-center text-ink-muted">
           <Users size={24} className="opacity-50" />
-          <div className="tw-empty-title">暂无 AGY Teamwork 活动</div>
-          <p className="tw-empty-desc">
+          <div className="text-[13.5px] font-semibold text-ink-primary">暂无 AGY Teamwork 活动</div>
+          <p className="m-0 text-[12px] leading-[1.55]">
             当当前会话使用 <code>/teamwork</code> 启动多智能体协作时，子智能体拓扑、内部消息交流流与共享产物会自动出现在这里。
           </p>
         </div>
@@ -317,21 +323,27 @@ export function TeamworkPane({
   }
 
   return (
-    <div className="tw-pane">
-      <div className="tw-status-bar">
-        <div className="tw-status-left">
-          <span className="tw-keepalive-pill" data-tone={keepAlive.tone}>
-            <span className="tw-keepalive-dot" aria-hidden="true" />
+    <div className="flex h-full min-h-0 flex-col text-[12.5px]">
+      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="group inline-flex items-center gap-[5px] rounded-full bg-subtle px-2 py-0.5 text-[11px] font-semibold text-ink-secondary"
+            data-tone={keepAlive.tone}
+          >
+            <span
+              className="size-1.5 rounded-full bg-ink-muted group-data-[tone=active]:bg-good group-data-[tone=active]:shadow-[0_0_0_3px_color-mix(in_srgb,var(--good)_22%,transparent)] group-data-[tone=live]:bg-good group-data-[tone=live]:shadow-[0_0_0_3px_color-mix(in_srgb,var(--good)_22%,transparent)] group-data-[tone=warm]:bg-warn"
+              aria-hidden="true"
+            />
             <span>{keepAlive.text}</span>
           </span>
-          <span className="tw-status-summary">
+          <span className="whitespace-nowrap text-[11.5px] text-ink-muted">
             {aliveCount}/{subagentTotal} 成员活跃
           </span>
         </div>
-        <div className="tw-status-actions">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            className="tw-icon-btn"
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] border border-border bg-transparent p-0 text-ink-secondary hover:bg-hover"
             disabled={refreshing}
             title="刷新 Teamwork 数据"
             aria-label="刷新 Teamwork 数据"
@@ -342,7 +354,7 @@ export function TeamworkPane({
           {canStopSession && (
             <button
               type="button"
-              className="tw-stop-btn"
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-[color-mix(in_srgb,var(--danger)_36%,transparent)] bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-2 text-[11.5px] font-medium whitespace-nowrap text-danger hover:bg-[color-mix(in_srgb,var(--danger)_18%,transparent)]"
               disabled={stopping}
               title="关闭后台保活的 AGY ACP 会话进程"
               onClick={() => void handleStop()}
@@ -355,27 +367,27 @@ export function TeamworkPane({
       </div>
 
       {agents.length > 0 && (
-        <div className="tw-tree" role="region" aria-label="Teamwork 成员拓扑">
-          <div className="tw-tree-head">
+        <div className="flex max-h-[168px] flex-col border-b border-border" role="region" aria-label="Teamwork 成员拓扑">
+          <div className="flex items-center justify-between px-3 pt-[5px] pb-[3px] text-[11px] font-semibold tracking-[0.03em] text-ink-muted uppercase">
             <span>成员拓扑</span>
             {selectedAgentId && (
               <button
                 type="button"
-                className="tw-clear-filter-btn"
+                className="cursor-pointer rounded-none border-0 bg-transparent p-0 text-[11px] text-brand-ink"
                 onClick={() => setSelectedAgentId(undefined)}
               >
                 全部成员
               </button>
             )}
           </div>
-          <div className="tw-tree-list">
+          <div className="flex flex-col gap-px overflow-y-auto px-1.5 pt-0.5 pb-1.5">
             {agents.map((node) => {
               const selected = selectedAgentId === node.conversationId;
               return (
                 <button
                   key={node.conversationId}
                   type="button"
-                  className="tw-node-btn"
+                  className="flex w-full cursor-pointer items-center justify-start gap-1.5 rounded-[6px] border-0 bg-transparent px-2 py-1 text-left text-[12px] text-ink-secondary hover:bg-hover data-[selected=true]:bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] data-[selected=true]:font-[550] data-[selected=true]:text-ink-primary"
                   data-selected={selected ? 'true' : undefined}
                   style={{ paddingLeft: `${8 + Math.min(node.depth, 5) * 14}px` }}
                   title={`${node.typeName ? `${node.typeName} · ` : ''}${node.conversationId}`}
@@ -385,13 +397,13 @@ export function TeamworkPane({
                     )
                   }
                 >
-                  <span className="tw-node-dot" data-state={node.state} aria-hidden="true" />
-                  <span className="tw-node-role">{node.role}</span>
+                  <span className="size-1.5 shrink-0 rounded-full bg-ink-muted data-[state=alive]:bg-good data-[state=killed]:bg-[#9ca3af]" data-state={node.state} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{node.role}</span>
                   {node.messageCount > 0 && (
-                    <span className="tw-node-count">{node.messageCount}</span>
+                    <span className="rounded-full bg-subtle px-[5px] text-[10.5px] text-ink-secondary">{node.messageCount}</span>
                   )}
                   {node.lastActivityAt && (
-                    <span className="tw-node-time">
+                    <span className="whitespace-nowrap text-[10.5px] text-ink-muted">
                       {formatRelativeTime(node.lastActivityAt, clockNow)}
                     </span>
                   )}
@@ -402,23 +414,23 @@ export function TeamworkPane({
         </div>
       )}
 
-      <div className="tw-subtabs" role="tablist" aria-label="Teamwork 内容视图">
+      <div className="flex items-center gap-1 border-b border-border px-2.5 py-1.5" role="tablist" aria-label="Teamwork 内容视图">
         <button
           type="button"
           role="tab"
           aria-selected={subTab === 'feed'}
-          className="tw-subtab"
+          className="inline-flex cursor-pointer items-center gap-[5px] rounded-[7px] border-0 bg-transparent px-[9px] py-1 text-[12px] font-medium text-ink-muted aria-selected:bg-subtle aria-selected:text-ink-primary"
           onClick={() => setSubTab('feed')}
         >
           <MessageSquare size={12.5} />
           <span>交流流</span>
-          <span className="tw-subtab-count">{filteredMessages.length}</span>
+          <span className="text-[10.5px] text-ink-muted">{filteredMessages.length}</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={subTab === 'transcript'}
-          className="tw-subtab"
+          className="inline-flex cursor-pointer items-center gap-[5px] rounded-[7px] border-0 bg-transparent px-[9px] py-1 text-[12px] font-medium text-ink-muted aria-selected:bg-subtle aria-selected:text-ink-primary"
           onClick={() => setSubTab('transcript')}
         >
           <TerminalSquare size={12.5} />
@@ -428,22 +440,22 @@ export function TeamworkPane({
           type="button"
           role="tab"
           aria-selected={subTab === 'files'}
-          className="tw-subtab"
+          className="inline-flex cursor-pointer items-center gap-[5px] rounded-[7px] border-0 bg-transparent px-[9px] py-1 text-[12px] font-medium text-ink-muted aria-selected:bg-subtle aria-selected:text-ink-primary"
           onClick={() => setSubTab('files')}
         >
           <FileText size={12.5} />
           <span>共享文档</span>
-          <span className="tw-subtab-count">{files.length}</span>
+          <span className="text-[10.5px] text-ink-muted">{files.length}</span>
         </button>
       </div>
 
       {subTab === 'feed' && (
-        <div className="tw-feed-panel">
-          <div className="tw-feed-toolbar">
-            <div className="tw-filter-pills">
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex flex-col gap-1.5 border-b border-border px-2.5 py-2">
+            <div className="flex flex-wrap items-center gap-[5px]">
               <button
                 type="button"
-                className="tw-pill"
+                className="cursor-pointer rounded-full border border-border bg-transparent px-2 py-0.5 text-[11px] text-ink-muted aria-pressed:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] aria-pressed:bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] aria-pressed:text-brand-ink"
                 aria-pressed={showAgentMsgs}
                 onClick={() => setShowAgentMsgs((v) => !v)}
               >
@@ -451,7 +463,7 @@ export function TeamworkPane({
               </button>
               <button
                 type="button"
-                className="tw-pill"
+                className="cursor-pointer rounded-full border border-border bg-transparent px-2 py-0.5 text-[11px] text-ink-muted aria-pressed:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] aria-pressed:bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] aria-pressed:text-brand-ink"
                 aria-pressed={showBgTasks}
                 onClick={() => setShowBgTasks((v) => !v)}
               >
@@ -459,17 +471,18 @@ export function TeamworkPane({
               </button>
               <button
                 type="button"
-                className="tw-pill"
+                className="cursor-pointer rounded-full border border-border bg-transparent px-2 py-0.5 text-[11px] text-ink-muted aria-pressed:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] aria-pressed:bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] aria-pressed:text-brand-ink"
                 aria-pressed={showSystemNotices}
                 onClick={() => setShowSystemNotices((v) => !v)}
               >
                 系统通知
               </button>
             </div>
-            <label className="tw-search-wrap">
+            <label className="flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-canvas px-2">
               <Search size={12.5} className="shrink-0 opacity-60" aria-hidden="true" />
               <input
                 type="search"
+                className="min-w-0 flex-1 border-0 bg-transparent text-[12px] text-ink-primary outline-none"
                 value={query}
                 placeholder="搜索角色或内容..."
                 onChange={(e) => setQuery(e.target.value)}
@@ -477,9 +490,9 @@ export function TeamworkPane({
             </label>
           </div>
 
-          <div className="tw-feed-list">
+          <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
             {filteredMessages.length === 0 ? (
-              <div className="tw-inline-empty">当前筛选条件下暂无消息记录。</div>
+              <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">当前筛选条件下暂无消息记录。</div>
             ) : (
               filteredMessages.map((msg) => (
                 <MessageCard key={msg.id} roomId={roomId} msg={msg} dark={dark} />
@@ -490,15 +503,15 @@ export function TeamworkPane({
       )}
 
       {subTab === 'transcript' && (
-        <div className="tw-transcript-panel">
-          <div className="tw-transcript-head">
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-1.5 text-[12px]">
             <span className="truncate font-medium">
               {transcript?.role || agents.find((a) => a.conversationId === selectedAgentId)?.role || '选择成员'}
             </span>
             {selectedAgentId && (
               <button
                 type="button"
-                className="tw-icon-btn"
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] border border-border bg-transparent p-0 text-ink-secondary hover:bg-hover"
                 disabled={transcriptLoading}
                 onClick={() => void loadTranscript(selectedAgentId)}
                 title="重新加载轨迹"
@@ -507,52 +520,52 @@ export function TeamworkPane({
               </button>
             )}
           </div>
-          {transcriptError && <div className="tw-inline-error">{transcriptError}</div>}
+          {transcriptError && <div className="px-3 py-2 text-[12px] text-danger">{transcriptError}</div>}
           {transcriptLoading && !transcript && (
-            <div className="tw-inline-empty">
+            <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">
               <Loader2 size={14} className="spin" />
               <span>正在读取轨迹...</span>
             </div>
           )}
-          <div className="tw-transcript-list">
+          <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
             {(transcript?.steps ?? []).map((step) => (
-              <div key={step.stepIndex} className="tw-step-card" data-type={step.type}>
-                <div className="tw-step-head">
-                  <span className="tw-step-idx">#{step.stepIndex}</span>
-                  <span className="tw-step-type">{step.type}</span>
-                  {step.model && <span className="tw-step-model">{step.model}</span>}
+              <div key={step.stepIndex} className="flex flex-col gap-[5px] rounded-lg border border-border bg-surface px-[9px] py-[7px]" data-type={step.type}>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                  <span className="font-mono">#{step.stepIndex}</span>
+                  <span className="font-semibold text-ink-secondary">{step.type}</span>
+                  {step.model && <span>{step.model}</span>}
                   {(step.inputTokens || step.outputTokens) ? (
-                    <span className="tw-step-tokens">
+                    <span>
                       {step.inputTokens ?? 0}↑ / {step.outputTokens ?? 0}↓
                     </span>
                   ) : null}
                   {step.exitCode !== undefined && (
-                    <span className="tw-step-exit" data-err={step.exitCode !== 0 ? 'true' : undefined}>
+                    <span className="data-[err=true]:text-danger" data-err={step.exitCode !== 0 ? 'true' : undefined}>
                       exit {step.exitCode}
                     </span>
                   )}
                 </div>
                 {step.thinking && (
-                  <details className="tw-step-thinking">
-                    <summary>思考内容</summary>
-                    <pre>{step.thinking}</pre>
+                  <details>
+                    <summary className="cursor-pointer text-[11px] text-ink-muted">思考内容</summary>
+                    <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.45] text-ink-secondary">{step.thinking}</pre>
                   </details>
                 )}
                 {step.toolCalls && step.toolCalls.length > 0 && (
-                  <div className="tw-step-tools">
+                  <div className="flex flex-col gap-[3px]">
                     {step.toolCalls.map((tc, i) => (
-                      <div key={`${tc.name}-${i}`} className="tw-step-tool-chip" title={tc.argsPreview}>
+                      <div key={`${tc.name}-${i}`} className="flex min-w-0 items-center gap-1.5 rounded-[5px] bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary" title={tc.argsPreview}>
                         <code>{tc.name}</code>
                         {tc.argsPreview && <span className="truncate">{tc.argsPreview}</span>}
                       </div>
                     ))}
                   </div>
                 )}
-                {step.content && <pre className="tw-step-content">{step.content}</pre>}
+                {step.content && <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.45] text-ink-secondary">{step.content}</pre>}
                 {step.hasTruncatedFields && selectedAgentId && (
                   <button
                     type="button"
-                    className="tw-expand-btn"
+                    className="inline-flex cursor-pointer items-center gap-1 self-start rounded-none border-0 bg-transparent px-0 py-0.5 text-[11.5px] text-brand-ink"
                     onClick={() => void loadTranscript(selectedAgentId, step.stepIndex)}
                   >
                     从 transcript_full.jsonl 加载完整字段
@@ -561,48 +574,48 @@ export function TeamworkPane({
               </div>
             ))}
             {!transcriptLoading && transcript && transcript.steps.length === 0 && (
-              <div className="tw-inline-empty">该成员暂无可展示的轨迹记录。</div>
+              <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">该成员暂无可展示的轨迹记录。</div>
             )}
           </div>
         </div>
       )}
 
       {subTab === 'files' && (
-        <div className="tw-files-panel">
+        <div className="flex min-h-0 flex-1 flex-col">
           {files.length === 0 ? (
-            <div className="tw-inline-empty">暂无 Teamwork 共享产物文档。</div>
+            <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">暂无 Teamwork 共享产物文档。</div>
           ) : (
             <>
-              <div className="tw-file-list">
+              <div className="flex max-h-[150px] flex-col gap-0.5 overflow-y-auto border-b border-border px-1.5 py-1">
                 {files.map((file) => (
                   <button
                     key={`${file.ownerConversationId}:${file.relativePath}`}
                     type="button"
-                    className="tw-file-item"
+                    className="flex w-full cursor-pointer items-center justify-start gap-1.5 rounded-[6px] border-0 bg-transparent px-2 py-1 text-left text-[12px] text-ink-secondary hover:bg-hover data-[selected=true]:bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] data-[selected=true]:text-ink-primary"
                     data-selected={selectedFilePath === file.relativePath ? 'true' : undefined}
                     onClick={() => void loadFile(file.relativePath)}
                   >
                     <FileText size={12.5} className="shrink-0 opacity-70" />
                     <span className="truncate">{file.relativePath}</span>
-                    <span className="tw-file-size">{formatBytes(file.byteSize)}</span>
+                    <span className="ml-auto whitespace-nowrap text-[10.5px] text-ink-muted">{formatBytes(file.byteSize)}</span>
                   </button>
                 ))}
               </div>
-              <div className="tw-file-preview">
+              <div className="flex min-h-0 flex-1 flex-col">
                 {fileLoading && (
-                  <div className="tw-inline-empty">
+                  <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">
                     <Loader2 size={14} className="spin" />
                     <span>加载文档中...</span>
                   </div>
                 )}
-                {fileError && <div className="tw-inline-error">{fileError}</div>}
+                {fileError && <div className="px-3 py-2 text-[12px] text-danger">{fileError}</div>}
                 {!fileLoading && filePreview && (
                   <>
-                    <div className="tw-file-preview-head">
+                    <div className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-1.5 text-[11.5px] text-ink-muted">
                       <code className="truncate">{filePreview.relativePath}</code>
                       <span>{formatBytes(filePreview.byteSize)}</span>
                     </div>
-                    <div className="tw-file-preview-body">
+                    <div className="flex-1 overflow-y-auto px-3 py-2.5">
                       <MarkdownContent content={filePreview.content} dark={dark} />
                     </div>
                   </>

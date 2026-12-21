@@ -24,6 +24,7 @@ import {
   testUtilityAiConnection,
   updateUtilityAiSettings,
 } from '../../api/client.js';
+import { Switch } from '@/components/ui/switch';
 
 const PROVIDER_LABELS: ReadonlyArray<[ProviderKind, string]> = [
   ['openai-compatible', 'OpenAI 兼容接口 (openai-compatible)'],
@@ -208,17 +209,17 @@ export function UtilityAiSettingsPanel({
   }
 
   return (
-    <div className="settings-section-list">
+    <div className="flex flex-col">
       <section className="settings-row !pt-0">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
-              <Languages size={16} className="text-[var(--accent)]" aria-hidden="true" />
-              <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+              <Languages size={16} className="text-brand" aria-hidden="true" />
+              <h2 className="text-[15px] font-semibold text-ink-primary">
                 专业辅助 AI（翻译与会话标题）
               </h2>
             </div>
-            <p className="mt-1 text-[12.5px] text-[var(--ink-muted)]">
+            <p className="mt-1 text-[12.5px] text-ink-muted">
               配置一个轻量快速的专用模型，用于在后台异步翻译 AI 思考过程与 Agy 输出的计划、在 Agy 生成计划后结合完整上下文自动提炼会话标题，并在「AI 安全风控」转人工确认时结合上下文进行二次复审。此处的 API 密钥与 Base URL 也会同步供工作区「AI 安全风控（Qwen decision-model）」复用。
             </p>
           </div>
@@ -228,7 +229,7 @@ export function UtilityAiSettingsPanel({
         </div>
 
         {anyAutoEnabled && status && !status.configured && (
-          <div className="mt-3 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] text-[var(--ink-primary)]">
+          <div className="mt-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px] text-ink-primary">
             已开启自动功能，但辅助 AI 尚未就绪：请先填写模型名称并确认密钥可用。
           </div>
         )}
@@ -295,7 +296,7 @@ export function UtilityAiSettingsPanel({
               <button
                 key={lang}
                 type="button"
-                className="recent-ws-chip"
+                className="h-[26px] max-w-[170px] rounded-full border border-border bg-canvas px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary data-[active=true]:border-[color-mix(in_srgb,var(--accent)_45%,transparent)] data-[active=true]:bg-brand-soft data-[active=true]:text-brand-ink"
                 data-active={targetLanguage === lang ? 'true' : undefined}
                 onClick={() => {
                   setTargetLanguage(lang);
@@ -419,7 +420,7 @@ export function UtilityAiSettingsPanel({
                     />
                     <button
                       type="button"
-                      className="settings-input-eye"
+                      className="absolute top-1/2 right-[5px] h-[26px] w-[26px] -translate-y-1/2 rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
                       title={revealKey ? '隐藏密钥' : '显示密钥'}
                       aria-label={revealKey ? '隐藏密钥' : '显示密钥'}
                       onClick={() => setRevealKey((prev) => !prev)}
@@ -479,20 +480,20 @@ export function UtilityAiSettingsPanel({
           )}
 
           {testResult && (
-            <div className="provider-test-box">
+            <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-[12.5px] font-medium">
                   {testResult.ok ? (
                     <>
-                      <CheckCircle2 size={15} className="text-[var(--good)]" />
-                      <span className="text-[var(--ink-primary)]">
+                      <CheckCircle2 size={15} className="text-good" />
+                      <span className="text-ink-primary">
                         连接成功{testResult.reply ? ` · 返回「${testResult.reply}」` : ''}
                       </span>
                     </>
                   ) : (
                     <>
-                      <XCircle size={15} className="text-[var(--danger)]" />
-                      <span className="text-[var(--danger)]">
+                      <XCircle size={15} className="text-danger" />
+                      <span className="text-danger">
                         {testResult.error || '连接失败'}
                       </span>
                     </>
@@ -516,90 +517,82 @@ export function UtilityAiSettingsPanel({
         </div>
 
         <div className="flex flex-col gap-3">
-          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+              <div className="text-[13px] font-medium text-ink-primary">
                 自动翻译 AI 思考内容
               </div>
-              <div className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
+              <div className="mt-0.5 text-[12px] text-ink-muted">
                 当 Personal / Agy 输出非目标语言的思考段落时，自动翻译并保留「译文 / 原文 / 双语」切换。
               </div>
             </div>
-            <input
-              type="checkbox"
-              role="switch"
-              className="toggle-switch mt-0.5 shrink-0"
+            <Switch
+              className="mt-0.5 shrink-0"
               aria-label="自动翻译 AI 思考内容"
               disabled={!status || togglingKey === 'translateReasoning'}
               checked={Boolean(status?.translateReasoning)}
-              onChange={(e) => void handleToggle('translateReasoning', e.target.checked)}
+              onCheckedChange={(checked) => void handleToggle('translateReasoning', checked)}
             />
           </label>
 
-          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+              <div className="text-[13px] font-medium text-ink-primary">
                 自动翻译 Agy 输出的计划
               </div>
-              <div className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
+              <div className="mt-0.5 text-[12px] text-ink-muted">
                 当 Agy 退出计划模式并输出实现计划时，自动翻译 Markdown 计划（保留代码与文件路径不译）。
               </div>
             </div>
-            <input
-              type="checkbox"
-              role="switch"
-              className="toggle-switch mt-0.5 shrink-0"
+            <Switch
+              className="mt-0.5 shrink-0"
               aria-label="自动翻译 Agy 输出的计划"
               disabled={!status || togglingKey === 'translatePlan'}
               checked={Boolean(status?.translatePlan)}
-              onChange={(e) => void handleToggle('translatePlan', e.target.checked)}
+              onCheckedChange={(checked) => void handleToggle('translatePlan', checked)}
             />
           </label>
 
-          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--ink-primary)]">
-                <Sparkles size={13} className="text-[var(--accent)]" aria-hidden="true" />
+              <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink-primary">
+                <Sparkles size={13} className="text-brand" aria-hidden="true" />
                 <span>自动生成会话标题</span>
               </div>
-              <div className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
+              <div className="mt-0.5 text-[12px] text-ink-muted">
                 Agy 输出计划后，或任意智能体（Personal / Codex / Agy）完成首轮有效回复后，自动将对话上下文传给辅助 AI 提炼会话标题（不会覆盖手动重命名的标题）。
               </div>
             </div>
-            <input
-              type="checkbox"
-              role="switch"
-              className="toggle-switch mt-0.5 shrink-0"
+            <Switch
+              className="mt-0.5 shrink-0"
               aria-label="自动生成会话标题"
               disabled={!status || togglingKey === 'autoTitleOnPlan'}
               checked={Boolean(status?.autoTitleOnPlan)}
-              onChange={(e) => void handleToggle('autoTitleOnPlan', e.target.checked)}
+              onCheckedChange={(checked) => void handleToggle('autoTitleOnPlan', checked)}
             />
           </label>
 
-          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-border bg-surface px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--ink-primary)]">
-                <ShieldCheck size={13} className="text-[var(--accent)]" aria-hidden="true" />
+              <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink-primary">
+                <ShieldCheck size={13} className="text-brand" aria-hidden="true" />
                 <span>AI 风控转人工时自动复审</span>
               </div>
-              <div className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
+              <div className="mt-0.5 text-[12px] text-ink-muted">
                 在「AI 安全风控」模式下，当初审判定需询问用户时，将近期对话、当前计划与命令上下文传给辅助 AI 二次判断；确认安全且符合意图则自动放行，否则附带复审意见弹窗由你确认（高危拦截项仍强制拦截）。
               </div>
               {status && !status.configured && status.safetyGuardAskUserReview && (
-                <div className="mt-1 text-[11.5px] text-[var(--warn)]">
+                <div className="mt-1 text-[11.5px] text-warn">
                   需先在上方配置辅助 AI 模型与密钥后生效
                 </div>
               )}
             </div>
-            <input
-              type="checkbox"
-              role="switch"
-              className="toggle-switch mt-0.5 shrink-0"
+            <Switch
+              className="mt-0.5 shrink-0"
               aria-label="AI 风控转人工时自动复审"
               disabled={!status || togglingKey === 'safetyGuardAskUserReview'}
               checked={Boolean(status?.safetyGuardAskUserReview)}
-              onChange={(e) => void handleToggle('safetyGuardAskUserReview', e.target.checked)}
+              onCheckedChange={(checked) => void handleToggle('safetyGuardAskUserReview', checked)}
             />
           </label>
         </div>

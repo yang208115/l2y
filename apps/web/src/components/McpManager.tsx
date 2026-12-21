@@ -344,7 +344,7 @@ export function McpManager({
     <div className="fields">
       {!inSubView && (
         <>
-          <p className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+          <p className="text-[12.5px] leading-relaxed text-ink-muted">
             通过标准 Model Context Protocol 为个人助手接入外部工具（支持 <code>stdio</code>、<code>http</code> Streamable HTTP 与 <code>sse</code>）。工具会以 <code>mcp__&lt;slug&gt;__&lt;tool&gt;</code> 暴露给模型，并受统一 Web 审批门控保护。
           </p>
 
@@ -621,17 +621,17 @@ export function McpManager({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <code className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--ink-primary)]">
+                      <code className="rounded bg-subtle px-1.5 py-0.5 text-[11.5px] font-semibold text-ink-primary">
                         {server.slug}
                       </code>
-                      <strong className="text-[13.5px] text-[var(--ink-primary)]">{server.name}</strong>
+                      <strong className="text-[13.5px] text-ink-primary">{server.name}</strong>
                       {isPlugin && (
                         <span className="status-pill">插件 · {server.pluginName ?? server.pluginId}</span>
                       )}
                       <span className="status-pill">{server.transport}</span>
                       <span className="status-pill">{APPROVAL_LABELS[server.approvalMode]}</span>
                       {server.conflictReason ? (
-                        <span className="status-pill text-[var(--danger)]">冲突暂停</span>
+                        <span className="status-pill text-danger">冲突暂停</span>
                       ) : (
                         <span className={server.enabled ? 'status-pill good' : 'status-pill'}>
                           {server.enabled ? '已启用' : '已停用'}
@@ -639,17 +639,17 @@ export function McpManager({
                       )}
                     </div>
                     {server.conflictReason && (
-                      <p className="mt-1 text-[11.5px] text-[var(--danger)]">
+                      <p className="mt-1 text-[11.5px] text-danger">
                         {server.conflictReason}
                       </p>
                     )}
-                    <p className="mt-1 truncate text-[12px] text-[var(--ink-muted)]">
+                    <p className="mt-1 truncate text-[12px] text-ink-muted">
                       {server.transport === 'stdio'
                         ? [server.command, ...server.args].filter(Boolean).join(' ')
                         : server.url}
                     </p>
                     {server.description && (
-                      <p className="mt-0.5 text-[12px] text-[var(--ink-secondary)]">
+                      <p className="mt-0.5 text-[12px] text-ink-secondary">
                         {server.description}
                       </p>
                     )}
@@ -700,19 +700,19 @@ export function McpManager({
                 </div>
 
                 {testResult && (
-                  <div className="mt-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2.5 text-[12px]">
+                  <div className="mt-2 rounded-lg border border-border bg-subtle p-2.5 text-[12px]">
                     <div className="flex items-center gap-1.5 font-medium">
                       {testResult.ok ? (
                         <>
-                          <CheckCircle2 size={13} className="text-[var(--good)]" />
-                          <span className="text-[var(--ink-primary)]">
+                          <CheckCircle2 size={13} className="text-good" />
+                          <span className="text-ink-primary">
                             连接成功 · {testResult.tools.length} 个工具 ({testResult.latencyMs}ms)
                           </span>
                         </>
                       ) : (
                         <>
-                          <XCircle size={13} className="text-[var(--danger)]" />
-                          <span className="text-[var(--danger)]">
+                          <XCircle size={13} className="text-danger" />
+                          <span className="text-danger">
                             连接失败：{testResult.error || '未知错误'}
                           </span>
                         </>
@@ -723,14 +723,14 @@ export function McpManager({
                         {testResult.tools.map((tool) => (
                           <div
                             key={tool.name}
-                            className="flex items-center justify-between gap-2 rounded bg-[var(--bg-surface)] px-2 py-1"
+                            className="flex items-center justify-between gap-2 rounded bg-surface px-2 py-1"
                           >
                             <div className="min-w-0 flex-1">
-                              <code className="text-[11px] text-[var(--accent-ink)]">
+                              <code className="text-[11px] text-brand-ink">
                                 {tool.exposedName || tool.name}
                               </code>
                               {tool.description && (
-                                <span className="ml-2 text-[11px] text-[var(--ink-muted)]">
+                                <span className="ml-2 text-[11px] text-ink-muted">
                                   {tool.description}
                                 </span>
                               )}

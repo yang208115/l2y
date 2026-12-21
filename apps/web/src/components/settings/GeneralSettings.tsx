@@ -14,6 +14,8 @@ import {
 import { getShareSettings, updateShareSettings } from '../../api/client.js';
 import { DEFAULT_SOUND_ENABLED, playNotificationSound, useSoundEnabled } from '../../sound.js';
 import { DEFAULT_COLOR_SCHEME, useColorScheme, type ColorScheme } from '../../theme.js';
+import { Switch } from '@/components/ui/switch';
+import { cn } from '@/lib/utils';
 import { PetSettingsControl } from './PetSettingsControl.js';
 
 export function ThemeSettingControl({ compact = false }: { compact?: boolean }) {
@@ -55,23 +57,23 @@ export function ThemeSettingControl({ compact = false }: { compact?: boolean }) 
             <button
               key={opt.value}
               type="button"
-              className="theme-card"
+              className="justify-start gap-2.5 rounded-[11px] border border-border bg-canvas px-3 py-2.5 hover:border-border-strong hover:bg-subtle aria-pressed:border-brand aria-pressed:bg-[color-mix(in_srgb,var(--accent-soft)_55%,var(--bg-surface))]"
               aria-pressed={active}
               onClick={() => setScheme(opt.value)}
             >
               <span
-                className="theme-swatch"
+                className="relative inline-grid h-7 w-[34px] shrink-0 place-items-center overflow-hidden rounded-[7px] border border-border-strong"
                 style={{ background: opt.swatchBg, color: opt.swatchInk }}
                 aria-hidden="true"
               >
-                <span className="theme-swatch-bar" style={{ background: opt.swatchAccent }} />
+                <span className="absolute inset-x-0 top-0 h-1" style={{ background: opt.swatchAccent }} />
                 {opt.value === 'light' ? <Sun size={13} /> : <Moon size={13} />}
               </span>
               <span className="min-w-0 flex-1 text-left">
-                <span className="block text-[13px] font-semibold text-[var(--ink-primary)]">
+                <span className="block text-[13px] font-semibold text-ink-primary">
                   {opt.title}
                 </span>
-                <span className="block truncate text-[11.5px] text-[var(--ink-muted)]">
+                <span className="block truncate text-[11.5px] text-ink-muted">
                   {opt.subtitle}
                 </span>
               </span>
@@ -83,7 +85,7 @@ export function ThemeSettingControl({ compact = false }: { compact?: boolean }) 
         <div className="flex justify-end">
           <button
             type="button"
-            className="settings-reset-btn"
+            className="h-[26px] gap-[5px] rounded-[7px] px-2 text-[11.5px] font-[550] text-ink-muted hover:enabled:bg-subtle hover:enabled:text-ink-primary"
             onClick={() => setScheme(DEFAULT_COLOR_SCHEME)}
           >
             <RotateCcw size={12} />
@@ -103,15 +105,12 @@ export function SoundSettingControl() {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <label className="inline-flex cursor-pointer items-center gap-2.5">
-          <input
-            type="checkbox"
-            role="switch"
-            className="toggle-switch"
+          <Switch
             aria-label="开启通知音效"
             checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
+            onCheckedChange={(checked) => setEnabled(checked)}
           />
-          <span className="text-[13px] font-medium text-[var(--ink-primary)]">
+          <span className="text-[13px] font-medium text-ink-primary">
             {enabled ? '已开启提示音' : '已静音'}
           </span>
         </label>
@@ -127,7 +126,7 @@ export function SoundSettingControl() {
       {isNonDefault && (
         <button
           type="button"
-          className="settings-reset-btn"
+          className="h-[26px] gap-[5px] rounded-[7px] px-2 text-[11.5px] font-[550] text-ink-muted hover:enabled:bg-subtle hover:enabled:text-ink-primary"
           onClick={() => setEnabled(DEFAULT_SOUND_ENABLED, { playPreview: true })}
         >
           <RotateCcw size={12} />
@@ -199,7 +198,7 @@ export function DefaultPersonaSettingControl({
         {canReset && (
           <button
             type="button"
-            className="settings-reset-btn"
+            className="h-[26px] gap-[5px] rounded-[7px] px-2 text-[11.5px] font-[550] text-ink-muted hover:enabled:bg-subtle hover:enabled:text-ink-primary"
             disabled={saving}
             onClick={() => void selectPersona('default-personal')}
           >
@@ -288,7 +287,7 @@ export function DefaultApprovalModeSettingControl({
 
   return (
     <div className="flex flex-col gap-2">
-      <fieldset className="approval-default-fieldset">
+      <fieldset className="m-0 min-w-0 border-0 p-0">
         <legend className="visually-hidden">新对话默认审批模式</legend>
         <div className="flex flex-col gap-2">
           {DEFAULT_APPROVAL_OPTIONS.map((opt) => {
@@ -296,48 +295,52 @@ export function DefaultApprovalModeSettingControl({
             const active = value === opt.value;
             const Icon = opt.Icon;
             return (
-              <div key={opt.value} className="approval-default-option">
+              <div key={opt.value} className="relative">
                 <input
                   type="radio"
                   id={inputId}
                   name={groupName}
                   value={opt.value}
-                  className="visually-hidden approval-default-radio"
+                  className="visually-hidden peer"
                   checked={active}
                   disabled={disabled || saving}
                   onChange={() => void selectMode(opt.value)}
                 />
                 <label
                   htmlFor={inputId}
-                  className={compact ? 'approval-default-card !px-3 !py-2' : 'approval-default-card'}
+                  className={cn(
+                    'flex cursor-pointer flex-col gap-1 rounded-[11px] border border-border bg-canvas transition-[border-color,background-color] duration-150 peer-not-disabled:hover:border-border-strong peer-not-disabled:hover:bg-subtle peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand peer-disabled:cursor-not-allowed peer-disabled:opacity-65 data-[checked=true]:border-brand data-[checked=true]:bg-[color-mix(in_srgb,var(--accent-soft)_55%,var(--bg-surface))] data-[mode=auto]:data-[checked=true]:border-warn-border data-[mode=auto]:data-[checked=true]:bg-[color-mix(in_srgb,var(--warn-soft)_70%,var(--bg-surface))]',
+                    compact ? 'px-3 py-2' : 'px-3 py-2.5',
+                  )}
                   data-mode={opt.value}
                   data-checked={active ? 'true' : 'false'}
                 >
                   <span className="flex items-center gap-2">
-                    <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--accent-ink)]">
+                    <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-brand-ink">
                       {active ? <Check size={14} aria-hidden="true" /> : null}
                     </span>
                     <Icon
                       size={14}
-                      className="shrink-0 text-[var(--ink-secondary)]"
+                      className="shrink-0 text-ink-secondary"
                       aria-hidden="true"
                     />
-                    <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                    <span className="text-[13px] font-semibold text-ink-primary">
                       {opt.label}
                     </span>
                     {opt.value === 'ai_guard' && (
                       <span
-                        className={
+                        className={cn(
+                          'ms-auto rounded-full px-1.5 py-px text-[10.5px] font-[550]',
                           safetyGuardReady
-                            ? 'approval-mode-key-pill ready'
-                            : 'approval-mode-key-pill missing'
-                        }
+                            ? 'bg-good-soft text-good'
+                            : 'bg-warn-soft text-warn',
+                        )}
                       >
                         {safetyGuardReady ? '复用辅助 AI 密钥' : '未配置辅助 AI 密钥'}
                       </span>
                     )}
                   </span>
-                  <span className="pl-6 text-[12px] leading-snug text-[var(--ink-muted)]">
+                  <span className="pl-6 text-[12px] leading-snug text-ink-muted">
                     {opt.description}
                   </span>
                 </label>
@@ -348,7 +351,7 @@ export function DefaultApprovalModeSettingControl({
       </fieldset>
 
       {value === 'ai_guard' && !safetyGuardReady && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-[12px] text-[var(--ink-primary)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-[12px] text-ink-primary">
           <span>尚未配置辅助 AI 密钥，开启 AI 安全风控时将自动降级为人工确认。</span>
           {onOpenUtilityAiSettings && (
             <button
@@ -379,7 +382,7 @@ export function DefaultApprovalModeSettingControl({
           {canReset && (
             <button
               type="button"
-              className="settings-reset-btn"
+              className="h-[26px] gap-[5px] rounded-[7px] px-2 text-[11.5px] font-[550] text-ink-muted hover:enabled:bg-subtle hover:enabled:text-ink-primary"
               disabled={disabled || saving}
               onClick={() => void selectMode(DEFAULT_APPROVAL_MODE)}
             >
@@ -419,7 +422,7 @@ export function GeneralSettings({
   onOpenUtilityAiSettings,
 }: GeneralSettingsProps) {
   return (
-    <div className="settings-section-list">
+    <div className="flex flex-col">
       <section className="settings-row">
         <div className="settings-row-head">
           <div>
@@ -572,7 +575,7 @@ function SharePublicSettingsControl() {
       <div className="flex flex-wrap items-center gap-2">
         <input
           type="url"
-          className="input min-w-[240px] flex-1 text-[13px]"
+          className="settings-text-input min-w-[240px] flex-1"
           placeholder="https://share.example.com"
           value={url}
           disabled={saving}
@@ -602,16 +605,16 @@ function SharePublicSettingsControl() {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--ink-muted)]">
+      <div className="flex flex-wrap items-center gap-3 text-[12px] text-ink-muted">
         <span>
           当前来源：{source === 'local' ? '本地设置' : source === 'env' ? '环境变量 L2Y_SHARE_PUBLIC_URL' : '未配置（仅本机地址）'}
         </span>
         {note && <span role="status" className="success font-medium">{note}</span>}
-        {error && <span role="alert" className="text-[var(--danger,#c0392b)]">{error}</span>}
+        {error && <span role="alert" className="text-danger">{error}</span>}
       </div>
 
-      <details className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[12px]">
-        <summary className="cursor-pointer font-medium text-[var(--ink-secondary)]">
+      <details className="rounded-lg border border-border bg-subtle px-3 py-2 text-[12px]">
+        <summary className="cursor-pointer font-medium text-ink-secondary">
           查看前端反代配置示例（仅转发 /s/*）
         </summary>
         <div className="mt-2.5 flex flex-col gap-2.5">
@@ -620,9 +623,9 @@ function SharePublicSettingsControl() {
             { key: 'caddy', label: 'Caddy', code: CADDY_SNIPPET },
             { key: 'tunnel', label: 'Cloudflare Tunnel', code: TUNNEL_SNIPPET },
           ].map((item) => (
-            <div key={item.key} className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+            <div key={item.key} className="rounded border border-border bg-surface p-2">
               <div className="mb-1 flex items-center justify-between">
-                <span className="font-semibold text-[var(--ink-primary)]">{item.label}</span>
+                <span className="font-semibold text-ink-primary">{item.label}</span>
                 <button
                   type="button"
                   className="btn-secondary px-2 py-0.5 text-[11px]"
@@ -634,7 +637,7 @@ function SharePublicSettingsControl() {
                   <span>{copiedSnippet === item.key ? '已复制' : '复制'}</span>
                 </button>
               </div>
-              <pre className="m-0 overflow-x-auto text-[11.5px] leading-snug text-[var(--ink-secondary)]">{item.code}</pre>
+              <pre className="m-0 overflow-x-auto text-[11.5px] leading-snug text-ink-secondary">{item.code}</pre>
             </div>
           ))}
         </div>

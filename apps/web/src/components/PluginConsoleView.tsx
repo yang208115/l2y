@@ -37,6 +37,7 @@ import {
   updatePluginIngress,
   updatePluginRuntime,
 } from '../api/client.js';
+import { cn } from '@/lib/utils';
 import { PluginUiFrame } from './PluginUiFrame.js';
 
 interface PluginConsoleViewProps {
@@ -64,13 +65,13 @@ function formatExternalUrl(
 
 function statusDotClass(plugin: InstalledPlugin): string {
   const status = plugin.runtimeState?.status ?? 'stopped';
-  if (plugin.runtimeState?.needsReauthorization) return 'status-dot-warn';
-  if (status === 'error') return 'status-dot-danger';
+  if (plugin.runtimeState?.needsReauthorization) return 'bg-warn';
+  if (status === 'error') return 'bg-danger';
   if (status === 'running') {
-    if (plugin.runtimeState?.meta.connected === false) return 'status-dot-warn';
-    return 'status-dot-good';
+    if (plugin.runtimeState?.meta.connected === false) return 'bg-warn';
+    return 'bg-good';
   }
-  return 'status-dot-muted';
+  return 'bg-ink-muted';
 }
 
 function GenericPluginConsole({
@@ -161,9 +162,9 @@ function GenericPluginConsole({
   const filteredLogs = logs.filter((item) => logLevel === 'all' || item.level === logLevel);
 
   return (
-    <div className="generic-console-grid">
+    <div className="mx-auto grid max-w-[1180px] gap-3">
       {error && (
-        <div className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger)]/10 px-3 py-2 text-[12px] text-[var(--danger)]">
+        <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-[12px] text-danger">
           {error}
         </div>
       )}
@@ -172,7 +173,7 @@ function GenericPluginConsole({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Cpu size={14} />
-            <strong className="text-[13px] text-[var(--ink-primary)]">通用运行总览</strong>
+            <strong className="text-[13px] text-ink-primary">通用运行总览</strong>
             <span className="status-pill">{plugin.runtimeState?.status ?? 'stopped'}</span>
           </div>
           <button
@@ -184,7 +185,7 @@ function GenericPluginConsole({
             <span>刷新</span>
           </button>
         </div>
-        <p className="text-[12px] text-[var(--ink-muted)]">
+        <p className="text-[12px] text-ink-muted">
           此插件未声明自定义 <code>runtime.ui</code> 界面，已自动挂载宿主通用控制台。
         </p>
         {ingress?.running && ingress.listeningPort && plugin.runtimeState?.wsBasePath && (
@@ -210,12 +211,12 @@ function GenericPluginConsole({
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <section className="settings-card grid gap-2">
           <div className="flex items-center justify-between gap-2">
-            <strong className="text-[12.5px] text-[var(--ink-primary)]">
+            <strong className="text-[12.5px] text-ink-primary">
               脱房会话 ({sessions.length})
             </strong>
             <button
               type="button"
-              className="btn-secondary px-2 py-1 text-[11px] text-[var(--danger)]"
+              className="btn-secondary px-2 py-1 text-[11px] text-danger"
               disabled={busy || sessions.length === 0}
               onClick={() => void handleClearAll()}
             >
@@ -223,13 +224,13 @@ function GenericPluginConsole({
             </button>
           </div>
           {sessions.length === 0 ? (
-            <p className="text-[12px] text-[var(--ink-muted)]">暂无活跃会话</p>
+            <p className="text-[12px] text-ink-muted">暂无活跃会话</p>
           ) : (
             <div className="grid gap-1.5">
               {sessions.map((s) => (
                 <div
                   key={s.sessionKey}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-2 text-[12px]"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border bg-subtle px-2.5 py-2 text-[12px]"
                 >
                   <button
                     type="button"
@@ -240,11 +241,11 @@ function GenericPluginConsole({
                     }}
                   >
                     <code className="truncate">{s.sessionKey}</code>
-                    <span className="ml-2 text-[11px] text-[var(--ink-muted)]">({s.messageCount})</span>
+                    <span className="ml-2 text-[11px] text-ink-muted">({s.messageCount})</span>
                   </button>
                   <button
                     type="button"
-                    className="icon-btn text-[var(--danger)]"
+                    className="icon-btn text-danger"
                     disabled={busy}
                     aria-label={`清空会话 ${s.sessionKey}`}
                     onClick={() => void handleClearOne(s.sessionKey)}
@@ -256,11 +257,11 @@ function GenericPluginConsole({
             </div>
           )}
           {selectedSession && messages.length > 0 && (
-            <div className="max-h-60 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-[11.5px]">
+            <div className="max-h-60 overflow-auto rounded-lg border border-border bg-canvas p-2 text-[11.5px]">
               {messages.map((m, idx) => (
-                <div key={idx} className="border-b border-[var(--border-subtle)] py-1.5 last:border-b-0">
-                  <strong className="text-[var(--ink-muted)]">{m.role}</strong>
-                  <div className="whitespace-pre-wrap break-words text-[var(--ink-primary)]">{m.text}</div>
+                <div key={idx} className="border-b border-border py-1.5 last:border-b-0">
+                  <strong className="text-ink-muted">{m.role}</strong>
+                  <div className="whitespace-pre-wrap break-words text-ink-primary">{m.text}</div>
                 </div>
               ))}
             </div>
@@ -269,13 +270,16 @@ function GenericPluginConsole({
 
         <section className="settings-card grid gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <strong className="text-[12.5px] text-[var(--ink-primary)]">运行日志</strong>
+            <strong className="text-[12.5px] text-ink-primary">运行日志</strong>
             <div className="flex gap-1">
               {(['all', 'info', 'warn', 'error'] as const).map((lvl) => (
                 <button
                   key={lvl}
                   type="button"
-                  className={`status-pill cursor-pointer ${logLevel === lvl ? 'border-[var(--accent)] text-[var(--accent-ink)]' : ''}`}
+                  className={cn(
+                    'status-pill cursor-pointer',
+                    logLevel === lvl && 'border border-brand bg-brand-soft text-brand-ink',
+                  )}
                   onClick={() => setLogLevel(lvl)}
                 >
                   {lvl}
@@ -284,19 +288,20 @@ function GenericPluginConsole({
             </div>
           </div>
           {filteredLogs.length === 0 ? (
-            <p className="text-[12px] text-[var(--ink-muted)]">暂无日志</p>
+            <p className="text-[12px] text-ink-muted">暂无日志</p>
           ) : (
-            <div className="max-h-80 overflow-auto rounded-lg bg-[var(--bg-subtle)] p-2 font-mono text-[11px]">
+            <div className="max-h-80 overflow-auto rounded-lg bg-subtle p-2 font-mono text-[11px]">
               {filteredLogs.slice().reverse().map((entry) => (
                 <div
                   key={entry.id}
-                  className={`py-0.5 ${
+                  className={cn(
+                    'py-0.5',
                     entry.level === 'error'
-                      ? 'text-[var(--danger)]'
+                      ? 'text-danger'
                       : entry.level === 'warn'
-                        ? 'text-[var(--warn)]'
-                        : 'text-[var(--ink-secondary)]'
-                  }`}
+                        ? 'text-warn'
+                        : 'text-ink-secondary',
+                  )}
                 >
                   [{new Date(entry.timestamp).toLocaleTimeString()}] [{entry.level}] {entry.message}
                   {entry.detail ? ` — ${entry.detail}` : ''}
@@ -486,8 +491,8 @@ export function PluginConsoleView({
   }
 
   return (
-    <div className="plugin-console-stage">
-      <header className="plugin-console-header">
+    <div className="flex h-full min-h-0 flex-col bg-canvas">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-4 py-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {collapsed && (
             <button
@@ -500,7 +505,7 @@ export function PluginConsoleView({
               <PanelLeftOpen size={17} />
             </button>
           )}
-          <strong className="text-[14px] text-[var(--ink-primary)]">插件控制台</strong>
+          <strong className="text-[14px] text-ink-primary">插件控制台</strong>
 
           {plugins.length > 0 && (
             <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="运行时插件切换">
@@ -512,14 +517,18 @@ export function PluginConsoleView({
                     type="button"
                     role="tab"
                     aria-selected={selected}
-                    className={`plugin-switcher-pill ${selected ? 'active' : ''}`}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-full border border-border bg-subtle px-2.5 py-1 text-[12px] font-semibold text-ink-secondary',
+                      selected &&
+                        'border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-brand-soft text-brand-ink',
+                    )}
                     onClick={() => {
                       setPendingUpdate(null);
                       setNotice('');
                       onSelectPlugin(plugin.id);
                     }}
                   >
-                    <span className={`plugin-dot ${statusDotClass(plugin)}`} aria-hidden="true" />
+                    <span className={cn('size-[7px] shrink-0 rounded-full', statusDotClass(plugin))} aria-hidden="true" />
                     <span>{plugin.name}</span>
                     <span className="text-[10.5px] opacity-70">v{plugin.version}</span>
                   </button>
@@ -533,7 +542,7 @@ export function PluginConsoleView({
           {ingress && (
             <button
               type="button"
-              className={`btn-secondary px-2.5 py-1 text-[11.5px] ${ingress.running ? 'text-[var(--good)]' : ''}`}
+              className={cn('btn-secondary px-2.5 py-1 text-[11.5px]', ingress.running && 'text-good')}
               onClick={() => setIngressPanelOpen((prev) => !prev)}
             >
               <Globe size={13} />
@@ -597,13 +606,16 @@ export function PluginConsoleView({
       </header>
 
       {ingressPanelOpen && ingress && (
-        <form className="plugin-console-bar" onSubmit={(e) => void handleSaveIngress(true, e)}>
-          <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
+        <form
+          className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-border bg-subtle px-4 py-2 text-ink-primary"
+          onSubmit={(e) => void handleSaveIngress(true, e)}
+        >
+          <span className="text-[12px] font-semibold text-ink-primary">
             插件外部入口（仅开放 <code>/ws/plugins/*</code> 与 <code>/api/plugins/*/ext/*</code>）
           </span>
           <input
             type="text"
-            className="plugin-console-input font-mono"
+            className="rounded-[7px] border border-border-strong bg-canvas px-2 py-1 font-mono text-[12px] text-ink-primary"
             value={ingressHost}
             placeholder="0.0.0.0"
             aria-label="外部入口监听地址"
@@ -611,7 +623,7 @@ export function PluginConsoleView({
           />
           <input
             type="number"
-            className="plugin-console-input w-24 font-mono"
+            className="w-24 rounded-[7px] border border-border-strong bg-canvas px-2 py-1 font-mono text-[12px] text-ink-primary"
             min={1}
             max={65535}
             value={ingressPort}
@@ -624,7 +636,7 @@ export function PluginConsoleView({
           {(ingress.enabled || ingress.running) && (
             <button
               type="button"
-              className="btn-secondary px-2.5 py-1 text-[11.5px] text-[var(--danger)]"
+              className="btn-secondary px-2.5 py-1 text-[11.5px] text-danger"
               disabled={busy}
               onClick={() => void handleSaveIngress(false)}
             >
@@ -632,7 +644,7 @@ export function PluginConsoleView({
             </button>
           )}
           {ingress.running && ingress.listeningPort && ingress.reachableHosts[0] && (
-            <code className="text-[11px] text-[var(--ink-muted)]">
+            <code className="text-[11px] text-ink-muted">
               {formatExternalUrl('ws', ingress.reachableHosts[0], ingress.listeningPort, `/ws/plugins/${activePlugin?.id || 'onebot-v11'}`)}
             </code>
           )}
@@ -640,7 +652,7 @@ export function PluginConsoleView({
       )}
 
       {pendingUpdate && (
-        <div className="plugin-console-bar warn">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-2 border-b border-warn-border bg-warn-soft px-4 py-2 text-warn">
           <span className="text-[12px]">
             检测到新版本：<strong>{pendingUpdate.manifest.name}</strong> v{pendingUpdate.manifest.version}
             （摘要 {pendingUpdate.digest.slice(0, 10)}…），更新后需重新确认启动。
@@ -666,24 +678,24 @@ export function PluginConsoleView({
       )}
 
       {error && (
-        <div className="plugin-console-bar error" role="alert">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-border bg-danger-soft px-4 py-2 text-danger" role="alert">
           <span className="text-[12px]">{error}</span>
         </div>
       )}
       {notice && !error && (
-        <div className="plugin-console-bar info">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-border bg-brand-soft px-4 py-2 text-brand-ink">
           <span className="text-[12px]">{notice}</span>
         </div>
       )}
 
-      <div className="plugin-console-body">
+      <div className="min-h-0 flex-1 overflow-hidden">
         {loading ? (
           <p className="muted p-6 text-center text-[13px]">正在加载插件控制台…</p>
         ) : !activePlugin ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-            <Cpu size={28} className="text-[var(--ink-muted)]" />
-            <strong className="text-[14px] text-[var(--ink-primary)]">还没有安装可运行的插件</strong>
-            <p className="max-w-md text-[12.5px] text-[var(--ink-muted)]">
+            <Cpu size={28} className="text-ink-muted" />
+            <strong className="text-[14px] text-ink-primary">还没有安装可运行的插件</strong>
+            <p className="max-w-md text-[12.5px] text-ink-muted">
               安装带有 <code>runtime</code> 的扩展插件（例如 <code>examples/plugins/onebot-v11</code>）后，即可在此打开其专属控制面板。
             </p>
             <button type="button" className="btn-primary" onClick={onOpenPluginSettings}>

@@ -48,7 +48,7 @@ export function PluginInstallView({
         }}
       >
         <label className="grid gap-1.5 text-[12.5px]">
-          <span className="font-medium text-[var(--ink-primary)]">本地插件目录</span>
+          <span className="font-medium text-ink-primary">本地插件目录</span>
           <div className="flex flex-wrap gap-2">
             <input
               type="text"
@@ -82,7 +82,7 @@ export function PluginInstallView({
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <strong className="text-[14px] text-[var(--ink-primary)]">
+                <strong className="text-[14px] text-ink-primary">
                   {preview.manifest.name}
                 </strong>
                 <span className="status-pill">v{preview.manifest.version}</span>
@@ -96,33 +96,33 @@ export function PluginInstallView({
                 )}
               </div>
               {preview.manifest.description && (
-                <p className="mt-1 text-[12px] text-[var(--ink-secondary)]">
+                <p className="mt-1 text-[12px] text-ink-secondary">
                   {preview.manifest.description}
                 </p>
               )}
             </div>
-            <span className="text-[11.5px] text-[var(--ink-muted)]">
+            <span className="text-[11.5px] text-ink-muted">
               {preview.fileCount} 个文件 · {formatBytes(preview.totalBytes)}
             </span>
           </div>
 
-          <div className="rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] text-[var(--ink-secondary)]">
-            <div className="flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
+          <div className="rounded-lg bg-subtle px-3 py-2 text-[11.5px] text-ink-secondary">
+            <div className="flex items-center gap-1.5 font-medium text-ink-primary">
               <ShieldCheck size={13} />
               <span>权限与摘要</span>
             </div>
-            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-4">
               {preview.permissions.map((perm) => (
                 <li key={perm}>{perm}</li>
               ))}
             </ul>
-            <p className="mt-1.5 font-mono text-[11px] break-all text-[var(--ink-muted)]">
+            <p className="mt-1.5 font-mono text-[11px] break-all text-ink-muted">
               SHA-256: {preview.digest}
             </p>
           </div>
 
           {preview.installed && !preview.installed.sameDigest && (
-            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px] text-[var(--ink-primary)]">
+            <div className="rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-[12px] text-ink-primary">
               更新插件后，旧授权（工具与 MCP）不会自动跟随新摘要；请在安装后重新授权启用。
             </div>
           )}
@@ -131,7 +131,7 @@ export function PluginInstallView({
 
           {preview.skills.length > 0 && (
             <div className="grid gap-2">
-              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+              <span className="text-[12px] font-medium text-ink-primary">
                 提供的技能命令（{preview.skills.length}）
               </span>
               {preview.skills.map((skill) => {
@@ -139,30 +139,30 @@ export function PluginInstallView({
                 return (
                   <div
                     key={skill.id}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2"
+                    className="rounded-lg border border-border bg-surface px-3 py-2"
                   >
                     <button
                       type="button"
-                      className="flex w-full items-center justify-between gap-2 text-left"
+                      className="flex w-full items-center justify-between gap-2 rounded-none text-left"
                       onClick={() =>
                         setExpandedItems((prev) => ({ ...prev, [skill.id]: !open }))
                       }
                     >
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        <code className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-ink)]">
+                        <code className="rounded bg-brand-soft px-1.5 py-0.5 text-[11.5px] font-semibold text-brand-ink">
                           /{skill.slug}
                         </code>
-                        <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
                           {skill.name}
                         </span>
-                        <span className="text-[11px] text-[var(--ink-muted)]">
+                        <span className="text-[11px] text-ink-muted">
                           {skill.relativePath} · {formatBytes(skill.byteSize)}
                         </span>
                       </div>
                     </button>
                     {open && (
-                      <pre className="mt-2 max-h-56 overflow-auto rounded bg-[var(--bg-subtle)] p-2 text-[11.5px] whitespace-pre-wrap text-[var(--ink-secondary)]">
+                      <pre className="mt-2 max-h-56 overflow-auto rounded bg-subtle p-2 text-[11.5px] whitespace-pre-wrap text-ink-secondary">
                         {skill.content}
                       </pre>
                     )}
@@ -174,7 +174,7 @@ export function PluginInstallView({
 
           {preview.agents.length > 0 && (
             <div className="grid gap-2">
-              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+              <span className="text-[12px] font-medium text-ink-primary">
                 提供的自定义 Agent（{preview.agents.length}）
               </span>
               {preview.agents.map((agent) => {
@@ -182,11 +182,11 @@ export function PluginInstallView({
                 return (
                   <div
                     key={agent.id}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2"
+                    className="rounded-lg border border-border bg-surface px-3 py-2"
                   >
                     <button
                       type="button"
-                      className="flex w-full items-center justify-between gap-2 text-left"
+                      className="flex w-full items-center justify-between gap-2 rounded-none text-left"
                       onClick={() =>
                         setExpandedItems((prev) => ({ ...prev, [agent.id]: !open }))
                       }
@@ -194,10 +194,10 @@ export function PluginInstallView({
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                         <Bot size={13} />
-                        <code className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-ink)]">
+                        <code className="rounded bg-brand-soft px-1.5 py-0.5 text-[11.5px] font-semibold text-brand-ink">
                           @{agent.slug}
                         </code>
-                        <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                        <span className="text-[12.5px] font-medium text-ink-primary">
                           {agent.name}
                         </span>
                         <span className="status-pill">
@@ -209,7 +209,7 @@ export function PluginInstallView({
                       </div>
                     </button>
                     {open && (
-                      <pre className="mt-2 max-h-56 overflow-auto rounded bg-[var(--bg-subtle)] p-2 text-[11.5px] whitespace-pre-wrap text-[var(--ink-secondary)]">
+                      <pre className="mt-2 max-h-56 overflow-auto rounded bg-subtle p-2 text-[11.5px] whitespace-pre-wrap text-ink-secondary">
                         {agent.systemPrompt}
                       </pre>
                     )}
@@ -221,13 +221,13 @@ export function PluginInstallView({
 
           {preview.mcp.length > 0 && (
             <div className="grid gap-2">
-              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+              <span className="text-[12px] font-medium text-ink-primary">
                 声明的 MCP 服务（{preview.mcp.length}）
               </span>
               {preview.mcp.map((mcp) => (
                 <div
                   key={mcp.id}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px]"
+                  className="rounded-lg border border-border bg-surface px-3 py-2 text-[12px]"
                 >
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Plug size={13} />
@@ -237,7 +237,7 @@ export function PluginInstallView({
                     </span>
                   </div>
                   {mcp.mode === 'declared' && (
-                    <p className="mt-1 font-mono text-[11px] break-all text-[var(--ink-muted)]">
+                    <p className="mt-1 font-mono text-[11px] break-all text-ink-muted">
                       {mcp.transport === 'stdio'
                         ? [mcp.command ?? '', ...(mcp.args ?? [])].join(' ')
                         : mcp.url}
@@ -250,13 +250,13 @@ export function PluginInstallView({
 
           {preview.panels.length > 0 && (
             <div className="grid gap-2">
-              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+              <span className="text-[12px] font-medium text-ink-primary">
                 提供的工作台面板（{preview.panels.length}）
               </span>
               {preview.panels.map((panel) => (
                 <div
                   key={panel.id}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px]"
+                  className="rounded-lg border border-border bg-surface px-3 py-2 text-[12px]"
                 >
                   <div className="flex flex-wrap items-center gap-1.5">
                     <BarChart3 size={13} />
@@ -269,7 +269,7 @@ export function PluginInstallView({
                     ))}
                   </div>
                   {panel.description && (
-                    <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">
+                    <p className="mt-1 text-[11.5px] text-ink-secondary">
                       {panel.description}
                     </p>
                   )}
@@ -280,10 +280,10 @@ export function PluginInstallView({
 
           {preview.runtime && (
             <div className="grid gap-2">
-              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+              <span className="text-[12px] font-medium text-ink-primary">
                 可执行运行时（同进程 Node ESM）
               </span>
-              <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px]">
+              <div className="rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-[12px]">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Cpu size={13} />
                   <code className="font-mono text-[11.5px]">{preview.runtime.entry}</code>
@@ -296,7 +296,7 @@ export function PluginInstallView({
                     {preview.runtime.configSchema.length} 个配置项
                   </span>
                 </div>
-                <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">
+                <p className="mt-1 text-[11.5px] text-ink-secondary">
                   预览不执行入口代码；安装后请点「配置与运行」确认信任并启动。
                 </p>
               </div>

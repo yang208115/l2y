@@ -107,6 +107,9 @@ function statusLabel(status: GitFileStatus): { code: string; title: string } {
   }
 }
 
+const GIT_BADGE_CLASS =
+  'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-[var(--wb-elevated)] font-mono text-[10.5px] font-bold text-[var(--wb-ink-secondary)] data-[status=M]:bg-[var(--warn-soft)] data-[status=M]:text-[var(--warn)] data-[status=A]:bg-[var(--diff-add-bg)] data-[status=A]:text-[var(--diff-add-ink)] data-[status=U]:bg-[var(--diff-add-bg)] data-[status=U]:text-[var(--diff-add-ink)] data-[status=D]:bg-[var(--diff-del-bg)] data-[status=D]:text-[var(--diff-del-ink)] data-[status=R]:bg-[var(--diff-hunk-bg)] data-[status=R]:text-[var(--diff-hunk-ink)] data-[status=C]:bg-[var(--diff-hunk-bg)] data-[status=C]:text-[var(--diff-hunk-ink)]';
+
 interface Props {
   workspacePath: string;
   refreshKey?: number;
@@ -170,10 +173,12 @@ export function ReviewPane({
 
   if (!workspacePath.trim()) {
     return (
-      <div className="wb-empty-state">
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
         <GitBranch size={26} className="text-[var(--wb-muted)]" />
-        <div className="wb-empty-title">尚未绑定本地工作区</div>
-        <p className="wb-empty-desc">绑定包含 Git 仓库的工作区目录后，即可在这里实时审查所有代码变更差异。</p>
+        <div className="text-[13.5px] font-semibold text-[var(--wb-ink)]">尚未绑定本地工作区</div>
+        <p className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
+          绑定包含 Git 仓库的工作区目录后，即可在这里实时审查所有代码变更差异。
+        </p>
         <button type="button" className="btn-secondary" onClick={onBindWorkspace}>
           <FolderPlus size={14} />
           <span>绑定工作区</span>
@@ -183,15 +188,18 @@ export function ReviewPane({
   }
 
   return (
-    <div className="wb-review">
-      <header className="wb-subheader">
-        <div className="wb-subheader-left">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_55%,var(--wb-bg))] px-3">
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {data?.isGitRepo && data.branch && (
-            <span className="wb-branch-pill" title={`当前分支: ${data.branch}`}>
+            <span
+              className="inline-flex h-[22px] shrink-0 items-center gap-[5px] rounded-[6px] bg-[var(--wb-elevated)] px-2 font-mono text-[11.5px] font-[550] text-[var(--wb-ink)]"
+              title={`当前分支: ${data.branch}`}
+            >
               <GitBranch size={12} />
               <span>{data.branch}</span>
               {(data.ahead > 0 || data.behind > 0) && (
-                <span className="wb-branch-sync">
+                <span className="text-[11px] text-[var(--wb-muted)]">
                   {data.ahead > 0 ? `↑${data.ahead}` : ''}
                   {data.behind > 0 ? `↓${data.behind}` : ''}
                 </span>
@@ -199,7 +207,11 @@ export function ReviewPane({
             </span>
           )}
 
-          <div className="wb-scope-group" role="group" aria-label="Diff 范围">
+          <div
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] bg-[var(--wb-elevated)] p-0.5"
+            role="group"
+            aria-label="Diff 范围"
+          >
             {(
               [
                 ['all', 'All'],
@@ -210,7 +222,7 @@ export function ReviewPane({
               <button
                 key={val}
                 type="button"
-                className="wb-scope-btn"
+                className="inline-flex h-5 items-center justify-center rounded-[5px] px-2 text-[11.5px] font-[550] text-[var(--wb-muted)] hover:text-[var(--wb-ink)] aria-pressed:bg-[var(--wb-surface)] aria-pressed:text-[var(--wb-ink)] aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.12)]"
                 aria-pressed={scope === val}
                 onClick={() => setScope(val)}
               >
@@ -220,19 +232,27 @@ export function ReviewPane({
           </div>
 
           {data?.isGitRepo && (
-            <span className="wb-diff-totals">
-              <span className="wb-muted">{data.files.length} files</span>
-              <span className="wb-diff-plus">+{data.totalAdditions}</span>
-              <span className="wb-diff-minus">-{data.totalDeletions}</span>
+            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11.5px]">
+              <span className="text-[var(--wb-muted)]">{data.files.length} files</span>
+              <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-add-ink)]">
+                +{data.totalAdditions}
+              </span>
+              <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-del-ink)]">
+                -{data.totalDeletions}
+              </span>
             </span>
           )}
         </div>
 
-        <div className="wb-subheader-right">
-          <div className="wb-scope-group" role="group" aria-label="Diff 视图模式">
+        <div className="inline-flex shrink-0 items-center gap-1">
+          <div
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] bg-[var(--wb-elevated)] p-0.5"
+            role="group"
+            aria-label="Diff 视图模式"
+          >
             <button
               type="button"
-              className="wb-scope-btn wb-split-mode-btn"
+              className="inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-2 text-[11.5px] font-[550] text-[var(--wb-muted)] hover:text-[var(--wb-ink)] aria-pressed:bg-[var(--wb-surface)] aria-pressed:text-[var(--wb-ink)] aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.12)]"
               aria-pressed={viewMode === 'split'}
               onClick={() => setViewMode('split')}
             >
@@ -241,7 +261,7 @@ export function ReviewPane({
             </button>
             <button
               type="button"
-              className="wb-scope-btn wb-split-mode-btn"
+              className="inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-2 text-[11.5px] font-[550] text-[var(--wb-muted)] hover:text-[var(--wb-ink)] aria-pressed:bg-[var(--wb-surface)] aria-pressed:text-[var(--wb-ink)] aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.12)]"
               aria-pressed={viewMode === 'unified'}
               onClick={() => setViewMode('unified')}
             >
@@ -261,7 +281,7 @@ export function ReviewPane({
           </button>
           <button
             type="button"
-            className="wb-circle-toggle"
+            className="inline-flex size-[27px] shrink-0 items-center justify-center rounded-full bg-[var(--wb-elevated)] p-0 text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
             aria-pressed={showFileRail}
             title={showFileRail ? '隐藏变更文件列表' : '显示变更文件列表'}
             aria-label={showFileRail ? '隐藏变更文件列表' : '显示变更文件列表'}
@@ -273,27 +293,34 @@ export function ReviewPane({
       </header>
 
       {error && (
-        <div role="alert" className="wb-inline-error">
+        <div
+          role="alert"
+          className="mx-3 my-2 rounded-[8px] bg-[var(--danger-soft)] px-[11px] py-2 text-[12px] text-[var(--danger)]"
+        >
           {error}
         </div>
       )}
 
       {loading && !data ? (
-        <div className="wb-empty-state">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
           <Loader2 size={20} className="spin text-[var(--wb-muted)]" />
-          <span className="wb-empty-desc">正在读取 Git 变更...</span>
+          <span className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
+            正在读取 Git 变更...
+          </span>
         </div>
       ) : data && !data.isGitRepo ? (
-        <div className="wb-empty-state">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
           <GitBranch size={24} className="text-[var(--wb-muted)]" />
-          <div className="wb-empty-title">当前目录不是 Git 仓库</div>
-          <p className="wb-empty-desc">{workspacePath}</p>
+          <div className="text-[13.5px] font-semibold text-[var(--wb-ink)]">当前目录不是 Git 仓库</div>
+          <p className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
+            {workspacePath}
+          </p>
         </div>
       ) : data && data.files.length === 0 ? (
-        <div className="wb-empty-state">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
           <CheckCircle2 size={26} className="text-[var(--good)]" />
-          <div className="wb-empty-title">Working tree clean</div>
-          <p className="wb-empty-desc">
+          <div className="text-[13.5px] font-semibold text-[var(--wb-ink)]">Working tree clean</div>
+          <p className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
             {scope === 'staged'
               ? '当前没有已暂存（staged）的变更。'
               : scope === 'unstaged'
@@ -302,8 +329,8 @@ export function ReviewPane({
           </p>
         </div>
       ) : (
-        <div className="wb-split-body">
-          <div className="wb-review-stream">
+        <div className="flex min-h-0 min-w-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-6 [scrollbar-gutter:stable]">
             {data?.files.map((file) => (
               <DiffFileCard
                 key={file.path}
@@ -322,9 +349,14 @@ export function ReviewPane({
           </div>
 
           {showFileRail && data && data.files.length > 0 && (
-            <aside className="wb-right-rail" aria-label="Changed files">
-              <div className="wb-rail-section-title">Changed Files ({data.files.length})</div>
-              <div className="wb-rail-list">
+            <aside
+              className="flex min-h-0 w-[214px] shrink-0 flex-col border-s border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_35%,var(--wb-bg))] @max-[500px]/workbench:w-[172px]"
+              aria-label="Changed files"
+            >
+              <div className="px-3 pt-2.5 pb-1.5 text-[11.5px] font-semibold text-[var(--wb-muted)]">
+                Changed Files ({data.files.length})
+              </div>
+              <div className="flex flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1.5 pt-0.5 pb-3">
                 {data.files.map((file) => {
                   const baseName = file.path.split('/').pop() || file.path;
                   const st = statusLabel(file.status);
@@ -332,19 +364,27 @@ export function ReviewPane({
                     <button
                       key={file.path}
                       type="button"
-                      className="wb-rail-item"
+                      className="inline-flex h-7 w-full items-center justify-start gap-1.5 rounded-[7px] px-2 text-[12px] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] data-[active=true]:bg-[var(--wb-elevated)] data-[active=true]:text-[var(--wb-ink)]"
                       data-active={activePath === file.path ? 'true' : undefined}
                       title={file.path}
                       onClick={() => scrollToFile(file.path)}
                     >
-                      <span className="wb-git-badge" data-status={file.status} title={st.title}>
+                      <span className={GIT_BADGE_CLASS} data-status={file.status} title={st.title}>
                         {st.code}
                       </span>
                       <FileTypeIcon name={baseName} size={14} />
                       <span className="min-w-0 flex-1 truncate text-left">{baseName}</span>
-                      <span className="wb-rail-diff-counts">
-                        {file.additions > 0 && <span className="wb-diff-plus">+{file.additions}</span>}
-                        {file.deletions > 0 && <span className="wb-diff-minus">-{file.deletions}</span>}
+                      <span className="inline-flex shrink-0 items-center gap-1">
+                        {file.additions > 0 && (
+                          <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-add-ink)]">
+                            +{file.additions}
+                          </span>
+                        )}
+                        {file.deletions > 0 && (
+                          <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-del-ink)]">
+                            -{file.deletions}
+                          </span>
+                        )}
                       </span>
                     </button>
                   );
@@ -385,27 +425,38 @@ function DiffFileCard({
   const baseName = file.path.split('/').pop() || file.path;
 
   return (
-    <section ref={registerRef} className="wb-diff-card">
-      <header className="wb-diff-card-head">
+    <section
+      ref={registerRef}
+      className="shrink-0 overflow-clip rounded-[9px] border border-[var(--wb-border)] bg-[var(--wb-surface)]"
+    >
+      <header className="flex h-[34px] items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-elevated)_45%,var(--wb-surface))] ps-2 pe-1.5">
         <button
           type="button"
-          className="wb-diff-card-toggle"
+          className="inline-flex h-7 min-w-0 flex-1 items-center justify-start gap-1.5 rounded-[6px] px-1 text-[var(--wb-ink)] hover:bg-[var(--wb-hover)]"
           aria-expanded={!collapsed}
           onClick={onToggle}
         >
           {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-          <span className="wb-git-badge" data-status={file.status} title={st.title}>
+          <span className={GIT_BADGE_CLASS} data-status={file.status} title={st.title}>
             {st.code}
           </span>
           <FileTypeIcon name={baseName} size={14} />
-          <span className="wb-diff-path truncate" title={file.path}>
+          <span className="truncate font-mono text-[12px] font-[550]" title={file.path}>
             {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
           </span>
         </button>
 
-        <div className="wb-diff-card-meta">
-          {file.additions > 0 && <span className="wb-diff-plus">+{file.additions}</span>}
-          {file.deletions > 0 && <span className="wb-diff-minus">-{file.deletions}</span>}
+        <div className="inline-flex shrink-0 items-center gap-1.5">
+          {file.additions > 0 && (
+            <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-add-ink)]">
+              +{file.additions}
+            </span>
+          )}
+          {file.deletions > 0 && (
+            <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-del-ink)]">
+              -{file.deletions}
+            </span>
+          )}
           {file.status !== 'D' && (
             <button
               type="button"
@@ -429,10 +480,10 @@ function DiffFileCard({
 
       {!collapsed && (
         file.isBinary ? (
-          <div className="wb-diff-empty">Binary file changed</div>
+          <div className="px-3.5 py-2.5 text-[12px] text-[var(--wb-muted)]">Binary file changed</div>
         ) : viewMode === 'split' ? (
           splitRows.length === 0 ? (
-            <div className="wb-diff-empty">No textual line changes</div>
+            <div className="px-3.5 py-2.5 text-[12px] text-[var(--wb-muted)]">No textual line changes</div>
           ) : (
             <SplitDiffTable
               rows={splitRows}
@@ -441,21 +492,29 @@ function DiffFileCard({
             />
           )
         ) : (
-          <div className="wb-diff-table-wrap">
+          <div className="overflow-x-auto overscroll-x-contain">
             {unifiedLines.length === 0 ? (
-              <div className="wb-diff-empty">No textual line changes</div>
+              <div className="px-3.5 py-2.5 text-[12px] text-[var(--wb-muted)]">No textual line changes</div>
             ) : (
-              <div className="wb-diff-rows">
+              <div className="flex min-w-max flex-col font-['JetBrainsMono_Nerd_Font','JetBrains_Mono',ui-monospace,monospace] text-[12px] leading-[1.5]">
                 {unifiedLines.map((line, idx) => (
-                  <div key={idx} className="wb-diff-row" data-kind={line.kind}>
+                  <div
+                    key={idx}
+                    className="flex items-stretch data-[kind=add]:bg-[var(--diff-add-bg)] data-[kind=add]:text-[var(--diff-add-ink)] data-[kind=del]:bg-[var(--diff-del-bg)] data-[kind=del]:text-[var(--diff-del-ink)] data-[kind=hunk]:bg-[var(--diff-hunk-bg)] data-[kind=hunk]:text-[var(--diff-hunk-ink)] data-[kind=meta]:bg-[var(--diff-hunk-bg)] data-[kind=meta]:text-[var(--diff-hunk-ink)]"
+                    data-kind={line.kind}
+                  >
                     {line.kind === 'hunk' || line.kind === 'meta' ? (
-                      <div className="wb-diff-hunk-cell">{line.text}</div>
+                      <div className="px-3 py-0.5 text-[11.5px] whitespace-pre">{line.text}</div>
                     ) : (
                       <>
-                        <span className="wb-diff-ln">{line.oldLine ?? ''}</span>
-                        <span className="wb-diff-ln">{line.newLine ?? ''}</span>
-                        <span className="wb-diff-sign">{line.marker}</span>
-                        <span className="wb-diff-code">{line.text || ' '}</span>
+                        <span className="w-[38px] shrink-0 select-none border-e border-[color-mix(in_srgb,var(--wb-border)_55%,transparent)] px-[5px] text-right tabular-nums text-[var(--wb-muted)] opacity-75">
+                          {line.oldLine ?? ''}
+                        </span>
+                        <span className="w-[38px] shrink-0 select-none border-e border-[color-mix(in_srgb,var(--wb-border)_55%,transparent)] px-[5px] text-right tabular-nums text-[var(--wb-muted)] opacity-75">
+                          {line.newLine ?? ''}
+                        </span>
+                        <span className="w-[18px] shrink-0 select-none text-center">{line.marker}</span>
+                        <span className="pe-4 whitespace-pre">{line.text || ' '}</span>
                       </>
                     )}
                   </div>

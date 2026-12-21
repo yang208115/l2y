@@ -181,7 +181,7 @@ export function MemoryManager({ workspacePath }: { workspacePath?: string }) {
     <div className="fields">
       <ProfileMemoryPanel />
 
-      <p className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+      <p className="text-[12.5px] leading-relaxed text-ink-muted">
         个人助手会自动将偏好、事实与项目约定写入长期记忆，并在后续对话中自动注入上下文。你可以随时检索、置顶、编辑或删除。
       </p>
 
@@ -290,7 +290,7 @@ export function MemoryManager({ workspacePath }: { workspacePath?: string }) {
       {loading ? (
         <p className="muted text-[12.5px]">正在加载记忆...</p>
       ) : visibleMemories.length === 0 ? (
-        <div className="settings-card py-6 text-center text-[12.5px] text-[var(--ink-muted)]">
+        <div className="settings-card py-6 text-center text-[12.5px] text-ink-muted">
           {query ? '没有匹配的记忆条目' : '暂无长期记忆。对话中告诉个人助手需要记住的习惯，或点击上方「新建记忆」。'}
         </div>
       ) : (
@@ -298,7 +298,10 @@ export function MemoryManager({ workspacePath }: { workspacePath?: string }) {
           {visibleMemories.map((item) => {
             const isEditing = editingId === item.id;
             return (
-              <article key={item.id} className="memory-card">
+              <article
+                key={item.id}
+                className="flex flex-col gap-2 rounded-[12px] border border-border bg-canvas px-[13px] py-3"
+              >
                 {isEditing ? (
                   <div className="fields">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -381,7 +384,7 @@ export function MemoryManager({ workspacePath }: { workspacePath?: string }) {
                 ) : (
                   <>
                     <div className="flex items-start justify-between gap-2">
-                      <div className="memory-badges">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         {item.pinned && (
                           <span className="status-pill good">
                             <Pin size={10} />
@@ -394,22 +397,22 @@ export function MemoryManager({ workspacePath }: { workspacePath?: string }) {
                             : `工作区 · ${folderName(item.workspacePath)}`}
                         </span>
                         <span className="status-pill">{CATEGORY_LABELS[item.category]}</span>
-                        <span className="text-[11px] text-[var(--ink-muted)]">
+                        <span className="text-[11px] text-ink-muted">
                           {item.source === 'agent' ? '助手记录' : '手动'}
                         </span>
                         {item.key && (
-                          <code className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)]">
+                          <code className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary">
                             {item.key}
                           </code>
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        <span className="mr-1 text-[11px] text-[var(--ink-muted)]">
+                        <span className="mr-1 text-[11px] text-ink-muted">
                           {formatRelativeTime(item.updatedAt)}
                         </span>
                         <button
                           type="button"
-                          className="icon-btn memory-pin-btn"
+                          className="icon-btn data-[pinned=true]:bg-brand-soft data-[pinned=true]:text-brand-ink"
                           data-pinned={item.pinned}
                           title={item.pinned ? '取消置顶' : '置顶此记忆'}
                           aria-label={item.pinned ? '取消置顶' : '置顶此记忆'}
@@ -428,7 +431,7 @@ export function MemoryManager({ workspacePath }: { workspacePath?: string }) {
                         </button>
                         <button
                           type="button"
-                          className="icon-btn text-[var(--danger)]"
+                          className="icon-btn text-danger"
                           title="删除记忆"
                           aria-label="删除记忆"
                           onClick={() => void handleDelete(item.id)}
@@ -437,7 +440,7 @@ export function MemoryManager({ workspacePath }: { workspacePath?: string }) {
                         </button>
                       </div>
                     </div>
-                    <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--ink-primary)]">
+                    <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink-primary">
                       {item.content}
                     </p>
                   </>

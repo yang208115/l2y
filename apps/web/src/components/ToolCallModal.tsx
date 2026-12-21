@@ -88,10 +88,10 @@ export function ToolCallModal({
   }`;
 
   const headerActions = (
-    <div className="tool-call-modal-actions">
+    <div className="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        className="btn-secondary shrink-0"
+        className="btn-secondary shrink-0 aria-pressed:border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] aria-pressed:bg-brand-soft aria-pressed:text-brand-ink"
         aria-pressed={wrap}
         title={wrap ? '切换为横向滚动不换行' : '切换为自动换行'}
         onClick={() => setWrap((prev) => !prev)}
@@ -102,7 +102,7 @@ export function ToolCallModal({
 
       <button
         type="button"
-        className="btn-secondary shrink-0"
+        className="btn-secondary shrink-0 aria-pressed:border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] aria-pressed:bg-brand-soft aria-pressed:text-brand-ink"
         autoFocus
         disabled={!displayInput.trim()}
         onClick={() => {
@@ -123,29 +123,29 @@ export function ToolCallModal({
       onClose={onClose}
       headerExtra={headerActions}
     >
-      <div className="tool-call-modal-body">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pt-0.5 pr-1 pb-[22px]">
         {description && (
-          <div className="tool-modal-desc">
-            <span className="tool-modal-desc-label">任务说明</span>
+          <div className="flex items-baseline gap-2 rounded-[9px] border border-border bg-subtle px-3 py-2 text-[12.5px] leading-normal text-ink-secondary">
+            <span className="shrink-0 text-[11px] font-semibold text-ink-muted">任务说明</span>
             <span>{description}</span>
           </div>
         )}
 
         {isLegacyTruncated && (
-          <div className="tool-modal-note">
+          <div className="rounded-[9px] border border-warn-border bg-warn-soft px-3 py-2 text-[12px] leading-normal text-warn">
             该历史调用记录仅保存了 240 字符摘要，未留存完整原始参数；新调用及已持久化原始帧的历史记录会展示完整内容。
           </div>
         )}
 
-        <div className="tool-modal-block">
-          <div className="tool-modal-block-head">
+        <div className="overflow-hidden rounded-[10px] border border-border bg-canvas">
+          <div className="flex items-center justify-between gap-2.5 border-b border-border bg-subtle px-3 py-[7px] text-[12px] font-semibold text-ink-secondary">
             <span>{isCommand ? 'Shell 命令' : '调用参数'}</span>
-            <span className="tool-modal-stats">
+            <span className="text-[11px] font-medium text-ink-muted tabular-nums">
               {lineCount} 行 · {displayInput.length.toLocaleString()} 字符
             </span>
           </div>
           <pre
-            className="tool-modal-pre"
+            className="m-0 max-h-[46dvh] overflow-auto bg-canvas px-3.5 py-3 text-[12.5px] leading-[1.55] text-ink-primary data-[wrap=false]:whitespace-pre data-[wrap=true]:break-words data-[wrap=true]:whitespace-pre-wrap"
             data-wrap={wrap ? 'true' : 'false'}
             tabIndex={0}
           >
@@ -154,17 +154,21 @@ export function ToolCallModal({
         </div>
 
         {call.outputSummary && (
-          <details className="tool-modal-output">
-            <summary>
-              <ChevronRight size={13} className="tool-modal-output-chevron" aria-hidden="true" />
+          <details className="group overflow-hidden rounded-[10px] border border-border bg-canvas">
+            <summary className="flex list-none items-center gap-1.5 bg-subtle px-3 py-2 text-[12px] font-semibold text-ink-secondary hover:bg-hover hover:text-ink-primary [&::-webkit-details-marker]:hidden">
+              <ChevronRight
+                size={13}
+                className="shrink-0 rotate-0 text-ink-muted group-open:rotate-90 motion-safe:transition-[rotate] motion-safe:duration-[160ms]"
+                aria-hidden="true"
+              />
               <span>执行输出</span>
-              <span className="tool-modal-stats">
+              <span className="ml-auto text-[11px] font-medium text-ink-muted tabular-nums">
                 {outputLineCount} 行 · {call.outputSummary.length.toLocaleString()} 字符
               </span>
             </summary>
-            <div className="tool-modal-output-wrap">
+            <div className="border-t border-border">
               <pre
-                className="tool-modal-pre"
+                className="m-0 max-h-[46dvh] overflow-auto bg-canvas px-3.5 py-3 text-[12.5px] leading-[1.55] text-ink-primary data-[wrap=false]:whitespace-pre data-[wrap=true]:break-words data-[wrap=true]:whitespace-pre-wrap"
                 data-wrap={wrap ? 'true' : 'false'}
                 tabIndex={0}
               >

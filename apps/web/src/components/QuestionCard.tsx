@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { AskQuestionItem, AskQuestionPrompt } from '@l2y/shared';
 import { Check, CheckCircle2, ChevronDown, ChevronRight, HelpCircle, Send } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 interface Props {
   prompt: AskQuestionPrompt;
@@ -132,15 +133,15 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
 
   if (answered && !expandedWhenAnswered) {
     return (
-      <div className="question-card collapsed">
+      <div className="mt-2.5 rounded-[12px] border border-border bg-[color-mix(in_srgb,var(--bg-surface)_75%,transparent)] p-0 shadow-none">
         <button
           type="button"
-          className="question-collapsed-toggle"
+          className="w-full justify-start rounded-[11px] px-3 py-[9px] text-[12.5px] font-medium text-ink-secondary hover:bg-hover hover:text-ink-primary"
           onClick={() => setExpandedWhenAnswered(true)}
         >
-          <CheckCircle2 size={14} className="text-[var(--good)]" />
+          <CheckCircle2 size={14} className="text-good" />
           <span>已回答 · 共 {total} 个问题</span>
-          <span className="question-collapsed-action">
+          <span className="ml-auto inline-flex items-center gap-[3px] text-[12px] text-ink-muted">
             <span>展开查看</span>
             <ChevronRight size={13} />
           </span>
@@ -150,16 +151,20 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
   }
 
   return (
-    <div className="question-card" role="group" aria-label="交互式提问">
-      <div className="question-card-head">
-        <span className="question-card-title">
+    <div
+      className="mt-2.5 rounded-[12px] border border-border bg-surface px-3.5 py-3 shadow-[0_2px_10px_-4px_rgba(43,35,25,0.08)]"
+      role="group"
+      aria-label="交互式提问"
+    >
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-brand-ink">
           <HelpCircle size={14} />
           <span>需要你的确认（{answeredCount}/{total}）</span>
         </span>
         {answered && (
           <button
             type="button"
-            className="question-collapse-btn"
+            className="h-6 rounded-[6px] px-2 text-[11.5px] text-ink-muted hover:bg-hover hover:text-ink-primary"
             onClick={() => setExpandedWhenAnswered(false)}
           >
             <ChevronDown size={13} />
@@ -168,21 +173,21 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
         )}
       </div>
 
-      <div className="question-list">
+      <div className="flex flex-col gap-3.5">
         {prompt.questions.map((item, qIndex) => {
           const chosen = selections[qIndex] ?? [];
           const custom = customInputs[qIndex] ?? '';
           return (
-            <fieldset key={`${prompt.toolCallId}-${qIndex}`} className="question-block">
-              <legend className="question-legend">
-                <span className="question-text">{item.question}</span>
-                <span className="question-mode-tag">
+            <fieldset key={`${prompt.toolCallId}-${qIndex}`} className="m-0 min-w-0 border-0 p-0">
+              <legend className="mb-2 flex w-full items-baseline gap-2 text-[13.5px] font-semibold leading-[1.45] text-ink-primary">
+                <span className="min-w-0 flex-1">{item.question}</span>
+                <span className="shrink-0 rounded-full bg-subtle px-[7px] py-[1px] text-[11px] font-[550] text-ink-muted">
                   {item.options.length === 0 ? '自由输入' : item.isMultiSelect ? '多选' : '单选'}
                 </span>
               </legend>
 
               {item.options.length > 0 && (
-                <div className="question-options">
+                <div className="flex flex-col gap-[5px]">
                   {item.options.map((rawOption) => {
                     const { label, recommended } = parseOptionLabel(rawOption);
                     const selected = chosen.includes(rawOption);
@@ -190,7 +195,7 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
                       <button
                         key={rawOption}
                         type="button"
-                        className="question-option"
+                        className="group/opt w-full items-center justify-start gap-[9px] rounded-[9px] border border-border bg-[color-mix(in_srgb,var(--bg-subtle)_55%,var(--bg-surface))] px-[11px] py-2 text-left text-[13px] font-[450] text-ink-primary hover:not-disabled:border-border-strong hover:not-disabled:bg-hover data-[selected=true]:border-brand data-[selected=true]:bg-brand-soft data-[selected=true]:font-[550] data-[selected=true]:text-ink-primary"
                         data-selected={selected}
                         data-multi={item.isMultiSelect}
                         aria-pressed={selected}
@@ -198,15 +203,24 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
                         onClick={() => toggleOption(qIndex, rawOption, item.isMultiSelect)}
                       >
                         <span
-                          className={item.isMultiSelect ? 'question-indicator checkbox' : 'question-indicator radio'}
+                          className={cn(
+                            'inline-flex size-4 shrink-0 items-center justify-center border-[1.5px] border-border-strong bg-surface text-on-brand transition-[border-color,background-color] duration-[140ms] ease-[ease] group-data-[selected=true]/opt:border-brand',
+                            item.isMultiSelect
+                              ? 'rounded-[4px] group-data-[selected=true]/opt:bg-brand'
+                              : 'rounded-full',
+                          )}
                           aria-hidden="true"
                         >
                           {item.isMultiSelect
                             ? selected && <Check size={11} />
-                            : selected && <span className="question-radio-dot" />}
+                            : selected && <span className="size-2 rounded-full bg-brand" />}
                         </span>
-                        <span className="question-option-label">{label}</span>
-                        {recommended && <span className="question-rec-badge">推荐</span>}
+                        <span className="min-w-0 flex-1 leading-[1.4]">{label}</span>
+                        {recommended && (
+                          <span className="shrink-0 rounded-full bg-good-soft px-[7px] py-[1px] text-[11px] font-semibold text-good">
+                            推荐
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -215,7 +229,7 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
 
               <input
                 type="text"
-                className="question-custom-input"
+                className="mt-1.5 h-8 w-full rounded-[8px] border border-border bg-canvas px-2.5 text-[12.5px] text-ink-primary placeholder:text-ink-muted focus:border-brand focus:bg-surface focus:outline-none"
                 placeholder={
                   item.options.length === 0
                     ? '请输入你的回答...'
@@ -233,13 +247,13 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
       </div>
 
       {onSubmit && (
-        <div className="question-card-footer">
-          <span className="question-hint">
+        <div className="mt-3 flex items-center justify-between gap-2.5 border-t border-border pt-2.5">
+          <span className="text-[12px] text-ink-muted">
             {ready ? '已全部作答，可直接发送' : `还有 ${total - answeredCount} 个问题待选择`}
           </span>
           <button
             type="button"
-            className="btn-primary question-submit-btn"
+            className="btn-primary !h-8 !px-3 text-[12.5px]"
             disabled={locked || !ready}
             onClick={() => void handleSubmit()}
           >

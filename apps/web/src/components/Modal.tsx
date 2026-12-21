@@ -146,14 +146,14 @@ export function ConfirmModal({
 }: ConfirmModalProps) {
   return (
     <Modal title={title} onClose={onClose}>
-      <p className="text-[13.5px] leading-relaxed text-[var(--ink-secondary)]">{message}</p>
+      <p className="text-[13.5px] leading-relaxed text-ink-secondary">{message}</p>
       <div className="actions mt-5">
         <button type="button" className="btn-secondary" autoFocus disabled={busy} onClick={onClose}>
           取消
         </button>
         <button
           type="button"
-          className="btn-primary !bg-[var(--danger)] hover:!opacity-90"
+          className="btn-primary !bg-danger hover:!opacity-90"
           disabled={busy}
           onClick={() => void onConfirm()}
         >

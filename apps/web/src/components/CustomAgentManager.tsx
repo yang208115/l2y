@@ -433,7 +433,7 @@ export function CustomAgentManager({
                   <button
                     key={tpl.slug}
                     type="button"
-                    className="recent-ws-chip"
+                    className="h-[26px] max-w-[170px] rounded-full border border-border bg-canvas px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary"
                     onClick={() => openCreate(tpl)}
                   >
                     <span>{tpl.avatar}</span>
@@ -496,14 +496,14 @@ export function CustomAgentManager({
             />
           </label>
 
-          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2.5">
+          <div className="rounded-lg border border-border bg-subtle p-2.5">
             <label className="check">
               <input
                 type="checkbox"
                 checked={inheritModel}
                 onChange={(e) => setInheritModel(e.target.checked)}
               />
-              <span className="font-medium text-[var(--ink-primary)]">
+              <span className="font-medium text-ink-primary">
                 默认继承当前房间人设的 Provider 与模型
               </span>
             </label>
@@ -596,14 +596,14 @@ export function CustomAgentManager({
           />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
+            <div className="rounded-lg border border-border p-2.5">
               <label className="check">
                 <input
                   type="checkbox"
                   checked={allSkillsAllowed}
                   onChange={(e) => setAllSkillsAllowed(e.target.checked)}
                 />
-                <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                <span className="text-[12.5px] font-medium text-ink-primary">
                   可用全部已启用技能 ({skills.filter((s) => s.enabled).length})
                 </span>
               </label>
@@ -621,19 +621,19 @@ export function CustomAgentManager({
                       </span>
                     </label>
                   ))}
-                  {skills.length === 0 && <span className="text-[11px] text-[var(--ink-muted)]">暂无技能</span>}
+                  {skills.length === 0 && <span className="text-[11px] text-ink-muted">暂无技能</span>}
                 </div>
               )}
             </div>
 
-            <div className="rounded-lg border border-[var(--border-subtle)] p-2.5">
+            <div className="rounded-lg border border-border p-2.5">
               <label className="check">
                 <input
                   type="checkbox"
                   checked={allMcpAllowed}
                   onChange={(e) => setAllMcpAllowed(e.target.checked)}
                 />
-                <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                <span className="text-[12.5px] font-medium text-ink-primary">
                   可用全部已启用 MCP ({mcpServers.filter((m) => m.enabled).length})
                 </span>
               </label>
@@ -652,7 +652,7 @@ export function CustomAgentManager({
                     </label>
                   ))}
                   {mcpServers.length === 0 && (
-                    <span className="text-[11px] text-[var(--ink-muted)]">暂无 MCP 服务</span>
+                    <span className="text-[11px] text-ink-muted">暂无 MCP 服务</span>
                   )}
                 </div>
               )}

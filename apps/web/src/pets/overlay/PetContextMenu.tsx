@@ -25,16 +25,18 @@ export function PetContextMenu({
   return (
     <div
       ref={menuRef}
-      className="pet-menu"
+      className="pointer-events-auto fixed z-45 flex w-[168px] flex-col gap-0.5 rounded-[13px] border border-[light-dark(rgba(43,35,25,0.14),rgba(255,255,255,0.12))] bg-[light-dark(#fffdf9,#252422)] p-[6px] shadow-l2y-dialog"
       role="menu"
       aria-label={`${menu.petName} 快捷菜单`}
       style={{ left: menu.x, top: menu.y }}
     >
-      <div className="pet-menu-title">{menu.petName}</div>
+      <div className="mb-0.5 truncate border-b border-border px-2 pt-1 pb-[6px] text-[11.5px] font-[650] text-ink-muted">
+        {menu.petName}
+      </div>
       <button
         type="button"
         role="menuitem"
-        className="pet-menu-item"
+        className="w-full justify-start rounded-[8px] px-2 py-[6px] text-[12.5px] font-medium text-ink-primary hover:bg-subtle"
         onClick={() => onThrowBall(menu.petId)}
       >
         丢个玩具球
@@ -42,7 +44,7 @@ export function PetContextMenu({
       <button
         type="button"
         role="menuitem"
-        className="pet-menu-item"
+        className="w-full justify-start rounded-[8px] px-2 py-[6px] text-[12.5px] font-medium text-ink-primary hover:bg-subtle"
         onClick={() => onToggleNap(menu.petId, !menu.isSleeping)}
       >
         {menu.isSleeping ? '叫醒它' : '让它打盹'}
@@ -50,7 +52,7 @@ export function PetContextMenu({
       <button
         type="button"
         role="menuitem"
-        className="pet-menu-item"
+        className="w-full justify-start rounded-[8px] px-2 py-[6px] text-[12.5px] font-medium text-ink-primary hover:bg-subtle"
         onClick={onTogglePaused}
       >
         {paused ? '继续移动' : '暂停移动'}
@@ -58,7 +60,7 @@ export function PetContextMenu({
       <button
         type="button"
         role="menuitem"
-        className="pet-menu-item"
+        className="w-full justify-start rounded-[8px] px-2 py-[6px] text-[12.5px] font-medium text-ink-primary hover:bg-subtle"
         onClick={onOpenSettings}
       >
         打开伙伴设置
@@ -66,7 +68,7 @@ export function PetContextMenu({
       <button
         type="button"
         role="menuitem"
-        className="pet-menu-item danger"
+        className="w-full justify-start rounded-[8px] px-2 py-[6px] text-[12.5px] font-medium text-danger hover:bg-danger-soft"
         onClick={onHidePets}
       >
         暂时收起伙伴

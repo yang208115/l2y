@@ -61,7 +61,7 @@ export function CollaboratorsPanel({
   }, [copiedHook]);
 
   return (
-    <div className="settings-section-list">
+    <div className="flex flex-col">
       <section className="settings-row !pt-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -94,17 +94,17 @@ export function CollaboratorsPanel({
                 <AgentAvatar agent={agent.kind} size={28} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <strong className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                    <strong className="text-[13.5px] font-semibold text-ink-primary">
                       @{agent.kind}
                     </strong>
                     {agent.version && (
-                      <code className="truncate text-[11px] text-[var(--ink-muted)]">
+                      <code className="truncate text-[11px] text-ink-muted">
                         {agent.version}
                       </code>
                     )}
                   </div>
                   {agent.detail && (
-                    <p className="truncate text-[12px] text-[var(--ink-muted)]">{agent.detail}</p>
+                    <p className="truncate text-[12px] text-ink-muted">{agent.detail}</p>
                   )}
                 </div>
               </div>
@@ -148,11 +148,11 @@ export function CollaboratorsPanel({
 
       <section className="settings-row !border-b-0 !pb-0">
         <details className="settings-disclosure">
-          <summary className="flex items-center justify-between text-[13.5px] font-semibold text-[var(--ink-primary)]">
+          <summary className="flex items-center justify-between text-[13.5px] font-semibold text-ink-primary">
             <span>Codex Hook 配置</span>
-            <span className="text-[11.5px] font-normal text-[var(--ink-muted)]">只读</span>
+            <span className="text-[11.5px] font-normal text-ink-muted">只读</span>
           </summary>
-          <p className="text-[12.5px] leading-relaxed text-[var(--ink-muted)]">
+          <p className="text-[12.5px] leading-relaxed text-ink-muted">
             可选的项目 Hook 可让 Codex 将权限审批请求转发到当前聊天室。服务端不会自动修改你的 Hook 文件。
           </p>
           <div className="flex justify-end">

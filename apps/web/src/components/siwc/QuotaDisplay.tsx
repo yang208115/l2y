@@ -74,19 +74,22 @@ export function QuotaWindowRow({
   const clampedUsed = Math.min(100, Math.max(0, win.usedPercent));
   const resetText = formatResetCountdown(win.resetsAt);
   return (
-    <div className="siwc-quota-window">
+    <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-        <span className="font-medium text-[var(--ink-primary)]">
+        <span className="font-medium text-ink-primary">
           {labelOverride ?? formatWindowDuration(win.windowSeconds)}
         </span>
-        <span className="text-[var(--ink-secondary)]">
+        <span className="text-ink-secondary">
           已用 {Math.round(win.usedPercent)}% · 剩余 {Math.round(win.remainingPercent)}%
           {resetText ? ` · ${resetText}` : ''}
         </span>
       </div>
-      <div className="siwc-quota-bar" aria-label={labelOverride ?? formatWindowDuration(win.windowSeconds)}>
+      <div
+        className="h-[7px] w-full overflow-hidden rounded-full border border-border bg-canvas"
+        aria-label={labelOverride ?? formatWindowDuration(win.windowSeconds)}
+      >
         <div
-          className="siwc-quota-fill"
+          className="h-full rounded-full bg-good transition-[width,background-color] duration-200 data-[level=danger]:bg-danger data-[level=ok]:bg-good data-[level=warn]:bg-warn"
           data-level={quotaLevel(win.usedPercent)}
           style={{ width: `${clampedUsed}%` }}
         />
@@ -112,25 +115,28 @@ export function CodexQuotaSection({
 }) {
   return (
     <>
-      <div className="siwc-capability-strip" aria-label="Codex 订阅已解锁能力">
-        <span className="siwc-capability-chip">
+      <div className="flex flex-wrap gap-1.5" aria-label="Codex 订阅已解锁能力">
+        <span className="inline-flex items-center gap-[5px] rounded-full border border-border bg-surface px-[9px] py-[3px] text-[11.5px] font-medium text-ink-secondary">
           <Gauge size={12} />
           <span>实时查用量</span>
         </span>
-        <span className="siwc-capability-chip">
+        <span className="inline-flex items-center gap-[5px] rounded-full border border-border bg-surface px-[9px] py-[3px] text-[11.5px] font-medium text-ink-secondary">
           <Globe size={12} />
           <span>联网搜索 / 读网页</span>
         </span>
-        <span className="siwc-capability-chip">
+        <span className="inline-flex items-center gap-[5px] rounded-full border border-border bg-surface px-[9px] py-[3px] text-[11.5px] font-medium text-ink-secondary">
           <ImageIcon size={12} />
           <span>图片生成与编辑</span>
         </span>
       </div>
 
-      <div className="siwc-quota-box" aria-label="Codex 订阅实时用量">
+      <div
+        className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-subtle p-3"
+        aria-label="Codex 订阅实时用量"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <strong className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+            <strong className="text-[12.5px] font-semibold text-ink-primary">
               Codex 订阅用量
             </strong>
             {usage?.usage.planType && (
@@ -173,8 +179,8 @@ export function CodexQuotaSection({
         {usage && (
           <>
             {(usage.usage.rateLimitReachedType || usage.usage.spendControlReached) && (
-              <div className="flex items-center gap-1.5 rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2.5 py-1.5 text-[12px] text-[var(--ink-primary)]">
-                <AlertTriangle size={13} className="shrink-0 text-[var(--warn)]" />
+              <div className="flex items-center gap-1.5 rounded-md border border-warn-border bg-warn-soft px-2.5 py-1.5 text-[12px] text-ink-primary">
+                <AlertTriangle size={13} className="shrink-0 text-warn" />
                 <span>
                   {usage.usage.rateLimitReachedType
                     ? `已触发订阅限流：${usage.usage.rateLimitReachedType}`
@@ -191,10 +197,10 @@ export function CodexQuotaSection({
                 {usage.usage.rateLimits.map((group, groupIdx) => (
                   <div
                     key={`${group.id}-${groupIdx}`}
-                    className="siwc-quota-group"
+                    className="flex flex-col gap-2"
                   >
                     {(group.name || usage.usage.rateLimits.length > 1) && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-medium text-[var(--ink-muted)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-medium text-ink-muted">
                         <span>{group.name ?? group.id}</span>
                       </div>
                     )}
@@ -208,8 +214,8 @@ export function CodexQuotaSection({
                 ))}
 
                 {usage.usage.chatPass && usage.usage.chatPass.windows.length > 0 && (
-                  <div className="siwc-quota-group">
-                    <div className="text-[11.5px] font-medium text-[var(--ink-muted)]">
+                  <div className="flex flex-col gap-2">
+                    <div className="text-[11.5px] font-medium text-ink-muted">
                       Chat Pass 配额
                     </div>
                     {usage.usage.chatPass.windows.map((win, winIdx) => (
@@ -227,11 +233,11 @@ export function CodexQuotaSection({
             {(usage.usage.credits ||
               usage.usage.individualLimit ||
               usage.usage.resetCredits) && (
-              <div className="flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2 text-[11.5px] text-[var(--ink-muted)]">
+              <div className="flex flex-col gap-1 border-t border-border pt-2 text-[11.5px] text-ink-muted">
                 {usage.usage.credits && (
                   <div>
                     可用额度：
-                    <strong className="text-[var(--ink-primary)]">
+                    <strong className="text-ink-primary">
                       {usage.usage.credits.unlimited
                         ? '无限制'
                         : (usage.usage.credits.balance ?? '已启用')}

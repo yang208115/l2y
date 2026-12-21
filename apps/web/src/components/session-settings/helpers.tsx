@@ -69,13 +69,16 @@ export function ExternalSessionCard({
     && normalizePathForCompare(binding!.workspacePath) !== normalizePathForCompare(currentWorkspacePath);
 
   return (
-    <div className="session-id-card" data-agent={agent}>
+    <div
+      className="flex min-w-0 flex-col gap-[10px] rounded-[12px] border border-border bg-canvas px-[14px] py-[13px]"
+      data-agent={agent}
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <AgentAvatar agent={agent} size={26} />
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold text-[var(--ink-primary)] truncate">{label}</div>
-            <div className="text-[11px] font-mono text-[var(--ink-muted)]">@{agent}</div>
+            <div className="truncate text-[13px] font-semibold text-ink-primary">{label}</div>
+            <div className="font-mono text-[11px] text-ink-muted">@{agent}</div>
           </div>
         </div>
         <span className={binding ? 'status-pill good shrink-0' : 'status-pill shrink-0'}>
@@ -89,20 +92,24 @@ export function ExternalSessionCard({
 
       {binding ? (
         <>
-          <div className="session-id-value-row">
-            <code id={codeDomId} className="session-id-code" title={binding.sessionId}>
+          <div className="flex min-w-0 items-center gap-2 rounded-[8px] border border-border bg-surface px-[9px] py-[7px]">
+            <code
+              id={codeDomId}
+              className="min-w-0 flex-1 text-[12px] text-ink-primary select-all [overflow-wrap:anywhere]"
+              title={binding.sessionId}
+            >
               {binding.sessionId}
             </code>
             <CopyButton targetId={codeDomId} ariaLabel={`复制 ${label} 会话 ID`} />
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--ink-muted)]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-muted">
             <span>执行 {binding.taskCount} 轮</span>
             <span title={formatClockTime(binding.lastUsedAt)}>
               最近使用 {formatRelativeTime(binding.lastUsedAt)}
             </span>
             {fromDifferentWorkspace && (
               <span
-                className="session-ws-mismatch-badge"
+                className="inline-flex items-center rounded-full bg-warn-soft px-[7px] py-[1px] text-[11px] font-[550] text-warn"
                 title={`绑定于工作区：${binding.workspacePath || '未绑定'}`}
               >
                 {binding.workspacePath
@@ -113,7 +120,7 @@ export function ExternalSessionCard({
           </div>
         </>
       ) : (
-        <p className="m-0 text-[12px] leading-relaxed text-[var(--ink-muted)]">
+        <p className="m-0 text-[12px] leading-relaxed text-ink-muted">
           尚未绑定外部会话 ID，在当前会话中调用 @{agent} 后会自动记录并跨轮次续接。
         </p>
       )}

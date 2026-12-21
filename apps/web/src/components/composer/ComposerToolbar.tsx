@@ -12,6 +12,7 @@ import type {
   UpdateAgyConfigInput,
 } from '@l2y/shared';
 import { ArrowUp, Paperclip, Square, Upload } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { AgentModelPicker } from '../AgentModelPicker.js';
 import { ContextUsagePopover } from '../ContextUsagePopover.js';
 import { PersonaPicker } from '../PersonaPicker.js';
@@ -124,14 +125,19 @@ export function ComposerToolbar({
   canSubmit,
 }: ComposerToolbarProps) {
   return (
-    <div className="composer-toolbar">
+    <div className="mt-2.5 flex items-center justify-between gap-2.5 pt-1.5 @max-[540px]/chatcol:flex-wrap @max-[540px]/chatcol:gap-y-1.5">
       {bound ? (
-        <div className="agent-switcher" role="group" aria-label="目标智能体">
+        <div className="inline-flex items-center gap-0.5 rounded-[9px] bg-subtle p-0.5" role="group" aria-label="目标智能体">
           {participants.map((kind) => (
             <button
               key={kind}
               type="button"
-              className="agent-option"
+              className={cn(
+                'h-[26px] rounded-[7px] px-[9px] text-[12px] font-semibold text-ink-muted hover:not-disabled:text-ink-primary aria-pressed:bg-surface aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.06)]',
+                kind === 'personal' && 'aria-pressed:text-brand-ink',
+                kind === 'codex' && 'aria-pressed:text-codex',
+                kind === 'agy' && 'aria-pressed:text-agy',
+              )}
               data-agent={kind}
               aria-pressed={activeAgent === kind}
               onClick={() => onSelectAgent(kind)}
@@ -146,7 +152,7 @@ export function ComposerToolbar({
         </span>
       )}
 
-      <div className="composer-right">
+      <div className="inline-flex min-w-0 items-center gap-1.5">
         {activeAgent === 'personal' && (
           <>
             {persona && onChangeReasoningEffort && (
@@ -232,7 +238,7 @@ export function ComposerToolbar({
 
         <button
           type="button"
-          className="attach-btn"
+          className="h-7 rounded-[7px] px-2 text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary"
           title="添加本地文件（支持 Ctrl+V 粘贴或拖拽）"
           aria-label="添加本地文件"
           disabled={busy}
@@ -245,7 +251,7 @@ export function ComposerToolbar({
         {artifacts.length > 0 && (
           <button
             type="button"
-            className="attach-btn"
+            className="h-7 rounded-[7px] px-2 text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary"
             title="引用会话产物"
             aria-expanded={picker}
             onClick={onTogglePicker}
@@ -258,7 +264,7 @@ export function ComposerToolbar({
         {onCancel && (
           <button
             type="button"
-            className="send-btn stop"
+            className="size-[34px] shrink-0 rounded-full bg-danger text-on-brand hover:not-disabled:bg-[color-mix(in_srgb,var(--danger)_85%,#000)]"
             title="停止任务"
             aria-label="停止任务"
             disabled={cancelling}
@@ -270,7 +276,7 @@ export function ComposerToolbar({
         {(!onCancel || hasEnqueue || hasBtwSubmission) && (
           <button
             type="submit"
-            className="send-btn"
+            className="size-[34px] shrink-0 rounded-full bg-brand text-on-brand hover:not-disabled:bg-brand-strong"
             title={
               hasBtwSubmission
                 ? '发送 /btw 旁路提问（不打断当前任务）'

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ApprovalMode } from '@l2y/shared';
 import { ChevronDown, Shield, ShieldAlert, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 interface ApprovalModeOption {
   value: ApprovalMode;
@@ -303,12 +304,12 @@ export function ApprovalModeMenu({
     : { hidden: !expanded, 'data-fallback-open': expanded ? 'true' : 'false' };
 
   return (
-    <div className="approval-mode-control">
+    <div className="relative inline-flex shrink-0 items-center">
       <button
         id={triggerId}
         ref={triggerRef}
         type="button"
-        className="auto-approve-chip approval-mode-trigger"
+        className="group/trigger h-[30px] shrink-0 gap-[6px] rounded-[8px] border border-transparent bg-subtle px-[10px] text-[12px] font-[550] whitespace-nowrap text-ink-secondary hover:not-disabled:bg-hover hover:not-disabled:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand aria-expanded:border-border-strong aria-expanded:shadow-[0_0_0_2px_color-mix(in_srgb,var(--accent)_16%,transparent)] data-[mode=ai_guard]:border-[color-mix(in_srgb,var(--accent)_32%,transparent)] data-[mode=ai_guard]:bg-brand-soft data-[mode=ai_guard]:text-brand-ink data-[mode=ai_guard]:hover:not-disabled:bg-[color-mix(in_srgb,var(--accent)_16%,var(--accent-soft))] data-[mode=auto]:border-warn-border data-[mode=auto]:bg-warn-soft data-[mode=auto]:text-warn data-[mode=auto]:hover:not-disabled:bg-[color-mix(in_srgb,var(--warn)_18%,var(--warn-soft))] data-[mode=manual]:border-transparent data-[mode=manual]:bg-subtle data-[mode=manual]:text-ink-secondary data-[mode=manual]:hover:not-disabled:bg-hover data-[mode=manual]:hover:not-disabled:text-ink-primary"
         data-mode={mode}
         aria-haspopup="menu"
         aria-expanded={expanded}
@@ -322,24 +323,30 @@ export function ApprovalModeMenu({
         {...triggerInvokerProps}
       >
         <ModeIcon mode={mode} size={14} />
-        <span className="auto-approve-label">{activeOption.triggerLabel}</span>
-        <ChevronDown size={12} className="approval-mode-caret" aria-hidden="true" />
+        <span className="@max-[960px]/chatcol:hidden max-[780px]:hidden">
+          {activeOption.triggerLabel}
+        </span>
+        <ChevronDown
+          size={12}
+          className="opacity-[0.72] transition-transform duration-[140ms] ease-out group-aria-expanded/trigger:rotate-180"
+          aria-hidden="true"
+        />
       </button>
 
       <div
         id={menuId}
         ref={popoverRef}
-        className="approval-mode-popover"
+        className="fixed inset-auto z-[60] m-0 w-[min(312px,calc(100vw-16px))] max-w-[calc(100vw-16px)] overflow-visible rounded-[12px] border border-border-strong bg-surface p-0 text-ink-primary shadow-l2y-dialog supports-[position-area:block-end]:mt-[6px] supports-[position-area:block-end]:[position-area:block-end_span-inline-end] supports-[position-area:block-end]:[position-try-fallbacks:flip-block,flip-inline,flip-block_flip-inline] motion-safe:supports-[selector(:popover-open)]:-translate-y-1 motion-safe:supports-[selector(:popover-open)]:opacity-0 motion-safe:supports-[selector(:popover-open)]:[transition-property:opacity,translate,display,overlay] motion-safe:supports-[selector(:popover-open)]:duration-[140ms] motion-safe:supports-[selector(:popover-open)]:transition-discrete motion-safe:supports-[selector(:popover-open)]:[&:popover-open]:translate-y-0 motion-safe:supports-[selector(:popover-open)]:[&:popover-open]:opacity-100 motion-safe:supports-[selector(:popover-open)]:[&:popover-open]:duration-100 motion-safe:supports-[selector(:popover-open)]:[&:popover-open]:starting:-translate-y-1 motion-safe:supports-[selector(:popover-open)]:[&:popover-open]:starting:opacity-0"
         {...popoverAttrs}
       >
         <div
           ref={focusGroupRef}
-          className="approval-mode-menu"
+          className="flex flex-col gap-0.5 p-[6px] [--menu-icon-size:1rem]"
           {...({ focusgroup: 'menu nomemory' } as Record<string, unknown>)}
           aria-labelledby={triggerId}
           onKeyDown={handleMenuKeyDown}
         >
-          <div role="group" aria-label="工具审批模式" className="approval-mode-group">
+          <div role="group" aria-label="工具审批模式" className="flex flex-col gap-0.5">
             {APPROVAL_MODE_OPTIONS.map((opt) => {
               const checked = mode === opt.value;
               return (
@@ -349,7 +356,7 @@ export function ApprovalModeMenu({
                   role="menuitemradio"
                   aria-checked={checked}
                   disabled={saving}
-                  className="approval-mode-item"
+                  className="flex w-full cursor-pointer items-start gap-2 rounded-[8px] border-0 bg-transparent px-[10px] py-2 text-left [font:inherit] text-ink-primary hover:not-disabled:bg-subtle focus-visible:bg-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand aria-checked:bg-[color-mix(in_srgb,var(--bg-subtle)_85%,var(--accent-soft))]"
                   data-mode={opt.value}
                   onPointerMove={(e) => {
                     const hit = document.elementFromPoint(e.clientX, e.clientY);
@@ -362,23 +369,34 @@ export function ApprovalModeMenu({
                     void handleSelectMode(opt.value, fromKeyboard);
                   }}
                 >
-                  <div className="approval-mode-item-body">
-                    <div className="approval-mode-item-head">
+                  <span
+                    aria-hidden="true"
+                    className="w-[var(--menu-icon-size)] flex-none text-center text-[12px] leading-[1.5] font-bold text-brand-ink"
+                  >
+                    {checked ? '✓' : ''}
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div className="flex flex-wrap items-center gap-[6px]">
                       <ModeIcon mode={opt.value} size={14} />
-                      <span className="approval-mode-item-title">{opt.label}</span>
+                      <span className="text-[12.5px] font-semibold text-ink-primary">
+                        {opt.label}
+                      </span>
                       {opt.value === 'ai_guard' && (
                         <span
-                          className={
+                          className={cn(
+                            'ml-auto rounded-full px-[6px] py-[1px] text-[10.5px] font-[550]',
                             safetyGuardReady
-                              ? 'approval-mode-key-pill ready'
-                              : 'approval-mode-key-pill missing'
-                          }
+                              ? 'bg-good-soft text-good'
+                              : 'bg-warn-soft text-warn',
+                          )}
                         >
                           {safetyGuardReady ? '复用辅助 AI 密钥' : '未配置辅助 AI 密钥'}
                         </span>
                       )}
                     </div>
-                    <span className="approval-mode-item-desc">{opt.description}</span>
+                    <span className="text-[11.5px] leading-[1.4] text-ink-muted">
+                      {opt.description}
+                    </span>
                   </div>
                 </button>
               );
@@ -387,10 +405,10 @@ export function ApprovalModeMenu({
 
           {!safetyGuardReady && onOpenUtilityAiSettings && (
             <>
-              <hr aria-hidden="true" className="approval-mode-sep" />
+              <hr aria-hidden="true" className="mx-[6px] my-1 border-0 border-t border-border" />
               <button
                 type="button"
-                className="approval-mode-config-link"
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[8px] border-0 bg-transparent px-[10px] py-2 text-left [font:inherit] text-[12px] font-[550] text-brand-ink hover:not-disabled:bg-subtle focus-visible:bg-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
                 onPointerMove={(e) => {
                   const hit = document.elementFromPoint(e.clientX, e.clientY);
                   if (hit && e.currentTarget.contains(hit)) {
@@ -403,6 +421,7 @@ export function ApprovalModeMenu({
                   onOpenUtilityAiSettings();
                 }}
               >
+                <span aria-hidden="true" className="w-[var(--menu-icon-size)] flex-none" />
                 <SlidersHorizontal size={13} aria-hidden="true" />
                 <span>前往辅助 AI 配置密钥</span>
               </button>

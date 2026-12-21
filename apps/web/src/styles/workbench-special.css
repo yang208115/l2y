@@ -1,0 +1,85 @@
+/* Workbench Theme Tokens & Third-Party Library Overrides */
+:root {
+  --wb-bg: light-dark(#f7f3ec, #121214);
+  --wb-chrome: light-dark(#efeae0, #0d0d0f);
+  --wb-surface: light-dark(#fffdf9, #1a1a1e);
+  --wb-elevated: light-dark(#e7e0d3, #242429);
+  --wb-hover: light-dark(#e3dbc9, #28282e);
+  --wb-border: light-dark(#e2dacb, #232328);
+  --wb-border-strong: light-dark(#cfc5b3, #33333b);
+  --wb-ink: light-dark(#24201b, #e8e8ed);
+  --wb-ink-secondary: light-dark(#564e44, #b5b5c0);
+  --wb-muted: light-dark(#877e71, #7c7c88);
+  --wb-focus-blue: light-dark(#2563eb, #3b82f6);
+}
+
+/* xterm.js container overrides */
+.wb-xterm-host .xterm {
+  block-size: 100%;
+}
+
+.wb-xterm-host .xterm-viewport {
+  scrollbar-width: thin;
+  scrollbar-color: #32323a transparent;
+}
+
+/* highlight.js Syntax Palette (Light & Dark adaptive) */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-doctag {
+  color: light-dark(#9d3488, #c678dd);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: light-dark(#2e7d32, #98c379);
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-variable.constant_ {
+  color: light-dark(#b45309, #d19a66);
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-section {
+  color: light-dark(#1d5bbf, #61afef);
+}
+
+.hljs-type,
+.hljs-title.class_,
+.hljs-attr,
+.hljs-attribute {
+  color: light-dark(#9a6700, #e5c07b);
+}
+
+.hljs-variable,
+.hljs-params,
+.hljs-property,
+.hljs-tag,
+.hljs-name {
+  color: light-dark(#b33a3a, #e06c75);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: light-dark(#8a8175, #69707d);
+  font-style: italic;
+}
+
+.hljs-meta,
+.hljs-symbol {
+  color: light-dark(#0e7490, #56b6c2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

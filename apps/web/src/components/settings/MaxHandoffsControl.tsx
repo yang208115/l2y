@@ -107,7 +107,7 @@ export function MaxHandoffsControl({
           {isNonDefault && (
             <button
               type="button"
-              className="settings-reset-btn"
+              className="h-[26px] gap-[5px] rounded-[7px] px-2 text-[11.5px] font-[550] text-ink-muted hover:enabled:bg-subtle hover:enabled:text-ink-primary"
               disabled={saving || committed === undefined}
               onClick={() => void commitValue(DEFAULT_MAX_HANDOFFS)}
             >
@@ -126,7 +126,7 @@ export function MaxHandoffsControl({
           max={MAX_MAX_HANDOFFS}
           step={1}
           disabled={committed === undefined}
-          className="h-1.5 flex-1 cursor-pointer accent-[var(--accent)]"
+          className="h-1.5 flex-1 cursor-pointer accent-brand"
           value={draft}
           onChange={(e) => scheduleSave(Number(e.target.value))}
         />

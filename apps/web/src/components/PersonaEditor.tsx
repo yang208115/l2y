@@ -470,7 +470,7 @@ export function PersonaEditor({
 
       {!persona && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-[11.5px] text-[var(--ink-muted)]">
+          <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-muted">
             <Sparkles size={12} />
             <span>预设模板：</span>
           </span>
@@ -478,7 +478,7 @@ export function PersonaEditor({
             <button
               key={tpl.id}
               type="button"
-              className="recent-ws-chip"
+              className="h-[26px] max-w-[170px] rounded-full border border-border bg-canvas px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary"
               onClick={() => applyTemplate(tpl)}
             >
               <span>{tpl.avatar}</span>
@@ -612,7 +612,7 @@ export function PersonaEditor({
           )}
           {canDelete && confirmDelete && (
             <div className="mr-auto flex items-center gap-2">
-              <span className="text-[12px] text-[var(--danger)]">确认删除「{persona?.name}」？</span>
+              <span className="text-[12px] text-danger">确认删除「{persona?.name}」？</span>
               <button
                 type="button"
                 className="btn-secondary px-2.5 py-1 text-[12px]"
@@ -623,7 +623,7 @@ export function PersonaEditor({
               </button>
               <button
                 type="button"
-                className="btn-primary !bg-[var(--danger)] px-2.5 py-1 text-[12px]"
+                className="btn-primary !bg-danger px-2.5 py-1 text-[12px]"
                 disabled={deleting}
                 onClick={() => void handleDelete()}
               >

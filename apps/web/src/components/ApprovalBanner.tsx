@@ -23,20 +23,24 @@ function readSafetyGuardVerdict(payload: Record<string, unknown>): SafetyGuardVe
 }
 
 function diffLineClass(line: string): string {
+  const base = 'whitespace-pre-wrap px-3.5 py-[1px] [overflow-wrap:anywhere]';
   if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) {
-    return 'diff-line meta';
+    return `${base} text-ink-muted`;
   }
-  if (line.startsWith('@@')) return 'diff-line hunk';
-  if (line.startsWith('+')) return 'diff-line add';
-  if (line.startsWith('-')) return 'diff-line del';
-  return 'diff-line';
+  if (line.startsWith('@@')) return `${base} bg-diff-hunk-bg text-diff-hunk-ink`;
+  if (line.startsWith('+')) return `${base} bg-diff-add-bg text-diff-add-ink`;
+  if (line.startsWith('-')) return `${base} bg-diff-del-bg text-diff-del-ink`;
+  return base;
 }
 
 function ApprovalPayloadPreview({ item }: { item: ApprovalRequest }) {
   const diff = typeof item.payload.diff === 'string' && item.payload.diff.trim() ? item.payload.diff : undefined;
   if (diff) {
     return (
-      <div className="approval-diff" aria-label="变更差异预览">
+      <div
+        className="max-h-[180px] overflow-auto rounded-[9px] border border-border bg-canvas py-1.5 font-mono text-[12px] leading-[1.5]"
+        aria-label="变更差异预览"
+      >
         {diff.split('\n').map((line, idx) => (
           <div key={idx} className={diffLineClass(line)}>
             {line || ' '}
@@ -50,13 +54,13 @@ function ApprovalPayloadPreview({ item }: { item: ApprovalRequest }) {
     const cwd = typeof item.payload.cwd === 'string' ? item.payload.cwd : '.';
     const timeoutMs = typeof item.payload.timeoutMs === 'number' ? item.payload.timeoutMs : undefined;
     return (
-      <div className="approval-cmd">
-        <div className="approval-cmd-meta">
+      <div className="flex flex-col gap-[5px]">
+        <div className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-ink-muted">
           <Terminal size={12} />
           <span>cwd: {cwd}</span>
           {timeoutMs !== undefined && <span>· timeout {Math.round(timeoutMs / 1000)}s</span>}
         </div>
-        <pre className="preview">$ {item.payload.command}</pre>
+        <pre className="preview !max-h-[120px] !bg-canvas !text-[12px]">$ {item.payload.command}</pre>
       </div>
     );
   }
@@ -64,7 +68,11 @@ function ApprovalPayloadPreview({ item }: { item: ApprovalRequest }) {
   const sanitizedPayload = Object.fromEntries(
     Object.entries(item.payload).filter(([key]) => key !== '_safetyGuard' && key !== '_subagent'),
   );
-  return <pre className="preview">{JSON.stringify(sanitizedPayload, null, 2)}</pre>;
+  return (
+    <pre className="preview !max-h-[120px] !bg-canvas !text-[12px]">
+      {JSON.stringify(sanitizedPayload, null, 2)}
+    </pre>
+  );
 }
 
 export function ApprovalBanner({
@@ -93,8 +101,12 @@ export function ApprovalBanner({
   }
 
   return (
-    <div className="approval-dock" role="region" aria-label="待审批的工具调用">
-      <div className="approval-stack">
+    <div
+      className="approval-dock shrink-0 px-7 pt-2.5 max-[780px]:px-3.5 max-[780px]:pt-2"
+      role="region"
+      aria-label="待审批的工具调用"
+    >
+      <div className="mx-auto flex max-h-[36vh] max-w-[780px] flex-col gap-2.5 overflow-y-auto">
         {approvals.map((item) => {
           const guard = readSafetyGuardVerdict(item.payload);
           const subagent = readSubagentOrigin(item.payload);
@@ -107,9 +119,12 @@ export function ApprovalBanner({
               ? guard.utilityReview
               : undefined;
           return (
-          <section key={item.id} className="approval-card">
-            <div className="approval-card-head">
-              <ShieldAlert size={16} />
+          <section
+            key={item.id}
+            className="flex flex-col gap-2 rounded-[12px] border border-warn-border border-l-4 border-l-warn bg-surface px-4 py-3.5"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-[650] text-ink-primary">
+              <ShieldAlert size={16} className="text-warn" />
               <span>需要审批</span>
               <span className="agent-tag" data-agent={item.agent}>
                 @{item.agent}
@@ -118,7 +133,7 @@ export function ApprovalBanner({
                 onOpenTeamwork ? (
                   <button
                     type="button"
-                    className="approval-subagent-badge is-clickable"
+                    className="inline-flex cursor-pointer items-center rounded-full border border-[color-mix(in_srgb,var(--accent)_28%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-[7px] py-[1px] text-[11.5px] font-[550] text-brand-ink transition-[background-color,border-color] duration-[120ms] ease-[ease] hover:border-[color-mix(in_srgb,var(--accent)_42%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent)_20%,transparent)]"
                     title={`来自 Teamwork 后台子智能体（${subagent.typeName || subagent.conversationId}），点击查看交流`}
                     onClick={() => onOpenTeamwork(subagent.conversationId)}
                   >
@@ -126,29 +141,37 @@ export function ApprovalBanner({
                   </button>
                 ) : (
                   <span
-                    className="approval-subagent-badge"
+                    className="inline-flex items-center rounded-full border border-[color-mix(in_srgb,var(--accent)_28%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-[7px] py-[1px] text-[11.5px] font-[550] text-brand-ink"
                     title={`来自 Teamwork 后台子智能体（${subagent.typeName || subagent.conversationId}）`}
                   >
                     ↳ {subagentLabel}
                   </span>
                 )
               )}
-              <code className="approval-tool">{item.toolName}</code>
+              <code className="rounded-[6px] bg-warn-soft px-[7px] py-0.5 font-mono text-[12px] text-warn">
+                {item.toolName}
+              </code>
             </div>
             {subagent && (
-              <div className="approval-subagent-note">
+              <div className="pt-0.5 text-[11.5px] text-ink-muted">
                 来自 Teamwork 后台子智能体请求，主会话本身未在执行该命令
               </div>
             )}
             {guard && (
-              <div className="approval-safety-note" data-degraded={guard.degraded ? 'true' : 'false'}>
+              <div
+                className="flex flex-col gap-1 rounded-[8px] border border-[color-mix(in_srgb,var(--accent)_28%,transparent)] bg-brand-soft px-2.5 py-1.5 text-[12px] leading-[1.45] text-brand-ink data-[degraded=true]:border-warn-border data-[degraded=true]:bg-warn-soft data-[degraded=true]:text-warn"
+                data-degraded={guard.degraded ? 'true' : 'false'}
+              >
                 <span>
                   {guard.degraded ? 'AI 风控降级' : 'AI 风控建议确认'}
                   {guard.riskLevelScore !== undefined ? ` · 风险 ${guard.riskLevelScore.toFixed(2)}/3` : ''}
                   {` · ${guard.reason}`}
                 </span>
                 {review && (
-                  <span className="approval-safety-review" data-failed={review.failed ? 'true' : 'false'}>
+                  <span
+                    className="border-t border-[color-mix(in_srgb,currentColor_16%,transparent)] pt-1 text-[11.5px] data-[failed=true]:text-warn"
+                    data-failed={review.failed ? 'true' : 'false'}
+                  >
                     {review.failed
                       ? `辅助 AI 复审未通过${review.model ? ` (${review.model})` : ''} · ${review.reason}`
                       : `辅助 AI 复审${review.model ? ` (${review.model})` : ''} · 仍建议确认：${review.reason}`}
@@ -157,14 +180,14 @@ export function ApprovalBanner({
               </div>
             )}
             {item.description && (
-              <p className="text-[13px] text-[var(--ink-secondary)]">{item.description}</p>
+              <p className="text-[13px] text-ink-secondary">{item.description}</p>
             )}
             <ApprovalPayloadPreview item={item} />
-            <div className="actions">
+            <div className="actions flex-wrap">
               {onAutoApprove && (
                 <button
                   type="button"
-                  className="btn-auto-approve"
+                  className="mr-auto border border-warn-border bg-warn-soft px-3 py-[7px] text-[13px] font-semibold text-warn hover:not-disabled:bg-[color-mix(in_srgb,var(--warn)_18%,var(--warn-soft))]"
                   disabled={enablingAuto}
                   title="批准当前全部待审批，并在本会话内自动放行后续工具调用（可随时关闭）"
                   onClick={() => void handleAutoApprove()}

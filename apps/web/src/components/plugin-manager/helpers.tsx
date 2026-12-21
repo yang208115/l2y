@@ -20,12 +20,12 @@ export function formatExternalUrl(
 export function ConflictBanner({ conflicts }: { conflicts: readonly PluginConflict[] }) {
   if (conflicts.length === 0) return null;
   return (
-    <div className="mt-2 rounded-lg border border-[var(--danger)]/35 bg-[var(--danger)]/10 px-3 py-2 text-[12px] text-[var(--danger)]">
+    <div className="mt-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-[12px] text-danger">
       <div className="flex items-center gap-1.5 font-semibold">
         <AlertTriangle size={13} />
         <span>存在冲突</span>
       </div>
-      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11.5px]">
+      <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-4 text-[11.5px]">
         {conflicts.map((conflict, idx) => (
           <li key={`${conflict.kind}:${conflict.pluginId}:${conflict.slug}:${conflict.conflictingId}:${idx}`}>
             {conflict.reason}
@@ -68,18 +68,18 @@ export function runtimeStatusBadge(status: PluginRuntimeStatus, needsReauth: boo
   className: string;
 } {
   if (needsReauth) {
-    return { label: '已更新，需重新启用', className: 'text-amber-600 dark:text-amber-400' };
+    return { label: '已更新，需重新启用', className: 'text-warn' };
   }
   switch (status) {
     case 'running':
-      return { label: '运行中', className: 'text-emerald-600 dark:text-emerald-400' };
+      return { label: '运行中', className: 'text-good' };
     case 'starting':
-      return { label: '启动中', className: 'text-[var(--accent-ink)]' };
+      return { label: '启动中', className: 'text-brand-ink' };
     case 'error':
-      return { label: '运行错误', className: 'text-[var(--danger)]' };
+      return { label: '运行错误', className: 'text-danger' };
     case 'stopped':
     default:
-      return { label: '已停止', className: 'text-[var(--ink-muted)]' };
+      return { label: '已停止', className: 'text-ink-muted' };
   }
 }
 

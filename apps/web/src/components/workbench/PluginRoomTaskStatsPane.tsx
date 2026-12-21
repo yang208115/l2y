@@ -140,10 +140,10 @@ export function PluginRoomTaskStatsPane({
 
   if (!roomId || !workspacePath.trim()) {
     return (
-      <div className="wb-empty-state">
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
         <BarChart3 size={26} className="text-[var(--wb-muted)]" />
-        <div className="wb-empty-title">请先进入已绑定工作区的房间</div>
-        <p className="wb-empty-desc">
+        <div className="text-[13.5px] font-semibold text-[var(--wb-ink)]">请先进入已绑定工作区的房间</div>
+        <p className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
           宿主渲染的「{panel.title}」仅展示当前房间的任务摘要，切换房间时会自动释放订阅。
         </p>
       </div>
@@ -152,10 +152,10 @@ export function PluginRoomTaskStatsPane({
 
   if (panel.grantedEvents.length === 0) {
     return (
-      <div className="wb-empty-state">
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
         <ShieldAlert size={26} className="text-[var(--wb-muted)]" />
-        <div className="wb-empty-title">尚未授予事件订阅权限</div>
-        <p className="wb-empty-desc">
+        <div className="text-[13.5px] font-semibold text-[var(--wb-ink)]">尚未授予事件订阅权限</div>
+        <p className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
           插件「{panel.pluginName}」未获当前工作区的房间事件摘要授权，不会拉取或订阅任何数据。
         </p>
         {onOpenPluginSettings && (
@@ -169,8 +169,8 @@ export function PluginRoomTaskStatsPane({
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-visible={visible ? 'true' : 'false'}>
-      <header className="wb-subheader">
-        <div className="wb-subheader-left">
+      <header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_55%,var(--wb-bg))] px-3">
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--ink-primary)]">
             <BarChart3 size={13.5} />
             <span>{panel.title}</span>
@@ -183,7 +183,7 @@ export function PluginRoomTaskStatsPane({
           {hasLifecycle && <span className="status-pill">状态与耗时</span>}
           {hasUsage && <span className="status-pill">Token 用量</span>}
         </div>
-        <div className="wb-subheader-right">
+        <div className="inline-flex shrink-0 items-center gap-1">
           <button
             type="button"
             className="wb-icon-btn"
@@ -215,9 +215,9 @@ export function PluginRoomTaskStatsPane({
         )}
 
         {loading && !snapshot ? (
-          <div className="wb-empty-state">
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
             <Loader2 size={20} className="spin text-[var(--wb-muted)]" />
-            <div className="wb-empty-desc">正在加载本房间任务摘要...</div>
+            <div className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">正在加载本房间任务摘要...</div>
           </div>
         ) : snapshot ? (
           <div className="grid gap-3.5">

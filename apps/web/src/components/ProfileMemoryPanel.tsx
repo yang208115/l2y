@@ -294,11 +294,11 @@ export function ProfileMemoryPanel() {
 
       {status && status.validation.errors.length > 0 && (
         <div className="rounded-[10px] border border-[color-mix(in_srgb,var(--danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] p-2.5 text-[12px]">
-          <div className="mb-1 flex items-center gap-1.5 font-medium text-[var(--danger)]">
+          <div className="mb-1 flex items-center gap-1.5 font-medium text-danger">
             <AlertTriangle size={13} />
             <span>门禁校验未通过</span>
           </div>
-          <ul className="m-0 list-disc space-y-0.5 pl-4 text-[var(--ink-primary)]">
+          <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4 text-ink-primary">
             {status.validation.errors.map((issue, idx) => (
               <li key={`${issue.code}-${idx}`}>
                 <code className="text-[11px]">{issue.field}</code>: {issue.message}

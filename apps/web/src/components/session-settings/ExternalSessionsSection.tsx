@@ -36,18 +36,18 @@ export function ExternalSessionsSection({
       </div>
 
       {!room ? (
-        <p className="m-0 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-3 text-[12.5px] text-[var(--ink-muted)]">
+        <p className="m-0 rounded-[10px] border border-border bg-canvas px-3.5 py-3 text-[12.5px] text-ink-muted">
           当前为草稿会话。发送消息并调用 @codex 或 @agy 后，会在此处显示绑定的外部会话 ID。
         </p>
       ) : !stats && loading ? (
-        <p className="m-0 py-3 text-[12.5px] text-[var(--ink-muted)]">正在读取外部会话信息...</p>
+        <p className="m-0 py-3 text-[12.5px] text-ink-muted">正在读取外部会话信息...</p>
       ) : error && !stats ? (
         <p role="alert" className="m-0 text-[12.5px]">
           {error}
         </p>
       ) : stats ? (
         <>
-          <div className="session-id-grid">
+          <div className="grid grid-cols-2 gap-3 max-[639px]:grid-cols-1">
             <ExternalSessionCard
               agent="codex"
               binding={stats.externalSessions.codex}
@@ -64,9 +64,9 @@ export function ExternalSessionsSection({
 
           {extraHistory.length > 0 && (
             <details className="settings-disclosure">
-              <summary className="flex items-center justify-between text-[12.5px] font-semibold text-[var(--ink-primary)]">
+              <summary className="flex items-center justify-between text-[12.5px] font-semibold text-ink-primary">
                 <span>历史外部会话记录</span>
-                <span className="text-[11.5px] font-normal text-[var(--ink-muted)]">
+                <span className="text-[11.5px] font-normal text-ink-muted">
                   共 {stats.externalSessionHistory.length} 条
                 </span>
               </summary>
@@ -75,16 +75,19 @@ export function ExternalSessionsSection({
                   const histId = `${baseId}-hist-${idx}`;
                   return (
                     <div key={`${item.agent}:${item.sessionId}`} className="settings-list-item">
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="agent-tag" data-agent={item.agent}>
                             @{item.agent}
                           </span>
-                          <code id={histId} className="session-id-inline">
+                          <code
+                            id={histId}
+                            className="text-[12px] text-ink-primary select-all [overflow-wrap:anywhere]"
+                          >
                             {item.sessionId}
                           </code>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--ink-muted)]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-muted">
                           <span>{item.taskCount} 轮</span>
                           <span>最近：{formatRelativeTime(item.lastUsedAt)}</span>
                           <span className="truncate" title={item.workspacePath || '未绑定'}>

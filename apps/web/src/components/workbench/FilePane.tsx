@@ -547,10 +547,12 @@ export function FilePane({
 
   if (!hasWorkspace && openTabs.length === 0) {
     return (
-      <div className="wb-empty-state">
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
         <FolderPlus size={26} className="text-[var(--wb-muted)]" />
-        <div className="wb-empty-title">尚未绑定本地工作区</div>
-        <p className="wb-empty-desc">绑定项目文件夹后即可浏览完整目录树、高亮阅读或编辑保存代码文件。</p>
+        <div className="text-[13.5px] font-semibold text-[var(--wb-ink)]">尚未绑定本地工作区</div>
+        <p className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
+          绑定项目文件夹后即可浏览完整目录树、高亮阅读或编辑保存代码文件。
+        </p>
         <button type="button" className="btn-secondary" onClick={onBindWorkspace}>
           <FolderPlus size={14} />
           <span>绑定工作区</span>
@@ -560,7 +562,7 @@ export function FilePane({
   }
 
   return (
-    <div className="wb-file-pane">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileTopBar
         openTabs={openTabs}
         currentTab={currentTab}
@@ -627,7 +629,10 @@ export function FilePane({
       />
 
       {saveError && (
-        <div role="alert" className="wb-inline-error">
+        <div
+          role="alert"
+          className="mx-3 my-2 rounded-[8px] bg-[var(--danger-soft)] px-[11px] py-2 text-[12px] text-[var(--danger)]"
+        >
           {saveError}
         </div>
       )}
@@ -642,7 +647,7 @@ export function FilePane({
         />
       )}
 
-      <div className="wb-split-body">
+      <div className="flex min-h-0 min-w-0 flex-1">
         <FileEditorStage
           hasWorkspace={hasWorkspace}
           currentTab={currentTab}

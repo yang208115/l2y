@@ -236,7 +236,7 @@ export function SiwcCard({
     return (
       <section className={containerClass} aria-label="Sign in with ChatGPT">
         <div className="flex items-center justify-between gap-2">
-          <strong className="text-[14px] font-semibold text-[var(--ink-primary)]">
+          <strong className="text-[14px] font-semibold text-ink-primary">
             Sign in with ChatGPT
           </strong>
         </div>
@@ -272,14 +272,14 @@ export function SiwcCard({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <strong className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+            <strong className="text-[13.5px] font-semibold text-ink-primary">
               Sign in with ChatGPT
             </strong>
             <span className={statusBadge.good ? 'status-pill good' : 'status-pill'}>
               {statusBadge.label}
             </span>
           </div>
-          <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-muted)]">
+          <p className="mt-1 text-[12px] leading-relaxed text-ink-muted">
             通过官方 OAuth 授权直接使用 ChatGPT Plus / Pro 订阅额度，无需配置 OpenAI API Key。
           </p>
         </div>

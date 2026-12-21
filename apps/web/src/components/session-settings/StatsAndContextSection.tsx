@@ -69,28 +69,36 @@ export function StatsAndContextSection({
       </div>
 
       {!room ? (
-        <p className="m-0 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-3 text-[12.5px] text-[var(--ink-muted)]">
+        <p className="m-0 rounded-[10px] border border-border bg-canvas px-3.5 py-3 text-[12.5px] text-ink-muted">
           暂无 Token 消耗记录，开始对话后会按轮次实时累计。
         </p>
       ) : !stats && loading ? (
-        <p className="m-0 py-3 text-[12.5px] text-[var(--ink-muted)]">正在统计 Token 用量...</p>
+        <p className="m-0 py-3 text-[12.5px] text-ink-muted">正在统计 Token 用量...</p>
       ) : stats && totals ? (
         <>
-          <div className="token-kpi-grid">
-            <div className="token-kpi-card">
-              <span className="token-kpi-label">总计 Token</span>
-              <strong className="token-kpi-value" title={formatExactNumber(totals.totalTokens)}>
+          <div className="grid grid-cols-4 gap-[10px] max-[639px]:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+              <span className="text-[11.5px] font-[550] text-ink-muted">总计 Token</span>
+              <strong
+                className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary"
+                title={formatExactNumber(totals.totalTokens)}
+              >
                 {formatTokenCount(totals.totalTokens)}
               </strong>
-              <span className="token-kpi-sub">{formatExactNumber(totals.totalTokens)} tokens</span>
+              <span className="truncate text-[11px] tabular-nums text-ink-muted">
+                {formatExactNumber(totals.totalTokens)} tokens
+              </span>
             </div>
 
-            <div className="token-kpi-card">
-              <span className="token-kpi-label">输入 Token</span>
-              <strong className="token-kpi-value" title={formatExactNumber(totals.inputTokens)}>
+            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+              <span className="text-[11.5px] font-[550] text-ink-muted">输入 Token</span>
+              <strong
+                className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary"
+                title={formatExactNumber(totals.inputTokens)}
+              >
                 {formatTokenCount(totals.inputTokens)}
               </strong>
-              <span className="token-kpi-sub">
+              <span className="truncate text-[11px] tabular-nums text-ink-muted">
                 {perf?.cacheHitPercent !== undefined
                   ? `缓存命中 ${formatPercentOneDecimal(perf.cacheHitPercent)} · 读取 ${formatTokenCount(totals.cachedInputTokens)}`
                   : cacheHitPct > 0
@@ -99,26 +107,29 @@ export function StatsAndContextSection({
               </span>
             </div>
 
-            <div className="token-kpi-card">
-              <span className="token-kpi-label">输出 Token</span>
-              <strong className="token-kpi-value" title={formatExactNumber(totals.outputTokens)}>
+            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+              <span className="text-[11.5px] font-[550] text-ink-muted">输出 Token</span>
+              <strong
+                className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary"
+                title={formatExactNumber(totals.outputTokens)}
+              >
                 {formatTokenCount(totals.outputTokens)}
               </strong>
-              <span className="token-kpi-sub">
+              <span className="truncate text-[11px] tabular-nums text-ink-muted">
                 {totals.reasoningTokens > 0
                   ? `含思考 ${formatTokenCount(totals.reasoningTokens)}`
                   : '文本与工具输出'}
               </span>
             </div>
 
-            <div className="token-kpi-card">
-              <span className="token-kpi-label">轮次 / 步数</span>
-              <strong className="token-kpi-value">
+            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+              <span className="text-[11.5px] font-[550] text-ink-muted">轮次 / 步数</span>
+              <strong className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary">
                 {perf && (hasMeasuredPerf || perf.stepCount > 0)
                   ? `${perf.turnCount} / ${perf.stepCount}`
                   : `${totals.taskCount} / —`}
               </strong>
-              <span className="token-kpi-sub">
+              <span className="truncate text-[11px] tabular-nums text-ink-muted">
                 {totals.taskCount === 0
                   ? '暂无任务记录'
                   : hasMeasuredPerf
@@ -131,24 +142,24 @@ export function StatsAndContextSection({
               </span>
             </div>
 
-            <div className="token-kpi-card">
-              <span className="token-kpi-label">平均速度</span>
-              <strong className="token-kpi-value">
+            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+              <span className="text-[11.5px] font-[550] text-ink-muted">平均速度</span>
+              <strong className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary">
                 {formatSpeedTokPerSec(perf?.averageSpeedTokPerSec)}
               </strong>
-              <span className="token-kpi-sub">
+              <span className="truncate text-[11px] tabular-nums text-ink-muted">
                 {perf?.peakRequestSpeedTokPerSec !== undefined
                   ? `峰值 ${formatSpeedTokPerSec(perf.peakRequestSpeedTokPerSec)} · 最新 ${formatSpeedTokPerSec(perf.latestSpeedTokPerSec)}`
                   : '完成新任务后显示实测速率'}
               </span>
             </div>
 
-            <div className="token-kpi-card">
-              <span className="token-kpi-label">等效 API 费用</span>
-              <strong className="token-kpi-value">
+            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+              <span className="text-[11.5px] font-[550] text-ink-muted">等效 API 费用</span>
+              <strong className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary">
                 {formatUsdCost(perf?.apiEquivalentUsd)}
               </strong>
-              <span className="token-kpi-sub">
+              <span className="truncate text-[11px] tabular-nums text-ink-muted">
                 {perf && perf.pricedTaskCount > 0
                   ? [
                       `按内置费率估算 ${perf.pricedTaskCount} 项`,
@@ -162,24 +173,24 @@ export function StatsAndContextSection({
               </span>
             </div>
 
-            <div className="token-kpi-card">
-              <span className="token-kpi-label">模型耗时</span>
-              <strong className="token-kpi-value">
+            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+              <span className="text-[11.5px] font-[550] text-ink-muted">模型耗时</span>
+              <strong className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary">
                 {hasMeasuredPerf ? formatDurationCompact(perf!.modelTimeMs) : '—'}
               </strong>
-              <span className="token-kpi-sub">
+              <span className="truncate text-[11px] tabular-nums text-ink-muted">
                 {hasMeasuredPerf
                   ? `纯吐字 ${formatDurationCompact(perf!.decodeTimeMs)} · 工具 ${formatDurationCompact(perf!.toolTimeMs)}`
                   : '暂无耗时记录'}
               </span>
             </div>
 
-            <div className="token-kpi-card">
-              <span className="token-kpi-label">首字延迟</span>
-              <strong className="token-kpi-value">
+            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+              <span className="text-[11.5px] font-[550] text-ink-muted">首字延迟</span>
+              <strong className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary">
                 {formatLatencyMs(perf?.averageFirstTokenMs ?? perf?.latestFirstTokenMs)}
               </strong>
-              <span className="token-kpi-sub">
+              <span className="truncate text-[11px] tabular-nums text-ink-muted">
                 {perf?.p50FirstTokenMs !== undefined || perf?.p90FirstTokenMs !== undefined
                   ? [
                       perf.p50FirstTokenMs !== undefined ? `P50 ${formatLatencyMs(perf.p50FirstTokenMs)}` : undefined,
@@ -195,7 +206,7 @@ export function StatsAndContextSection({
           </div>
 
           {contextData && (
-            <div className="session-context-panel">
+            <div className="w-full">
               <ContextBreakdownCard
                 analysis={contextData.agents[contextAgent]}
                 allAgents={contextData.agents}
@@ -212,25 +223,65 @@ export function StatsAndContextSection({
             tabIndex={0}
             role="region"
             aria-labelledby={tableCaptionId}
-            className="token-table-wrap"
+            className="max-h-[min(360px,60dvh)] max-w-full overflow-auto rounded-[10px] border border-border bg-canvas @container/tokentbl"
           >
-            <table className="token-table">
+            <table className="w-full border-separate border-spacing-0 text-[12.5px] tabular-nums @max-[560px]/tokentbl:block">
               <caption id={tableCaptionId} className="sr-only">
                 按智能体统计的 Token 消耗与生成性能明细
               </caption>
-              <thead>
+              <thead className="sticky top-0 z-[2] @max-[560px]/tokentbl:hidden">
                 <tr>
-                  <th scope="col">智能体</th>
-                  <th scope="col">轮次 / 步</th>
-                  <th scope="col">总 Token</th>
-                  <th scope="col">缓存命中</th>
-                  <th scope="col">平均速度</th>
-                  <th scope="col">峰值速度</th>
-                  <th scope="col">模型 / 工具耗时</th>
-                  <th scope="col">等效费用</th>
+                  <th
+                    scope="col"
+                    className="border-b border-border bg-subtle px-3 py-[9px] text-left text-[11.5px] font-semibold whitespace-nowrap text-ink-muted"
+                  >
+                    智能体
+                  </th>
+                  <th
+                    scope="col"
+                    className="border-b border-border bg-subtle px-3 py-[9px] text-right text-[11.5px] font-semibold whitespace-nowrap text-ink-muted"
+                  >
+                    轮次 / 步
+                  </th>
+                  <th
+                    scope="col"
+                    className="border-b border-border bg-subtle px-3 py-[9px] text-right text-[11.5px] font-semibold whitespace-nowrap text-ink-muted"
+                  >
+                    总 Token
+                  </th>
+                  <th
+                    scope="col"
+                    className="border-b border-border bg-subtle px-3 py-[9px] text-right text-[11.5px] font-semibold whitespace-nowrap text-ink-muted"
+                  >
+                    缓存命中
+                  </th>
+                  <th
+                    scope="col"
+                    className="border-b border-border bg-subtle px-3 py-[9px] text-right text-[11.5px] font-semibold whitespace-nowrap text-ink-muted"
+                  >
+                    平均速度
+                  </th>
+                  <th
+                    scope="col"
+                    className="border-b border-border bg-subtle px-3 py-[9px] text-right text-[11.5px] font-semibold whitespace-nowrap text-ink-muted"
+                  >
+                    峰值速度
+                  </th>
+                  <th
+                    scope="col"
+                    className="border-b border-border bg-subtle px-3 py-[9px] text-right text-[11.5px] font-semibold whitespace-nowrap text-ink-muted"
+                  >
+                    模型 / 工具耗时
+                  </th>
+                  <th
+                    scope="col"
+                    className="border-b border-border bg-subtle px-3 py-[9px] text-right text-[11.5px] font-semibold whitespace-nowrap text-ink-muted"
+                  >
+                    等效费用
+                  </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="@max-[560px]/tokentbl:flex @max-[560px]/tokentbl:flex-col @max-[560px]/tokentbl:gap-2 @max-[560px]/tokentbl:p-2">
                 {stats.byAgent.map((entry) => {
                   const agentPerf = entry.performance;
                   const agentHasMeasured = Boolean(
@@ -239,38 +290,55 @@ export function StatsAndContextSection({
                   const agentHasSteps = Boolean(
                     agentPerf && (agentHasMeasured || agentPerf.stepCount > 0),
                   );
+                  const cellCls =
+                    'border-b border-border px-3 py-[9px] text-right whitespace-nowrap group-last/tr:border-b-0 @max-[560px]/tokentbl:flex @max-[560px]/tokentbl:items-center @max-[560px]/tokentbl:justify-between @max-[560px]/tokentbl:gap-3 @max-[560px]/tokentbl:px-[11px] @max-[560px]/tokentbl:py-[7px] @max-[560px]/tokentbl:text-right @max-[560px]/tokentbl:before:font-medium @max-[560px]/tokentbl:before:text-ink-muted @max-[560px]/tokentbl:before:content-[attr(data-label)]';
                   return (
-                    <tr key={entry.agent}>
-                      <th scope="row">
+                    <tr
+                      key={entry.agent}
+                      className="group/tr @max-[560px]/tokentbl:block @max-[560px]/tokentbl:overflow-hidden @max-[560px]/tokentbl:rounded-[9px] @max-[560px]/tokentbl:border @max-[560px]/tokentbl:border-border @max-[560px]/tokentbl:bg-surface"
+                    >
+                      <th
+                        scope="row"
+                        className="sticky left-0 z-[1] border-b border-border bg-canvas px-3 py-[9px] text-left font-medium whitespace-nowrap group-last/tr:border-b-0 @max-[560px]/tokentbl:top-0 @max-[560px]/tokentbl:left-auto @max-[560px]/tokentbl:z-[2] @max-[560px]/tokentbl:block @max-[560px]/tokentbl:border-b @max-[560px]/tokentbl:border-border @max-[560px]/tokentbl:bg-subtle @max-[560px]/tokentbl:px-[11px] @max-[560px]/tokentbl:py-2"
+                      >
                         <div className="flex items-center gap-2">
                           <span className="agent-tag" data-agent={entry.agent}>
                             @{entry.agent}
                           </span>
-                          <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                          <span className="text-[12.5px] font-medium text-ink-primary">
                             {AGENT_LABELS[entry.agent]}
                           </span>
                         </div>
                       </th>
-                      <td>
+                      <td data-label="轮次 / 步：" className={cellCls}>
                         {agentHasSteps
                           ? `${agentPerf!.turnCount} / ${agentPerf!.stepCount}`
                           : `${entry.recordedTaskCount}/${entry.taskCount}`}
                       </td>
                       <td
-                        className="font-semibold text-[var(--ink-primary)]"
+                        data-label="总 Token："
+                        className={`${cellCls} font-semibold text-ink-primary`}
                         title={`输入 ${formatExactNumber(entry.inputTokens)} · 缓存 ${formatExactNumber(entry.cachedInputTokens)} · 输出 ${formatExactNumber(entry.outputTokens)} · 总计 ${formatExactNumber(entry.totalTokens)}`}
                       >
                         {formatTokenCount(entry.totalTokens)}
                       </td>
-                      <td>{formatPercentOneDecimal(agentPerf?.cacheHitPercent)}</td>
-                      <td>{formatSpeedTokPerSec(agentPerf?.averageSpeedTokPerSec)}</td>
-                      <td>{formatSpeedTokPerSec(agentPerf?.peakRequestSpeedTokPerSec)}</td>
-                      <td>
+                      <td data-label="缓存命中：" className={cellCls}>
+                        {formatPercentOneDecimal(agentPerf?.cacheHitPercent)}
+                      </td>
+                      <td data-label="平均速度：" className={cellCls}>
+                        {formatSpeedTokPerSec(agentPerf?.averageSpeedTokPerSec)}
+                      </td>
+                      <td data-label="峰值速度：" className={cellCls}>
+                        {formatSpeedTokPerSec(agentPerf?.peakRequestSpeedTokPerSec)}
+                      </td>
+                      <td data-label="模型 / 工具耗时：" className={cellCls}>
                         {agentHasMeasured
                           ? `${formatDurationCompact(agentPerf!.modelTimeMs)} / ${formatDurationCompact(agentPerf!.toolTimeMs)}`
                           : '—'}
                       </td>
-                      <td>{formatUsdCost(agentPerf?.apiEquivalentUsd)}</td>
+                      <td data-label="等效费用：" className={cellCls}>
+                        {formatUsdCost(agentPerf?.apiEquivalentUsd)}
+                      </td>
                     </tr>
                   );
                 })}
@@ -280,38 +348,41 @@ export function StatsAndContextSection({
 
           {stats.recentTasks.length > 0 && (
             <details className="settings-disclosure">
-              <summary className="flex items-center justify-between text-[12.5px] font-semibold text-[var(--ink-primary)]">
+              <summary className="flex items-center justify-between text-[12.5px] font-semibold text-ink-primary">
                 <span>最近任务明细</span>
-                <span className="text-[11.5px] font-normal text-[var(--ink-muted)]">
+                <span className="text-[11.5px] font-normal text-ink-muted">
                   最近 {stats.recentTasks.length} 轮
                 </span>
               </summary>
               <div className="settings-list-box">
                 {stats.recentTasks.map((task) => (
                   <div key={task.taskId} className="settings-list-item">
-                    <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="font-mono text-[11.5px] text-[var(--ink-muted)]">
+                        <span className="font-mono text-[11.5px] text-ink-muted">
                           #{task.round}
                         </span>
                         <span className="agent-tag" data-agent={task.agent}>
                           @{task.agent}
                         </span>
-                        <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                        <span className="text-[11.5px] text-ink-secondary">
                           {TASK_STATUS_LABELS[task.status] ?? task.status}
                         </span>
-                        <span className="text-[11px] text-[var(--ink-muted)]">
+                        <span className="text-[11px] text-ink-muted">
                           {formatClockTime(task.startedAt)}
                         </span>
                         {task.model && (
-                          <span className="context-model-badge" title={task.model}>
+                          <span
+                            className="max-w-[165px] truncate rounded-[5px] bg-[light-dark(rgba(43,35,25,0.06),rgba(255,255,255,0.08))] px-1.5 py-[1px] font-mono text-[11px] text-ink-secondary"
+                            title={task.model}
+                          >
                             {task.model}
                           </span>
                         )}
                       </div>
                       {task.telemetry && (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                          <span className="text-[var(--good)] font-medium">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] tabular-nums text-ink-muted">
+                          <span className="font-medium text-good">
                             {formatSpeedTokPerSec(task.telemetry.latestSpeedTokPerSec)}
                           </span>
                           <span>{task.telemetry.stepCount} 步</span>
@@ -324,7 +395,7 @@ export function StatsAndContextSection({
                         </div>
                       )}
                     </div>
-                    <div className="shrink-0 font-mono text-[11.5px] text-[var(--ink-primary)] tabular-nums">
+                    <div className="shrink-0 font-mono text-[11.5px] tabular-nums text-ink-primary">
                       {task.usage ? (
                         <span
                           title={`输入 ${formatExactNumber(task.usage.inputTokens)} · 输出 ${formatExactNumber(task.usage.outputTokens)} · 总计 ${formatExactNumber(task.usage.totalTokens)}`}
@@ -334,7 +405,7 @@ export function StatsAndContextSection({
                           <strong>{formatTokenCount(task.usage.totalTokens)}</strong>
                         </span>
                       ) : (
-                        <span className="text-[var(--ink-muted)]">无记录</span>
+                        <span className="text-ink-muted">无记录</span>
                       )}
                     </div>
                   </div>

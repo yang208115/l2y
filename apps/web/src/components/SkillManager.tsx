@@ -539,7 +539,7 @@ export function SkillManager({
                   <button
                     key={tpl.slug}
                     type="button"
-                    className="recent-ws-chip"
+                    className="h-[26px] max-w-[170px] rounded-full border border-border bg-canvas px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary"
                     onClick={() => openCreate(tpl)}
                   >
                     {tpl.name}

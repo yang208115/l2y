@@ -19,6 +19,7 @@ import {
   Send,
   TerminalSquare,
 } from 'lucide-react';
+import { Input } from '@/components/ui/input';
 import {
   getArtifactContent,
   importArtifactToWorkspace,
@@ -68,14 +69,18 @@ function typeMeta(type: ArtifactType, mimeType?: string) {
   }
 }
 
+const GIT_BADGE_CLASS =
+  'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-[var(--wb-elevated)] font-mono text-[10.5px] font-bold text-[var(--wb-ink-secondary)] data-[status=M]:bg-[var(--warn-soft)] data-[status=M]:text-[var(--warn)] data-[status=A]:bg-[var(--diff-add-bg)] data-[status=A]:text-[var(--diff-add-ink)] data-[status=U]:bg-[var(--diff-add-bg)] data-[status=U]:text-[var(--diff-add-ink)] data-[status=D]:bg-[var(--diff-del-bg)] data-[status=D]:text-[var(--diff-del-ink)] data-[status=R]:bg-[var(--diff-hunk-bg)] data-[status=R]:text-[var(--diff-hunk-ink)] data-[status=C]:bg-[var(--diff-hunk-bg)] data-[status=C]:text-[var(--diff-hunk-ink)]';
+
 function diffLineClass(line: string): string {
+  const base = 'px-3.5 py-px whitespace-pre-wrap [overflow-wrap:anywhere]';
   if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) {
-    return 'diff-line meta';
+    return `${base} text-[var(--ink-muted)]`;
   }
-  if (line.startsWith('@@')) return 'diff-line hunk';
-  if (line.startsWith('+')) return 'diff-line add';
-  if (line.startsWith('-')) return 'diff-line del';
-  return 'diff-line';
+  if (line.startsWith('@@')) return `${base} bg-[var(--diff-hunk-bg)] text-[var(--diff-hunk-ink)]`;
+  if (line.startsWith('+')) return `${base} bg-[var(--diff-add-bg)] text-[var(--diff-add-ink)]`;
+  if (line.startsWith('-')) return `${base} bg-[var(--diff-del-bg)] text-[var(--diff-del-ink)]`;
+  return base;
 }
 
 interface Props {
@@ -227,15 +232,17 @@ export function ArtifactsPane({
   }
 
   return (
-    <div className="wb-artifacts-pane">
-      <div className="wb-subheader">
-        <div className="wb-subheader-left">
-          <Package size={13.5} className="shrink-0 wb-muted" aria-hidden="true" />
-          <span className="wb-artifacts-heading">会话产物</span>
-          <span className="wb-launcher-badge shrink-0">{artifacts.length}</span>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_55%,var(--wb-bg))] px-3">
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <Package size={13.5} className="shrink-0 text-[var(--wb-muted)]" aria-hidden="true" />
+          <span className="whitespace-nowrap text-[12.5px] font-semibold text-[var(--wb-ink)]">会话产物</span>
+          <span className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--wb-elevated)] px-[5px] text-[11px] font-semibold tabular-nums text-[var(--wb-ink-secondary)]">
+            {artifacts.length}
+          </span>
         </div>
         {artifacts.length > 0 && (
-          <div className="wb-subheader-right">
+          <div className="inline-flex shrink-0 items-center gap-1">
             <button
               type="button"
               className="wb-icon-btn"
@@ -251,9 +258,13 @@ export function ArtifactsPane({
       </div>
 
       {current && currentMeta ? (
-        <div className="wb-artifacts-body">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col @[680px]/workbench:flex-row">
           {showList && (
-            <div className="wb-artifacts-list" role="list" aria-label="产物列表">
+            <div
+              className="flex max-h-[184px] shrink-0 flex-col gap-[3px] overflow-y-auto overscroll-contain border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_35%,var(--wb-bg))] p-2 [scrollbar-gutter:stable] @[680px]/workbench:max-h-none @[680px]/workbench:w-[200px] @[680px]/workbench:border-e @[680px]/workbench:border-b-0 @[980px]/workbench:w-[224px]"
+              role="list"
+              aria-label="产物列表"
+            >
               {artifacts.map((art) => {
                 const { Icon } = typeMeta(art.type, art.mimeType);
                 const isSelected = art.id === current.id;
@@ -261,19 +272,19 @@ export function ArtifactsPane({
                   <button
                     key={art.id}
                     type="button"
-                    className="wb-artifacts-item"
+                    className="flex w-full min-w-0 flex-col items-stretch justify-center gap-1 rounded-[8px] border border-transparent px-2.5 py-2 text-start text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] aria-[current=true]:border-[color-mix(in_srgb,var(--accent)_28%,transparent)] aria-[current=true]:bg-[var(--accent-soft)] aria-[current=true]:text-[var(--wb-ink)]"
                     aria-current={isSelected ? 'true' : undefined}
                     onClick={() => setId(art.id)}
                   >
-                    <div className="wb-artifacts-item-top">
-                      <Icon size={13.5} className="shrink-0 wb-muted" aria-hidden="true" />
+                    <div className="flex min-w-0 items-center gap-[7px]">
+                      <Icon size={13.5} className="shrink-0 text-[var(--wb-muted)]" aria-hidden="true" />
                       <span className="truncate text-[12.5px] font-medium">{art.title}</span>
                     </div>
-                    <div className="wb-artifacts-item-meta">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="agent-tag" data-agent={art.producer}>
                         {art.producer}
                       </span>
-                      <span className="font-mono wb-muted">{formatBytes(art.byteSize)}</span>
+                      <span className="font-mono text-[var(--wb-muted)]">{formatBytes(art.byteSize)}</span>
                     </div>
                   </button>
                 );
@@ -281,26 +292,30 @@ export function ArtifactsPane({
             </div>
           )}
 
-          <div className="wb-artifacts-detail">
-            <div className="wb-artifacts-detail-head">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 p-3">
+            <div className="flex min-w-0 flex-wrap items-start justify-between gap-2 border-b border-[var(--wb-border)] pb-2.5">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="wb-artifacts-title">{current.title}</h2>
+                  <h2 className="m-0 text-[13.5px] font-semibold text-[var(--wb-ink)] [overflow-wrap:anywhere]">
+                    {current.title}
+                  </h2>
                   <span className="agent-tag shrink-0" data-agent={current.producer}>
                     {current.producer}
                   </span>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] wb-muted">
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--wb-muted)]">
                   <span>{currentMeta.label}</span>
                   <span className="font-mono">{formatBytes(current.byteSize)}</span>
                   <span>{formatClockTime(current.createdAt)}</span>
                 </div>
                 {current.summary && !(current.type === 'git_diff' && parsedDiff?.statusItems.length) && (
-                  <p className="wb-artifacts-summary">{current.summary}</p>
+                  <p className="m-0 mt-1.5 text-[12px] leading-[1.5] text-[var(--wb-ink-secondary)] [overflow-wrap:anywhere]">
+                    {current.summary}
+                  </p>
                 )}
               </div>
 
-              <div className="wb-artifacts-actions">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {(current.type === 'uploaded_file' || current.type === 'generated_image') && (
                   <>
                     <button
@@ -342,10 +357,14 @@ export function ArtifactsPane({
                 {!isBinary && !inlineImage && (
                   <>
                     {canSplitDiff && (
-                      <div className="wb-scope-group" role="group" aria-label="Diff 视图模式">
+                      <div
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] bg-[var(--wb-elevated)] p-0.5"
+                        role="group"
+                        aria-label="Diff 视图模式"
+                      >
                         <button
                           type="button"
-                          className="wb-scope-btn wb-split-mode-btn"
+                          className="inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-2 text-[11.5px] font-[550] text-[var(--wb-muted)] hover:text-[var(--wb-ink)] aria-pressed:bg-[var(--wb-surface)] aria-pressed:text-[var(--wb-ink)] aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.12)]"
                           aria-pressed={diffViewMode === 'split'}
                           onClick={() => setDiffViewMode('split')}
                         >
@@ -354,7 +373,7 @@ export function ArtifactsPane({
                         </button>
                         <button
                           type="button"
-                          className="wb-scope-btn wb-split-mode-btn"
+                          className="inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-2 text-[11.5px] font-[550] text-[var(--wb-muted)] hover:text-[var(--wb-ink)] aria-pressed:bg-[var(--wb-surface)] aria-pressed:text-[var(--wb-ink)] aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.12)]"
                           aria-pressed={diffViewMode === 'unified'}
                           onClick={() => setDiffViewMode('unified')}
                         >
@@ -380,14 +399,14 @@ export function ArtifactsPane({
             </div>
 
             {importOpen && workspacePath && (
-              <div className="wb-artifacts-panel-box">
+              <div className="flex flex-col gap-2 rounded-[8px] border border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_60%,var(--wb-bg))] px-3 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="text-[12px] font-medium text-[var(--ink-secondary)] shrink-0">
                     工作区相对路径
                   </label>
-                  <input
+                  <Input
                     type="text"
-                    className="input h-8 min-w-[160px] flex-1 px-2.5 text-[12.5px] font-mono"
+                    className="h-8 min-w-[160px] flex-1 bg-[var(--bg-canvas)] px-2.5 font-mono text-[12.5px]"
                     value={importPath}
                     disabled={importing}
                     onChange={(e) => {
@@ -430,7 +449,7 @@ export function ArtifactsPane({
             )}
 
             {sendMenuOpen && onSendArtifactToAgent && (
-              <div className="wb-artifacts-send-bar">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_60%,var(--wb-bg))] px-3 py-2">
                 <span className="text-[12px] text-[var(--ink-secondary)]">附加到输入框并切换目标：</span>
                 {(['personal', 'codex', 'agy'] as const).map((agent) => (
                   <button
@@ -449,20 +468,25 @@ export function ArtifactsPane({
             )}
 
             {canSplitDiff && diffViewMode === 'split' && parsedDiff && !loading && !inlineImage && !isBinary ? (
-              <div className="wb-artifacts-viewer wb-artifacts-viewer-cards">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-auto overscroll-contain rounded-[9px] border border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-bg)_65%,var(--wb-surface))] p-2.5 text-[12px] leading-[1.55] [scrollbar-gutter:stable]">
                 {parsedDiff.notes.map((note, idx) => (
-                  <div key={idx} className="wb-split-note">
+                  <div
+                    key={idx}
+                    className="rounded-[8px] border border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_75%,var(--wb-bg))] px-[11px] py-2 text-[12px] leading-[1.5] text-[var(--wb-ink-secondary)] [overflow-wrap:anywhere]"
+                  >
                     {note}
                   </div>
                 ))}
 
                 {parsedDiff.statusItems.length > 0 && (
                   <details
-                    className="wb-split-summary"
+                    className="shrink-0 overflow-clip rounded-[8px] border border-[var(--wb-border)] bg-[var(--wb-surface)]"
                     open={parsedDiff.files.length === 0 ? true : undefined}
                   >
-                    <summary>变更路径 ({parsedDiff.statusItems.length})</summary>
-                    <div className="wb-split-summary-list">
+                    <summary className="cursor-pointer select-none px-[11px] py-[7px] text-[12px] font-[550] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]">
+                      变更路径 ({parsedDiff.statusItems.length})
+                    </summary>
+                    <div className="flex flex-col gap-0.5 border-t border-[var(--wb-border)] px-1.5 pt-1 pb-2">
                       {parsedDiff.statusItems.map((item, idx) => {
                         const code = statusBadgeCode(item.status);
                         const hasCard =
@@ -471,12 +495,14 @@ export function ArtifactsPane({
                         const label = item.oldPath ? `${item.oldPath} → ${item.path}` : item.path;
                         const contentNode = (
                           <>
-                            <span className="wb-git-badge" data-status={code}>
+                            <span className={GIT_BADGE_CLASS} data-status={code}>
                               {code}
                             </span>
                             <span className="min-w-0 truncate font-mono text-[11.5px]">{label}</span>
                             {item.note && (
-                              <span className="wb-split-summary-note shrink-0">{item.note}</span>
+                              <span className="ms-auto shrink-0 text-[11px] text-[var(--wb-muted)]">
+                                {item.note}
+                              </span>
                             )}
                           </>
                         );
@@ -484,7 +510,7 @@ export function ArtifactsPane({
                           <button
                             key={`${item.path}-${idx}`}
                             type="button"
-                            className="wb-split-summary-item"
+                            className="flex w-full min-w-0 items-center justify-start gap-[7px] rounded-[6px] px-2 py-[5px] text-start text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
                             title={label}
                             onClick={() => scrollToDiffPath(item.path)}
                           >
@@ -493,7 +519,7 @@ export function ArtifactsPane({
                         ) : (
                           <div
                             key={`${item.path}-${idx}`}
-                            className="wb-split-summary-item is-static"
+                            className="flex w-full min-w-0 items-center justify-start gap-[7px] rounded-[6px] px-2 py-[5px] text-start text-[var(--wb-ink-secondary)]"
                             title={label}
                           >
                             {contentNode}
@@ -542,15 +568,19 @@ export function ArtifactsPane({
                 })}
 
                 {parsedDiff.diffNotice && (
-                  <div className="wb-split-note">{parsedDiff.diffNotice}</div>
+                  <div className="rounded-[8px] border border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_75%,var(--wb-bg))] px-[11px] py-2 text-[12px] leading-[1.5] text-[var(--wb-ink-secondary)] [overflow-wrap:anywhere]">
+                    {parsedDiff.diffNotice}
+                  </div>
                 )}
 
                 {parsedDiff.truncatedNotice && (
-                  <div className="wb-split-note">{parsedDiff.truncatedNotice}</div>
+                  <div className="rounded-[8px] border border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_75%,var(--wb-bg))] px-[11px] py-2 text-[12px] leading-[1.5] text-[var(--wb-ink-secondary)] [overflow-wrap:anywhere]">
+                    {parsedDiff.truncatedNotice}
+                  </div>
                 )}
 
                 {parsedDiff.redactedLines.length > 0 && (
-                  <div className="wb-split-note">
+                  <div className="rounded-[8px] border border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_75%,var(--wb-bg))] px-[11px] py-2 text-[12px] leading-[1.5] text-[var(--wb-ink-secondary)] [overflow-wrap:anywhere]">
                     <div className="font-medium mb-1">已脱敏或超大路径（省略内容）：</div>
                     {parsedDiff.redactedLines.map((line, idx) => (
                       <div key={idx} className="font-mono text-[11.5px]">
@@ -561,23 +591,23 @@ export function ArtifactsPane({
                 )}
               </div>
             ) : (
-              <div className="wb-artifacts-viewer">
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-[9px] border border-[var(--wb-border)] bg-[var(--wb-surface)] py-2.5 font-mono text-[12px] leading-[1.55] [scrollbar-gutter:stable]">
                 {loading ? (
-                  <div className="px-4 py-2 wb-muted">正在加载产物...</div>
+                  <div className="px-4 py-2 text-[var(--wb-muted)]">正在加载产物...</div>
                 ) : inlineImage ? (
-                  <div className="wb-artifacts-image-wrap">
+                  <div className="flex items-center justify-center p-3">
                     <img
                       src={`/api/artifacts/${current.id}/raw`}
                       alt={current.title}
-                      className="wb-artifacts-image-preview"
+                      className="block max-h-[62dvh] max-w-full rounded-[8px] object-contain"
                     />
                   </div>
                 ) : isBinary ? (
-                  <div className="px-4 py-4 text-[12.5px] wb-muted">
+                  <div className="px-4 py-4 text-[12.5px] text-[var(--wb-muted)]">
                     此文件为二进制格式（{current.mimeType || 'application/octet-stream'}，{formatBytes(current.byteSize)}），请点击上方「下载原文件」查看。
                   </div>
                 ) : !content ? (
-                  <div className="px-4 py-2 wb-muted">（空产物）</div>
+                  <div className="px-4 py-2 text-[var(--wb-muted)]">（空产物）</div>
                 ) : current.type === 'git_diff' ? (
                   content.split('\n').map((line, index) => (
                     <div key={index} className={diffLineClass(line)}>
@@ -592,10 +622,10 @@ export function ArtifactsPane({
           </div>
         </div>
       ) : (
-        <div className="wb-empty-state">
-          <Package size={24} className="wb-muted" aria-hidden="true" />
-          <p className="wb-empty-title">暂无会话产物</p>
-          <p className="wb-empty-desc">
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-7 text-center">
+          <Package size={24} className="text-[var(--wb-muted)]" aria-hidden="true" />
+          <p className="text-[13.5px] font-semibold text-[var(--wb-ink)]">暂无会话产物</p>
+          <p className="m-0 max-w-[320px] text-[12.5px] leading-[1.55] text-[var(--wb-muted)]">
             当前会话产生的上传附件、生成图片、Git 差异、命令日志和文件快照会汇集在这里。
           </p>
         </div>
@@ -635,35 +665,48 @@ function SplitDiffFileCard({
   const displayPath = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
 
   return (
-    <section ref={registerRef} className="wb-diff-card">
-      <header className="wb-diff-card-head">
+    <section
+      ref={registerRef}
+      className="shrink-0 overflow-clip rounded-[9px] border border-[var(--wb-border)] bg-[var(--wb-surface)]"
+    >
+      <header className="flex h-[34px] items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-elevated)_45%,var(--wb-surface))] ps-2 pe-1.5">
         <button
           type="button"
-          className="wb-diff-card-toggle"
+          className="inline-flex h-7 min-w-0 flex-1 items-center justify-start gap-1.5 rounded-[6px] px-1 text-[var(--wb-ink)] hover:bg-[var(--wb-hover)]"
           aria-expanded={!collapsed}
           onClick={onToggle}
         >
           {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-          <span className="wb-git-badge" data-status={file.status} title={diffStatusTitle(file.status)}>
+          <span className={GIT_BADGE_CLASS} data-status={file.status} title={diffStatusTitle(file.status)}>
             {file.status}
           </span>
           <FileTypeIcon name={baseName} size={14} />
-          <span className="wb-diff-path truncate" title={displayPath}>
+          <span className="truncate font-mono text-[12px] font-[550]" title={displayPath}>
             {displayPath}
           </span>
         </button>
 
-        <div className="wb-diff-card-meta">
-          {file.additions > 0 && <span className="wb-diff-plus">+{file.additions}</span>}
-          {file.deletions > 0 && <span className="wb-diff-minus">-{file.deletions}</span>}
+        <div className="inline-flex shrink-0 items-center gap-1.5">
+          {file.additions > 0 && (
+            <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-add-ink)]">
+              +{file.additions}
+            </span>
+          )}
+          {file.deletions > 0 && (
+            <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-del-ink)]">
+              -{file.deletions}
+            </span>
+          )}
         </div>
       </header>
 
       {!collapsed && (
         file.isBinary ? (
-          <div className="wb-diff-empty">二进制文件已变更（无法按行对比）</div>
+          <div className="px-3.5 py-2.5 text-[12px] text-[var(--wb-muted)]">
+            二进制文件已变更（无法按行对比）
+          </div>
         ) : file.rows.length === 0 ? (
-          <div className="wb-diff-empty">
+          <div className="px-3.5 py-2.5 text-[12px] text-[var(--wb-muted)]">
             {file.metaLines.length > 0 ? file.metaLines.join(' · ') : 'No textual line changes'}
           </div>
         ) : (
@@ -698,26 +741,31 @@ function UntrackedSplitCard({
   const baseName = section.path.split('/').pop() || section.path;
 
   return (
-    <section ref={registerRef} className="wb-diff-card">
-      <header className="wb-diff-card-head">
+    <section
+      ref={registerRef}
+      className="shrink-0 overflow-clip rounded-[9px] border border-[var(--wb-border)] bg-[var(--wb-surface)]"
+    >
+      <header className="flex h-[34px] items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-elevated)_45%,var(--wb-surface))] ps-2 pe-1.5">
         <button
           type="button"
-          className="wb-diff-card-toggle"
+          className="inline-flex h-7 min-w-0 flex-1 items-center justify-start gap-1.5 rounded-[6px] px-1 text-[var(--wb-ink)] hover:bg-[var(--wb-hover)]"
           aria-expanded={!collapsed}
           onClick={onToggle}
         >
           {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-          <span className="wb-git-badge" data-status="U" title="Untracked">
+          <span className={GIT_BADGE_CLASS} data-status="U" title="Untracked">
             U
           </span>
           <FileTypeIcon name={baseName} size={14} />
-          <span className="wb-diff-path truncate" title={section.path}>
+          <span className="truncate font-mono text-[12px] font-[550]" title={section.path}>
             {section.path}
           </span>
         </button>
 
-        <div className="wb-diff-card-meta">
-          <span className="wb-diff-plus">+{lines.length}</span>
+        <div className="inline-flex shrink-0 items-center gap-1.5">
+          <span className="font-mono text-[11.5px] font-semibold text-[var(--diff-add-ink)]">
+            +{lines.length}
+          </span>
         </div>
       </header>
 

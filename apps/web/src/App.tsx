@@ -9,12 +9,12 @@ export default function App() {
   const app = useAppBootstrap();
 
   return (
-    <div className="app">
+    <div className="flex h-dvh overflow-hidden bg-canvas">
       {!app.collapsed && (
         <>
           <button
             type="button"
-            className="scrim"
+            className="hidden max-[780px]:fixed max-[780px]:inset-0 max-[780px]:z-[15] max-[780px]:block max-[780px]:rounded-none max-[780px]:bg-[rgba(12,16,15,0.45)]"
             aria-label="关闭侧边栏"
             onClick={() => app.setCollapsed(true)}
           />
@@ -47,11 +47,14 @@ export default function App() {
         </>
       )}
 
-      <main className="main-stage">
+      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {app.error && (
-          <div role="alert" className="notice-strip error">
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 border-b border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-danger-soft px-[22px] py-2 text-[13px] text-danger [overflow-wrap:anywhere]"
+          >
             <span>{app.error}</span>
-            <div className="notice-strip-actions">
+            <div className="inline-flex shrink-0 items-center gap-2">
               <button
                 type="button"
                 className="icon-btn"

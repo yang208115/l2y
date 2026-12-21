@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { ToolCategory, ToolMetadata } from '@l2y/shared';
+import { Switch } from '@/components/ui/switch';
 
 const CATEGORY_ORDER: ReadonlyArray<{ category: ToolCategory; title: string }> = [
   { category: 'workspace_read', title: '工作区读取 · 自动执行' },
@@ -68,8 +69,8 @@ export function ToolPermissionGroups({
   const totalEnabled = allToolNames.filter((name) => enabledSet.has(name)).length;
 
   return (
-    <fieldset className="tool-perm-section">
-      <div className="tool-perm-topbar">
+    <fieldset className="flex flex-col gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <legend className="!mb-0">{title}</legend>
           <span className="status-pill tabular-nums">
@@ -111,16 +112,16 @@ export function ToolPermissionGroups({
           const groupEnabledCount = items.filter((name) => enabledSet.has(name)).length;
 
           return (
-            <div key={category} className="tool-perm-group">
-              <div className="tool-perm-group-head">
-                <span className="tool-perm-group-title">{groupTitle}</span>
+            <div key={category} className="overflow-hidden rounded-[10px] border border-border bg-canvas">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-subtle px-[11px] py-[7px]">
+                <span className="text-[11.5px] font-semibold text-ink-secondary">{groupTitle}</span>
                 <div className="flex items-center gap-2">
-                  <span className="tool-perm-count">
+                  <span className="text-[11px] font-semibold text-ink-muted tabular-nums">
                     {groupEnabledCount}/{items.length}
                   </span>
                   <button
                     type="button"
-                    className="tool-perm-mini-btn"
+                    className="h-[22px] rounded-[6px] px-[7px] text-[11px] font-[550] text-ink-secondary hover:enabled:bg-surface hover:enabled:text-ink-primary"
                     disabled={groupEnabledCount === items.length}
                     onClick={() => selectGroup(items)}
                   >
@@ -128,7 +129,7 @@ export function ToolPermissionGroups({
                   </button>
                   <button
                     type="button"
-                    className="tool-perm-mini-btn"
+                    className="h-[22px] rounded-[6px] px-[7px] text-[11px] font-[550] text-ink-secondary hover:enabled:bg-surface hover:enabled:text-ink-primary"
                     disabled={groupEnabledCount === 0}
                     onClick={() => clearGroup(items)}
                   >
@@ -137,38 +138,36 @@ export function ToolPermissionGroups({
                 </div>
               </div>
 
-              <div className="tool-perm-list">
+              <div className="grid grid-cols-2 max-sm:grid-cols-1">
                 {items.map((name) => {
                   const meta = toolMetaByName.get(name);
                   const checked = enabledSet.has(name);
                   return (
                     <label
                       key={name}
-                      className="tool-perm-row"
+                      className="flex cursor-pointer items-center justify-between gap-2.5 border-b border-border px-[11px] py-2 odd:border-r odd:border-border hover:bg-[color-mix(in_srgb,var(--bg-subtle)_55%,transparent)] max-sm:odd:border-r-0"
                       title={meta?.description}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                          <span className="text-[12.5px] font-medium text-ink-primary">
                             {meta?.label ?? name}
                           </span>
-                          <code className="truncate text-[11px] text-[var(--ink-muted)]">
+                          <code className="truncate text-[11px] text-ink-muted">
                             {name}
                           </code>
                         </div>
                         {meta?.description && (
-                          <div className="truncate text-[11.5px] text-[var(--ink-muted)]">
+                          <div className="truncate text-[11.5px] text-ink-muted">
                             {meta.description}
                           </div>
                         )}
                       </div>
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        className="toggle-switch"
+                      <Switch
+                        className="shrink-0"
                         aria-label={meta?.label ?? name}
                         checked={checked}
-                        onChange={() => toggleTool(name)}
+                        onCheckedChange={() => toggleTool(name)}
                       />
                     </label>
                   );

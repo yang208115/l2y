@@ -135,20 +135,21 @@ export function WorkbenchLauncher({
   }
 
   return (
-    <div className="wb-launcher">
-      <div className="wb-launcher-inner">
-        <div className="wb-launcher-search-row">
+    <div className="flex-1 overflow-y-auto overscroll-contain px-7 pt-[46px] pb-7">
+      <div className="mx-auto w-full max-w-[470px]">
+        <div className="flex items-center gap-1.5">
           <form
-            className="wb-launcher-search"
+            className="flex h-9 min-w-0 flex-1 items-center gap-[9px] rounded-full border-[1.5px] border-[var(--wb-border-strong)] bg-[var(--wb-surface)] px-3.5 transition-[border-color,box-shadow] duration-140 ease-in-out focus-within:border-[var(--wb-focus-blue)] focus-within:shadow-[0_0_0_1px_color-mix(in_srgb,var(--wb-focus-blue)_30%,transparent)]"
             onSubmit={(e) => {
               e.preventDefault();
               handleSubmit();
             }}
           >
-            <Search size={15} className="wb-launcher-search-icon" aria-hidden="true" />
+            <Search size={15} className="shrink-0 text-[var(--wb-muted)]" aria-hidden="true" />
             <input
               ref={inputRef}
               type="text"
+              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--wb-ink)] outline-none placeholder:text-[var(--wb-muted)]"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search tools or files"
@@ -156,7 +157,7 @@ export function WorkbenchLauncher({
             />
           </form>
 
-          <div className="wb-launcher-more-wrap" ref={menuRef}>
+          <div className="relative shrink-0" ref={menuRef}>
             <button
               type="button"
               className="wb-icon-btn"
@@ -168,11 +169,14 @@ export function WorkbenchLauncher({
               <MoreVertical size={15} />
             </button>
             {menuOpen && (
-              <div className="wb-dropdown-menu" role="menu">
+              <div
+                className="absolute end-0 top-[calc(100%+6px)] z-30 flex min-w-[196px] flex-col gap-0.5 rounded-[10px] border border-[var(--wb-border-strong)] bg-[var(--wb-surface)] p-[5px] shadow-[var(--shadow-composer)]"
+                role="menu"
+              >
                 <button
                   type="button"
                   role="menuitem"
-                  className="wb-dropdown-item"
+                  className="inline-flex h-[31px] w-full items-center justify-start gap-2 rounded-[7px] px-2.5 text-[12.5px] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
                   onClick={() => {
                     setMenuOpen(false);
                     onBindWorkspace();
@@ -186,37 +190,49 @@ export function WorkbenchLauncher({
           </div>
         </div>
 
-        <nav className="wb-launcher-list" aria-label="Workbench tools">
+        <nav className="mt-3.5 flex flex-col gap-0.5 ps-1.5 pe-8" aria-label="Workbench tools">
           {builtinItems.map((item) => (
             <button
               key={item.kind}
               type="button"
-              className="wb-launcher-item"
+              className="group inline-flex h-[34px] w-full items-center justify-start gap-[11px] rounded-[8px] px-2.5 text-[13px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
               onClick={() => onSelectTool(item.kind)}
             >
-              <ToolIcon icon={item.icon} size={16} className="wb-launcher-item-icon" />
+              <ToolIcon
+                icon={item.icon}
+                size={16}
+                className="shrink-0 text-[var(--wb-muted)] group-hover:text-[var(--wb-ink)]"
+              />
               <span className="flex-1 text-left">{item.label}</span>
               {item.kind === 'artifacts' && artifactCount > 0 && (
-                <span className="wb-launcher-badge shrink-0">{artifactCount}</span>
+                <span className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--wb-elevated)] px-[5px] text-[11px] font-semibold tabular-nums text-[var(--wb-ink-secondary)]">
+                  {artifactCount}
+                </span>
               )}
             </button>
           ))}
 
           {pluginItems.length > 0 && (
-            <div className="wb-launcher-files">
-              <div className="wb-launcher-section-label">Plugins</div>
+            <div className="mt-2.5 flex flex-col gap-0.5 border-t border-[var(--wb-border)] pt-2.5">
+              <div className="px-2.5 pt-0.5 pb-1 text-[11px] font-semibold text-[var(--wb-muted)]">
+                Plugins
+              </div>
               {pluginItems.map((item) => (
                 <button
                   key={item.kind}
                   type="button"
-                  className="wb-launcher-item"
+                  className="group inline-flex h-[34px] w-full items-center justify-start gap-[11px] rounded-[8px] px-2.5 text-[13px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
                   title={item.description}
                   onClick={() => onSelectTool(item.kind)}
                 >
-                  <ToolIcon icon={item.icon} size={16} className="wb-launcher-item-icon" />
+                  <ToolIcon
+                    icon={item.icon}
+                    size={16}
+                    className="shrink-0 text-[var(--wb-muted)] group-hover:text-[var(--wb-ink)]"
+                  />
                   <span className="flex-1 truncate text-left">{item.label}</span>
                   {item.pluginMeta && (
-                    <span className="wb-launcher-file-path shrink-0">
+                    <span className="ms-auto max-w-[55%] shrink-0 font-mono text-[11px] text-[var(--wb-muted)]">
                       {item.pluginMeta.pluginName}
                     </span>
                   )}
@@ -226,18 +242,22 @@ export function WorkbenchLauncher({
           )}
 
           {matchedFiles.length > 0 && (
-            <div className="wb-launcher-files">
-              <div className="wb-launcher-section-label">Files</div>
+            <div className="mt-2.5 flex flex-col gap-0.5 border-t border-[var(--wb-border)] pt-2.5">
+              <div className="px-2.5 pt-0.5 pb-1 text-[11px] font-semibold text-[var(--wb-muted)]">
+                Files
+              </div>
               {matchedFiles.map((file) => (
                 <button
                   key={file.path}
                   type="button"
-                  className="wb-launcher-item"
+                  className="group inline-flex h-[34px] w-full items-center justify-start gap-[11px] rounded-[8px] px-2.5 text-[13px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
                   onClick={() => onOpenFile(file.path)}
                 >
                   <FileTypeIcon name={file.name} size={15} />
                   <span className="truncate text-left">{file.name}</span>
-                  <span className="wb-launcher-file-path truncate">{file.path}</span>
+                  <span className="ms-auto max-w-[55%] truncate font-mono text-[11px] text-[var(--wb-muted)]">
+                    {file.path}
+                  </span>
                 </button>
               ))}
             </div>

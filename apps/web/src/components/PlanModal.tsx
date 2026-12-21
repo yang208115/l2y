@@ -43,15 +43,15 @@ export function PlanExitBar({
   const hasPlan = plan.trim().length > 0;
 
   return (
-    <div className="plan-exit-bar">
-      <span className="plan-exit-badge">
+    <div className="my-1.5 mb-3 inline-flex flex-wrap items-center gap-2 rounded-[10px] border border-border bg-subtle py-[5px] pr-[7px] pl-2.5 text-[12.5px] text-ink-secondary">
+      <span className="inline-flex items-center gap-1.5 font-[550] text-ink-primary [&_svg]:shrink-0 [&_svg]:text-agy">
         <CheckCircle2 size={14} aria-hidden="true" />
         <span>退出计划模式</span>
       </span>
       {hasPlan ? (
         <button
           type="button"
-          className="plan-exit-view-btn"
+          className="inline-flex items-center gap-[5px] rounded-[7px] border border-border-strong bg-surface px-2.5 py-[3px] text-[12px] font-[550] text-brand-ink transition-colors duration-150 hover:border-brand hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
           title={title ? `查看计划：${title}` : '查看完整计划'}
           onClick={onOpenPlan}
         >
@@ -59,16 +59,16 @@ export function PlanExitBar({
           <span>点击查看计划</span>
         </button>
       ) : (
-        <span className="plan-exit-empty">暂无计划内容</span>
+        <span className="text-[12px] text-ink-muted">暂无计划内容</span>
       )}
       {translating && (
-        <span className="plan-exit-badge-sub" role="status">
+        <span className="inline-flex items-center gap-1 rounded-full bg-subtle px-[7px] py-0.5 text-[11px] font-medium text-ink-muted" role="status">
           <Loader2 size={12} className="spin" aria-hidden="true" />
           <span>翻译中...</span>
         </span>
       )}
       {!translating && translatedPlan && (
-        <span className="plan-exit-badge-sub" data-done="true">
+        <span className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-[7px] py-0.5 text-[11px] font-medium text-brand-ink" data-done="true">
           <Languages size={12} aria-hidden="true" />
           <span>已译</span>
         </span>
@@ -157,9 +157,13 @@ export function PlanModal({
   }
 
   const headerActions = (
-    <div className="plan-modal-actions">
+    <div className="flex flex-wrap items-center gap-2">
       {translatedPlan && (
-        <div className="trace-mode-group" role="group" aria-label="计划显示语言">
+        <div
+          className="inline-flex items-center rounded-[7px] border border-border bg-subtle p-0.5"
+          role="group"
+          aria-label="计划显示语言"
+        >
           {(
             [
               ['translated', '译文'],
@@ -170,7 +174,7 @@ export function PlanModal({
             <button
               key={value}
               type="button"
-              className="trace-mode-btn"
+              className="rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium text-ink-muted transition-colors duration-150 aria-pressed:bg-surface aria-pressed:text-ink-primary aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
               aria-pressed={effectiveMode === value}
               onClick={() => {
                 userPickedModeRef.current = true;
@@ -223,17 +227,20 @@ export function PlanModal({
       onClose={onClose}
       headerExtra={headerActions}
     >
-      <div className="plan-modal-body">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-1 pr-1 pb-6">
         {combinedError && (
-          <div role="alert" className="trace-error mb-3">
+          <div
+            role="alert"
+            className="mb-3 rounded-[7px] bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-2.5 py-1.5 text-[12px] text-danger"
+          >
             {combinedError}
           </div>
         )}
 
         {effectiveMode === 'bilingual' && translatedPlan ? (
-          <div className="plan-modal-bilingual">
-            <div className="plan-modal-pane">
-              <div className="plan-modal-pane-label">译文</div>
+          <div className="grid grid-cols-1 gap-4 min-[820px]:grid-cols-2 min-[820px]:items-start">
+            <div className="min-w-0 rounded-[10px] border border-border bg-surface px-3.5 py-3">
+              <div className="mb-2 border-b border-border pb-1.5 text-[11.5px] font-semibold text-ink-muted">译文</div>
               <MarkdownContent
                 content={translatedPlan}
                 dark={dark}
@@ -241,8 +248,8 @@ export function PlanModal({
                 onPreviewLocalFile={onPreviewLocalFile}
               />
             </div>
-            <div className="plan-modal-pane">
-              <div className="plan-modal-pane-label">原文</div>
+            <div className="min-w-0 rounded-[10px] border border-border bg-surface px-3.5 py-3">
+              <div className="mb-2 border-b border-border pb-1.5 text-[11.5px] font-semibold text-ink-muted">原文</div>
               <MarkdownContent
                 content={plan}
                 dark={dark}

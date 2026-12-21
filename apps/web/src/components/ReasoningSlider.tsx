@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { ChevronRight, RotateCcw, Zap } from 'lucide-react';
 import { REASONING_SLIDER_STOPS, reasoningEffortLabel } from '../reasoning.js';
+import { cn } from '@/lib/utils';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 export interface ReasoningStop {
   value: string;
@@ -40,28 +42,7 @@ export function ReasoningSlider({
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: globalThis.PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
 
   const stopCount = stops.length;
   const maxIndex = Math.max(1, stopCount - 1);
@@ -148,13 +129,40 @@ export function ReasoningSlider({
   const ratio = activeIndex >= 0 ? (stopCount <= 1 ? 1 : activeIndex / maxIndex) : 0;
 
   return (
-    <div ref={wrapRef} className="reasoning-popover-wrap">
-      {open && (
-        <div className="reasoning-popover" role="dialog" aria-label="Reasoning effort">
-          <div className="reasoning-popover-header">
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            className={cn(
+              'inline-flex h-7 items-center gap-[5px] rounded-[7px] px-[9px] text-[12px] font-medium text-ink-secondary transition-[background-color,color] duration-150',
+              'hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary',
+              Boolean(effort) && effort !== 'ultra' && 'bg-[color-mix(in_srgb,#0a84ff_14%,transparent)] text-[light-dark(#0066cc,#58a6ff)] hover:bg-[color-mix(in_srgb,#0a84ff_14%,transparent)]',
+              effort === 'ultra' && 'bg-[color-mix(in_srgb,#8b5cf6_16%,transparent)] text-[light-dark(#6d28d9,#b18bff)] hover:bg-[color-mix(in_srgb,#8b5cf6_16%,transparent)]',
+            )}
+            data-active={Boolean(effort)}
+            data-ultra={effort === 'ultra'}
+            disabled={disabled}
+            title="Reasoning effort"
+          />
+        }
+      >
+        <Zap size={13} />
+        <span>{displayLabel}</span>
+      </PopoverTrigger>
+
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={10}
+        aria-label="Reasoning effort"
+        className="w-auto gap-0 rounded-none border-0 bg-transparent p-0 text-ink-primary shadow-none ring-0"
+      >
+        <div className="flex w-[280px] flex-col gap-3 rounded-[18px] border border-[light-dark(rgba(43,35,25,0.12),rgba(255,255,255,0.1))] bg-[light-dark(#fffdf9,#252422)] px-3.5 pt-3 pb-3.5 shadow-l2y-dialog">
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
-              className="reasoning-icon-btn"
+              className="size-[30px] shrink-0 rounded-[9px] text-ink-muted hover:bg-subtle hover:text-ink-primary"
               title={`Fastest (${stops[0]?.label ?? 'Low'})`}
               aria-label="Set lowest reasoning effort"
               disabled={disabled || saving || stopCount === 0}
@@ -163,17 +171,22 @@ export function ReasoningSlider({
               <Zap size={16} />
             </button>
 
-            <div className="reasoning-popover-center">
+            <div className="flex min-w-0 flex-1 flex-col items-center gap-px text-center">
               <div
-                className="reasoning-popover-title"
-                data-default={!displayValue}
-                data-ultra={isUltra}
+                className={cn(
+                  'text-[15px] leading-[1.25] font-[650]',
+                  !displayValue
+                    ? 'text-ink-primary'
+                    : isUltra
+                      ? 'text-[light-dark(#7c3aed,#9d6bff)]'
+                      : 'text-[light-dark(#007aff,#52a8ff)]',
+                )}
               >
                 {displayLabel}
               </div>
               <button
                 type="button"
-                className="reasoning-model-btn"
+                className="inline-flex max-w-full items-center gap-0.5 rounded-[6px] px-1.5 py-px text-[12.5px] text-ink-secondary hover:bg-subtle hover:text-ink-primary"
                 onClick={() => {
                   setOpen(false);
                   onOpenModelSettings();
@@ -193,7 +206,7 @@ export function ReasoningSlider({
 
             <button
               type="button"
-              className="reasoning-icon-btn"
+              className="size-[30px] shrink-0 rounded-[9px] text-ink-muted hover:bg-subtle hover:text-ink-primary"
               title="Reset to Default"
               aria-label="Reset reasoning effort to Default"
               disabled={disabled || saving || !displayValue}
@@ -205,7 +218,7 @@ export function ReasoningSlider({
 
           <div
             ref={trackRef}
-            className="reasoning-track"
+            className="relative h-9 cursor-pointer touch-none overflow-hidden rounded-full bg-[light-dark(#ebe5da,#3e3c38)] select-none"
             role="slider"
             tabIndex={0}
             aria-label="Reasoning effort"
@@ -221,16 +234,20 @@ export function ReasoningSlider({
           >
             {activeIndex >= 0 && (
               <div
-                className="reasoning-track-fill"
-                data-ultra={isUltra}
+                className={cn(
+                  'pointer-events-none absolute inset-y-0 left-0 overflow-hidden rounded-full transition-[width] duration-[80ms] ease-linear',
+                  isUltra
+                    ? 'bg-[linear-gradient(90deg,#0a74ff_0%,#5856f5_48%,#a66bff_100%)]'
+                    : 'bg-[#0a84ff]',
+                )}
                 style={{ width: `calc(36px + (100% - 36px) * ${ratio})` }}
               >
                 {isUltra && (
-                  <div className="reasoning-stars" aria-hidden="true">
+                  <div className="pointer-events-none absolute inset-0" aria-hidden="true">
                     {ULTRA_STARS.map((star, idx) => (
                       <span
                         key={idx}
-                        className="reasoning-star"
+                        className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/88 shadow-[0_0_6px_rgba(255,255,255,0.9)]"
                         style={{ left: star.left, top: star.top, width: star.size, height: star.size }}
                       />
                     ))}
@@ -245,9 +262,13 @@ export function ReasoningSlider({
                 return (
                   <span
                     key={stop.value}
-                    className="reasoning-dot"
-                    data-filled={activeIndex >= 0 && idx < activeIndex}
-                    data-hidden={idx === activeIndex}
+                    className={cn(
+                      'pointer-events-none absolute top-1/2 size-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full',
+                      activeIndex >= 0 && idx < activeIndex
+                        ? 'bg-white/58'
+                        : 'bg-[light-dark(rgba(43,35,25,0.28),rgba(255,255,255,0.34))]',
+                      idx === activeIndex && 'opacity-0',
+                    )}
                     style={{ left: `calc(18px + (100% - 36px) * ${posRatio})` }}
                     title={stop.label}
                   />
@@ -256,28 +277,13 @@ export function ReasoningSlider({
 
             {activeIndex >= 0 && (
               <span
-                className="reasoning-thumb"
+                className="pointer-events-none absolute top-0.5 size-8 -translate-x-1/2 rounded-full bg-white shadow-[0_2px_8px_rgba(0,0,0,0.28)] transition-[left] duration-[80ms] ease-linear"
                 style={{ left: `calc(18px + (100% - 36px) * ${ratio})` }}
               />
             )}
           </div>
         </div>
-      )}
-
-      <button
-        type="button"
-        className="reasoning-chip"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        data-active={Boolean(effort)}
-        data-ultra={effort === 'ultra'}
-        disabled={disabled}
-        title="Reasoning effort"
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <Zap size={13} />
-        <span>{displayLabel}</span>
-      </button>
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }

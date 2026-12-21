@@ -96,7 +96,7 @@ export function AuthAndModelsSection({
       {status.loginState === 'pending' && (
         <div
           role="status"
-          className="flex flex-col gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2.5 text-[12.5px]"
+          className="flex flex-col gap-2 rounded-lg border border-warn-border bg-warn-soft px-3 py-2.5 text-[12.5px]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>
@@ -219,8 +219,8 @@ export function AuthAndModelsSection({
           )}
 
           {status.authMode !== 'codex' && (
-            <div className="flex flex-col items-start gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2.5">
-              <p className="text-[12.5px] leading-relaxed text-[var(--ink-primary)]">
+            <div className="flex flex-col items-start gap-2 rounded-lg border border-warn-border bg-warn-soft px-3 py-2.5">
+              <p className="text-[12.5px] leading-relaxed text-ink-primary">
                 当前账号使用旧版 Sign in with ChatGPT 凭据（不支持 <code>wham/usage</code>{' '}
                 查用量、Codex 联网搜索及图片生成）。升级为 Codex 订阅授权后即可全部解锁。
               </p>
@@ -241,8 +241,8 @@ export function AuthAndModelsSection({
           )}
 
           {!status.sharingEnabled ? (
-            <div className="flex flex-col items-start gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2.5">
-              <p className="text-[12.5px] text-[var(--ink-primary)]">
+            <div className="flex flex-col items-start gap-2 rounded-lg border border-warn-border bg-warn-soft px-3 py-2.5">
+              <p className="text-[12.5px] text-ink-primary">
                 已验证 ChatGPT 身份，但尚未授予订阅额度调用权限。
               </p>
               <button
@@ -348,19 +348,20 @@ export function AuthAndModelsSection({
               </div>
 
               {models.length > 0 && (
-                <div className="provider-test-box mt-1">
+                <div className="mt-1 flex flex-col gap-2 rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                    <span className="text-[12px] font-medium text-ink-secondary">
                       可用订阅模型 ({models.length})
                     </span>
-                    <div className="memory-search-bar !h-7 w-full sm:w-52">
-                      <Search size={12} className="shrink-0 text-[var(--ink-muted)]" />
+                    <div className="flex h-7 w-full items-center gap-2 rounded-[9px] border border-border-strong bg-canvas px-2.5 sm:w-52">
+                      <Search size={12} className="shrink-0 text-ink-muted" />
                       <input
                         type="search"
                         aria-label="筛选 ChatGPT 模型"
                         placeholder="筛选模型..."
                         value={modelQuery}
                         onChange={(e) => onChangeModelQuery(e.target.value)}
+                        className="!m-0 min-w-0 flex-1 !border-0 !bg-transparent !p-0 text-[13px] text-ink-primary focus:outline-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none"
                       />
                       {modelQuery && (
                         <button
@@ -374,7 +375,7 @@ export function AuthAndModelsSection({
                       )}
                     </div>
                   </div>
-                  <div className="provider-model-list">
+                  <div className="max-h-[210px] divide-y divide-border overflow-y-auto rounded-[8px] border border-border bg-surface">
                     {filteredModels.length === 0 ? (
                       <p className="muted py-2 text-center text-[12px]">
                         没有匹配「{modelQuery}」的模型
@@ -383,16 +384,16 @@ export function AuthAndModelsSection({
                       filteredModels.map((model) => {
                         const copied = copiedSlug === model.slug;
                         return (
-                          <div key={model.slug} className="provider-model-row">
+                          <div key={model.slug} className="flex items-center justify-between gap-2.5 px-2.5 py-1.5">
                             <button
                               type="button"
                               className="min-w-0 flex-1 justify-start text-left"
                               onClick={() => onSelectModelSlug(model.slug)}
                             >
-                              <span className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
+                              <span className="truncate text-[12.5px] font-medium text-ink-primary">
                                 {model.displayName}
                               </span>
-                              <code className="truncate text-[11px] text-[var(--ink-muted)]">
+                              <code className="truncate text-[11px] text-ink-muted">
                                 {model.slug}
                               </code>
                             </button>
@@ -426,7 +427,7 @@ export function AuthAndModelsSection({
             </button>
             <button
               type="button"
-              className="btn-secondary text-[var(--danger)]"
+              className="btn-secondary text-danger"
               disabled={busy}
               onClick={onLogout}
             >
