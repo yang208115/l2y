@@ -23,6 +23,17 @@ export class RoomEventBus {
     };
   }
 
+  listenerCount(roomId?: string): number {
+    if (roomId !== undefined) {
+      return this.listeners.get(roomId)?.size ?? 0;
+    }
+    let total = 0;
+    for (const set of this.listeners.values()) {
+      total += set.size;
+    }
+    return total;
+  }
+
   emit(roomId: string, event: RoomStreamEvent): void {
     const set = this.listeners.get(roomId);
     if (!set) return;
