@@ -479,7 +479,7 @@ export class CodexAdapter implements AgentAdapter {
           cwd: ctx.workspacePath,
           model,
           threadId: ctx.externalSessionId,
-          prompt: buildNativeSideQuestionPrompt(ctx.question, ctx.liveDraftText),
+          prompt: buildNativeSideQuestionPrompt(ctx.question, ctx.liveDraftText, ctx.priorTurns),
           onDelta: (delta) => {
             streamedFromSample = true;
             ctx.onDelta(delta);
@@ -509,9 +509,28 @@ export class CodexAdapter implements AgentAdapter {
     const cancel = () => (stopping ??= child ? terminate(child) : Promise.resolve());
     ctx.signal.addEventListener('abort', cancel, { once: true });
 
+    let streamedAnswer = '';
+    let hadToolSinceLastText = false;
     const stream = new CodexStream((event) => {
-      if (event.type === 'text_delta') {
-        ctx.onDelta(event.delta);
+      if (event.type === 'reasoning_delta') {
+        ctx.onReasoningDelta?.(event.delta);
+      } else if (event.type === 'tool_start') {
+        if (streamedAnswer.trim().length > 0) {
+          hadToolSinceLastText = true;
+        }
+        ctx.onToolActivity?.(event.toolName);
+      } else if (event.type === 'tool_end') {
+        ctx.onToolActivity?.(undefined);
+      } else if (event.type === 'text_delta') {
+        let chunk = event.delta;
+        if ((event.newSegment || hadToolSinceLastText) && streamedAnswer.trim().length > 0) {
+          if (!streamedAnswer.endsWith('\n\n') && !chunk.startsWith('\n')) {
+            chunk = streamedAnswer.endsWith('\n') ? `\n${chunk}` : `\n\n${chunk}`;
+          }
+        }
+        hadToolSinceLastText = false;
+        streamedAnswer += chunk;
+        ctx.onDelta(chunk);
       }
     });
 
@@ -520,7 +539,12 @@ export class CodexAdapter implements AgentAdapter {
       if (ctx.signal.aborted) {
         throw new Error('Codex side question cancelled');
       }
-      const prompt = buildSideQuestionPrompt(ctx.question, ctx.history, ctx.liveDraftText);
+      const prompt = buildSideQuestionPrompt(
+        ctx.question,
+        ctx.history,
+        ctx.liveDraftText,
+        ctx.priorTurns,
+      );
       const args = buildCodexEphemeralBtwArgs(ctx.workspacePath, output, prompt, inGitRepo);
       if (model) args.splice(1, 0, '--model', model);
       // Intentionally omit L2Y_* hook variables so ephemeral /btw never triggers Web tool approvals.
@@ -556,9 +580,13 @@ export class CodexAdapter implements AgentAdapter {
       }
       if (!stream.text && fs.existsSync(output)) {
         stream.text = stripCodexDirectives(fs.readFileSync(output, 'utf8')).trim();
-        if (stream.text) ctx.onDelta(stream.text);
+        if (stream.text) {
+          streamedAnswer += stream.text;
+          ctx.onDelta(stream.text);
+        }
       }
-      return stream.text;
+      ctx.onToolActivity?.(undefined);
+      return streamedAnswer || stream.text;
     } finally {
       try {
         if (child) {

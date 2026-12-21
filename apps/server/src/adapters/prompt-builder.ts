@@ -8,6 +8,7 @@ import type {
   HandoffContentReference,
   ResolvedHandoffContext,
   RoomCollaborationContext,
+  SideQuestionPriorTurn,
 } from './types.js';
 
 export const EXCERPT_BYTES = 8 * 1024;
@@ -266,9 +267,9 @@ function formatRoomHistoryBlock(
 }
 
 export const BTW_SYSTEM_INSTRUCTION =
-  'You are answering an ephemeral side question (/btw) while the user may have a main task in progress. Answer concisely and directly from the existing conversation and codebase context. Do NOT modify files, do NOT run mutating commands, and do NOT emit trailing @peer handoff directives.';
+  'You are answering an ephemeral side question (/btw) in a read-only side panel while the user may have a main task in progress. Answer concisely and directly in a single complete turn using the conversation context, the live main-task progress snapshot, and (only if needed) built-in read-only file inspection tools such as read_file. NEVER call terminal/shell execution tools (such as run_command or bash), NEVER spawn subagents or workflows, NEVER modify/create/delete files, and NEVER emit trailing @peer handoff directives.';
 
-const MAX_BTW_LIVE_DRAFT_CHARS = 4000;
+const MAX_BTW_LIVE_DRAFT_CHARS = 6500;
 
 function formatLiveDraftBlock(liveDraftText?: string): string {
   const trimmed = liveDraftText?.trim();
@@ -279,17 +280,36 @@ function formatLiveDraftBlock(liveDraftText?: string): string {
   return `[Main task currently in progress (excerpt)]\n${excerpt}\n[End of main task excerpt]`;
 }
 
+function formatPriorSideTurnsBlock(priorTurns?: readonly SideQuestionPriorTurn[]): string {
+  if (!priorTurns || priorTurns.length === 0) return '';
+  const lines: string[] = ['[Previous side-question turns in this thread]'];
+  for (const turn of priorTurns.slice(-10)) {
+    const q = turn.question.trim();
+    const a = turn.answer.trim();
+    if (!q) continue;
+    lines.push(`User: ${q}`);
+    if (a) {
+      lines.push(`Assistant (@${turn.agent}): ${a.slice(0, 6000)}`);
+    }
+  }
+  lines.push('[End of previous side-question turns]');
+  return lines.length > 2 ? lines.join('\n') : '';
+}
+
 export function buildSideQuestionPrompt(
   question: string,
   history: readonly ChatMessage[],
   liveDraftText?: string,
+  priorTurns?: readonly SideQuestionPriorTurn[],
 ): string {
   const historyBlock = formatRoomHistoryBlock(history);
   const draftBlock = formatLiveDraftBlock(liveDraftText);
+  const priorBlock = formatPriorSideTurnsBlock(priorTurns);
   return [
     BTW_SYSTEM_INSTRUCTION,
     historyBlock,
     draftBlock,
+    priorBlock,
     `[Side Question (/btw) — answer concisely without modifying files or interrupting the main task]\n${question.trim()}`,
   ]
     .filter(Boolean)
@@ -299,11 +319,14 @@ export function buildSideQuestionPrompt(
 export function buildNativeSideQuestionPrompt(
   question: string,
   liveDraftText?: string,
+  priorTurns?: readonly SideQuestionPriorTurn[],
 ): string {
   const draftBlock = formatLiveDraftBlock(liveDraftText);
+  const priorBlock = formatPriorSideTurnsBlock(priorTurns);
   return [
     BTW_SYSTEM_INSTRUCTION,
     draftBlock,
+    priorBlock,
     `Side question: ${question.trim()}`,
   ]
     .filter(Boolean)

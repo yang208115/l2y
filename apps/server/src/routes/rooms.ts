@@ -188,13 +188,22 @@ export function createRoomRoutes(
     }
   });
 
+  app.get('/:id/btw', (c) => {
+    const roomId = c.req.param('id');
+    if (!repos.rooms.getById(roomId)) return c.json({ error: 'Room not found' }, 404);
+    return c.json({
+      btw: hub.getBtwState(roomId),
+      btwThreads: hub.listBtwThreads(roomId),
+    });
+  });
+
   app.post('/:id/btw', async (c) => {
     const roomId = c.req.param('id');
     const body = await c.req.json();
     const parsed = AskBtwInputSchema.parse(body);
     try {
       const btw = hub.askBtw(roomId, parsed);
-      return c.json({ btw }, 201);
+      return c.json({ btw, btwThreads: hub.listBtwThreads(roomId) }, 201);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       const status = msg.includes('Room not found') ? 404 : 400;
@@ -205,8 +214,38 @@ export function createRoomRoutes(
   app.post('/:id/btw/cancel', (c) => {
     const roomId = c.req.param('id');
     if (!repos.rooms.getById(roomId)) return c.json({ error: 'Room not found' }, 404);
-    const btw = hub.cancelBtw(roomId);
+    const threadId = c.req.query('threadId')?.trim() || undefined;
+    const btw = hub.cancelBtw(roomId, threadId);
     return c.json({ btw });
+  });
+
+  app.post('/:id/btw/:threadId/cancel', (c) => {
+    const roomId = c.req.param('id');
+    const threadId = c.req.param('threadId');
+    if (!repos.rooms.getById(roomId)) return c.json({ error: 'Room not found' }, 404);
+    const btw = hub.cancelBtw(roomId, threadId);
+    return c.json({ btw });
+  });
+
+  app.post('/:id/btw/:threadId/promote', (c) => {
+    const roomId = c.req.param('id');
+    const threadId = c.req.param('threadId');
+    try {
+      const room = hub.promoteBtw(roomId, threadId);
+      return c.json({ room }, 201);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const status = msg.includes('not found') ? 404 : msg.includes('running') ? 409 : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.delete('/:id/btw/:threadId', (c) => {
+    const roomId = c.req.param('id');
+    const threadId = c.req.param('threadId');
+    if (!repos.rooms.getById(roomId)) return c.json({ error: 'Room not found' }, 404);
+    hub.dismissBtw(roomId, threadId);
+    return c.json({ ok: true });
   });
 
   app.delete('/:id/btw', (c) => {
@@ -509,6 +548,7 @@ export function createRoomRoutes(
         draft: hub.getDraft(roomId),
         queuedMessages: repos.queuedMessages.listByRoom(roomId),
         btw: hub.getBtwState(roomId),
+        btwThreads: hub.listBtwThreads(roomId),
       });
 
       sendEvent('room_event', { type: 'room_updated', room });

@@ -440,6 +440,8 @@ export class AcpClient {
   private commandsReceived = false;
   private commandsResolve?: () => void;
   private commandsPromise: Promise<void>;
+  private deniedPermissionTools: string[] = [];
+  private receivedTextAfterDeny = false;
 
   constructor(
     private readonly ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
@@ -649,10 +651,37 @@ export class AcpClient {
       await this.applyConfiguredOptions(this.sessionId);
 
       const promptText = forked ? options.nativePrompt : options.fallbackPrompt;
+      this.deniedPermissionTools = [];
+      this.receivedTextAfterDeny = false;
       await this.call('session/prompt', {
         sessionId: this.sessionId,
         prompt: [{ type: 'text', text: promptText }],
       });
+
+      // If the agent attempted a permission-gated tool (e.g. run_command or edit_file),
+      // auto-denial causes agy --acp to terminate the turn right after its pre-tool teaser
+      // with zero post-deny message chunks. Recover automatically in the same forked session.
+      if (
+        !this.cancelled
+        && this.deniedPermissionTools.length > 0
+        && !this.receivedTextAfterDeny
+      ) {
+        const blockedTools = [...new Set(this.deniedPermissionTools)].join(', ');
+        this.deniedPermissionTools = [];
+        this.receivedTextAfterDeny = false;
+        if (this.reply.trim() && !this.lastTextMessageId) {
+          this.lastTextMessageId = '__btw_pre_recovery__';
+        }
+        await this.call('session/prompt', {
+          sessionId: this.sessionId,
+          prompt: [
+            {
+              type: 'text',
+              text: `[System notice: Tool call (${blockedTools}) was blocked because /btw Side Questions run in strict no-shell, read-only mode. Do NOT call run_command, write_file, edit_file, or subagents. Now complete your full answer to the user's side question directly using the conversation context, live main-task snapshot, or read_file only.]`,
+            },
+          ],
+        });
+      }
 
       if (this.cancelled) throw new Error('ACP side question cancelled');
       return this.reply;
@@ -981,6 +1010,9 @@ export class AcpClient {
       case 'agent_message_chunk': {
         const { text } = object(update.content);
         if (typeof text === 'string' && text) {
+          if (this.deniedPermissionTools.length > 0) {
+            this.receivedTextAfterDeny = true;
+          }
           const messageId = firstString(update.messageId);
           const newSegment = Boolean(
             messageId && this.lastTextMessageId && messageId !== this.lastTextMessageId,
@@ -1121,7 +1153,13 @@ export class AcpClient {
             args.TargetFile, args.file_path, location, tool.title, toolName),
           payload: { toolCall: tool, options, mode: this.mode },
         });
-        if (!signal.aborted) selected = optionId(options, approved);
+        if (!signal.aborted) {
+          selected = optionId(options, approved);
+          if (!approved) {
+            this.deniedPermissionTools.push(toolName);
+            this.receivedTextAfterDeny = false;
+          }
+        }
       }
     } catch {
       // A failed approval must still release the peer's pending RPC.

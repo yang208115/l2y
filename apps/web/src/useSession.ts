@@ -70,6 +70,7 @@ export function useSession(
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const [pausedHandoffs, setPausedHandoffs] = useState<PausedHandoff[]>([]);
   const [btw, setBtw] = useState<BtwState | null>(null);
+  const [btwThreads, setBtwThreads] = useState<BtwState[]>([]);
   const [streaming, setStreaming] = useState<StreamingDraft | null>(null);
   const [translationStatuses, setTranslationStatuses] = useState<Record<string, TranslationStatusEntry>>({});
   const [lastOutcome, setLastOutcome] = useState<SessionOutcome | null>(null);
@@ -124,6 +125,7 @@ export function useSession(
     setTranslationStatuses({});
     setPausedHandoffs([]);
     setBtw(null);
+    setBtwThreads([]);
     generationRef.current += 1;
     if (!id) {
       setQueuedMessages([]);
@@ -189,6 +191,7 @@ export function useSession(
           syncLiveSpeed(null, Date.now());
         }
         setBtw(evt.btw ?? null);
+        setBtwThreads(evt.btwThreads ?? (evt.btw ? [evt.btw] : []));
         if (evt.queuedMessages) {
           setQueuedMessages(evt.queuedMessages);
         }
@@ -236,6 +239,7 @@ export function useSession(
         setStreaming(evt.draft);
       } else if (evt.type === 'btw_updated') {
         setBtw(evt.btw);
+        setBtwThreads(evt.btwThreads ?? (evt.btw ? [evt.btw] : []));
       } else if (evt.type === 'agent_event' || evt.type === 'task_updated') {
         const now = Date.now();
         if (evt.type === 'agent_event') {
@@ -361,6 +365,7 @@ export function useSession(
     queuedMessages,
     pausedHandoffs,
     btw,
+    btwThreads,
     refreshPausedHandoffs,
     streaming,
     translationStatuses,

@@ -31,6 +31,7 @@ import type {
   AskQuestionPromptSchema,
   BtwStateSchema,
   BtwStatusSchema,
+  BtwTurnSchema,
   ChatMessageSchema,
   CompileSyncPromptInputSchema,
   CompileSyncPromptResultSchema,
@@ -268,6 +269,7 @@ export type UpdateAgyConfigInput = z.infer<typeof UpdateAgyConfigInputSchema>;
 export type UpdateCodexConfigInput = z.infer<typeof UpdateCodexConfigInputSchema>;
 export type AgentEvent = z.infer<typeof AgentEventSchema>;
 export type BtwStatus = z.infer<typeof BtwStatusSchema>;
+export type BtwTurn = z.infer<typeof BtwTurnSchema>;
 export type BtwState = z.infer<typeof BtwStateSchema>;
 export type AskBtwInput = z.infer<typeof AskBtwInputSchema>;
 export type RoomStreamEvent = z.infer<typeof RoomStreamEventSchema>;

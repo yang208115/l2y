@@ -362,6 +362,23 @@ export class AgyAcpAdapter implements AgentAdapter {
       throw new Error('ACP side question cancelled');
     }
     const targetCwd = this.resolveProbeCwd(ctx.workspacePath);
+    let streamedAnswer = '';
+    let hadToolSinceLastText = false;
+    const activeTools = new Map<string, string>();
+
+    const formatSideToolLabel = (toolName: string, input: unknown): string => {
+      const obj = input && typeof input === 'object' && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : {};
+      const rawTarget = [obj.Path, obj.path, obj.TargetFile, obj.file_path, obj.query, obj.pattern]
+        .find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+      if (rawTarget) {
+        const shortTarget = rawTarget.trim().split(/[\\/]/).pop() || rawTarget.trim();
+        return `${toolName}: ${shortTarget.slice(0, 40)}`;
+      }
+      return toolName;
+    };
+
     const client = new AcpClient(
       {
         task: {
@@ -377,8 +394,29 @@ export class AgyAcpAdapter implements AgentAdapter {
           startedAt: Date.now(),
         },
         emit: (event) => {
-          if (event.type === 'text_delta') {
-            ctx.onDelta(event.delta);
+          if (event.type === 'reasoning_delta') {
+            ctx.onReasoningDelta?.(event.delta);
+          } else if (event.type === 'tool_start') {
+            const label = formatSideToolLabel(event.toolName, event.input);
+            activeTools.set(event.toolCallId || event.toolName, label);
+            if (streamedAnswer.trim().length > 0) {
+              hadToolSinceLastText = true;
+            }
+            ctx.onToolActivity?.(label);
+          } else if (event.type === 'tool_end') {
+            activeTools.delete(event.toolCallId || event.toolName);
+            const remaining = [...activeTools.values()].at(-1);
+            ctx.onToolActivity?.(remaining);
+          } else if (event.type === 'text_delta') {
+            let chunk = event.delta;
+            if ((event.newSegment || hadToolSinceLastText) && streamedAnswer.trim().length > 0) {
+              if (!streamedAnswer.endsWith('\n\n') && !chunk.startsWith('\n')) {
+                chunk = streamedAnswer.endsWith('\n') ? `\n${chunk}` : `\n\n${chunk}`;
+              }
+            }
+            hadToolSinceLastText = false;
+            streamedAnswer += chunk;
+            ctx.onDelta(chunk);
           }
         },
         // Side questions must never mutate workspace or prompt for tool approvals.
@@ -396,12 +434,23 @@ export class AgyAcpAdapter implements AgentAdapter {
     const abort = () => { void client.cancel(); };
     ctx.signal.addEventListener('abort', abort, { once: true });
     try {
-      return await client.runSideQuestion({
+      const rawReply = await client.runSideQuestion({
         cwd: targetCwd,
         externalSessionId: ctx.externalSessionId,
-        nativePrompt: buildNativeSideQuestionPrompt(ctx.question, ctx.liveDraftText),
-        fallbackPrompt: buildSideQuestionPrompt(ctx.question, ctx.history, ctx.liveDraftText),
+        nativePrompt: buildNativeSideQuestionPrompt(
+          ctx.question,
+          ctx.liveDraftText,
+          ctx.priorTurns,
+        ),
+        fallbackPrompt: buildSideQuestionPrompt(
+          ctx.question,
+          ctx.history,
+          ctx.liveDraftText,
+          ctx.priorTurns,
+        ),
       });
+      ctx.onToolActivity?.(undefined);
+      return streamedAnswer || rawReply;
     } finally {
       ctx.signal.removeEventListener('abort', abort);
     }

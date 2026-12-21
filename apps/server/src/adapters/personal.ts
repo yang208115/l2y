@@ -1513,6 +1513,17 @@ export class PersonalAgentAdapter implements AgentAdapter {
         content: `[Main task currently in progress (excerpt)]\n${draftExcerpt.slice(-4000)}`,
       });
     }
+    if (ctx.priorTurns?.length) {
+      for (const prior of ctx.priorTurns.slice(-10)) {
+        const q = prior.question.trim();
+        const a = prior.answer.trim();
+        if (!q) continue;
+        messages.push({ role: 'user', content: q });
+        if (a) {
+          messages.push({ role: 'assistant', content: a });
+        }
+      }
+    }
     messages.push({ role: 'user', content: ctx.question.trim() });
 
     const isSiwc = persona?.provider === 'chatgpt-oauth';
@@ -1536,7 +1547,9 @@ export class PersonalAgentAdapter implements AgentAdapter {
       if (signal.aborted || part.type === 'abort') {
         throw new Error('Side question cancelled');
       }
-      if (part.type === 'text-delta' && part.text) {
+      if (part.type === 'reasoning-delta' && part.text) {
+        ctx.onReasoningDelta?.(part.text);
+      } else if (part.type === 'text-delta' && part.text) {
         answer += part.text;
         ctx.onDelta(part.text);
       } else if (part.type === 'error') {

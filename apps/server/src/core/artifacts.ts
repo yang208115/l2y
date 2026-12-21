@@ -338,6 +338,35 @@ export class ArtifactStore {
     return artifact;
   }
 
+  /** Copy attachments once per source ID while the destination room is being initialized. */
+  copyForNewRoom(sourceRoomId: string, roomId: string, ids: string[]): Map<string, string> {
+    const copies = new Map<string, string>();
+    const roomDir = path.join(this.config.artifactsDir, roomId);
+    for (const sourceId of new Set(ids)) {
+      const source = this.repo.getById(sourceId);
+      if (!source || source.roomId !== sourceRoomId) {
+        throw new Error('原会话中的附件不可用，无法转为独立会话。');
+      }
+      const id = crypto.randomUUID();
+      const filePath = path.join(roomDir, id + path.extname(source.filePath));
+      if (!copies.size) fs.mkdirSync(roomDir, { recursive: true });
+      fs.copyFileSync(source.filePath, filePath, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+      this.repo.create({
+        ...source,
+        id,
+        roomId,
+        taskId: source.taskId === 'user-upload' ? 'user-upload' : 'btw-import',
+        filePath,
+      });
+      copies.set(sourceId, id);
+    }
+    return copies;
+  }
+
+  discardNewRoomFiles(roomId: string): void {
+    fs.rmSync(path.join(this.config.artifactsDir, roomId), { recursive: true, force: true });
+  }
+
   readBuffer(artifact: Artifact, maxBytes?: number): Buffer | undefined {
     if (!fs.existsSync(artifact.filePath)) {
       return undefined;

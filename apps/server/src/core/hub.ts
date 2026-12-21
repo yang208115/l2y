@@ -21,8 +21,10 @@ import type {
   Artifact,
   AskBtwInput,
   BtwState,
+  BtwTurn,
   CustomAgent,
   MessageSegment,
+  Persona,
   QueuedMessage,
   Room,
   StreamingDraft,
@@ -251,7 +253,10 @@ interface PendingExternalWake {
 
 export class RoomHub {
   private readonly runningTasks = new Map<string, RunningTaskHandle>();
-  private readonly roomBtwStates = new Map<string, { state: BtwState; controller?: AbortController }>();
+  private readonly roomBtwThreads = new Map<
+    string,
+    Map<string, { state: BtwState; controller?: AbortController }>
+  >();
   private readonly activeRoomIds = new Set<string>();
   private readonly dispatchedHandoffs = new Set<string>();
   private readonly suppressAutoDrainRooms = new Set<string>();
@@ -271,6 +276,15 @@ export class RoomHub {
     private readonly safetyGuard?: SafetyGuardService,
   ) {
     this.continuations = new Continuations(repos);
+  }
+
+  private resolveRoomPersona(room: Room): Persona | undefined {
+    const defaultPersonaId = this.repos.settings.get('defaultPersonaId') ?? 'default-personal';
+    return (
+      this.repos.personas.getById(room.defaultPersonaId)
+      ?? this.repos.personas.getById(defaultPersonaId)
+      ?? this.repos.personas.list()[0]
+    );
   }
 
   private readonly continuations: Continuations;
@@ -396,41 +410,314 @@ export class RoomHub {
     }
   }
 
-  getBtwState(roomId: string): BtwState | null {
-    return this.roomBtwStates.get(roomId)?.state ?? null;
+  listBtwThreads(roomId: string): BtwState[] {
+    const threads = this.roomBtwThreads.get(roomId);
+    if (!threads) return [];
+    return [...threads.values()].map((entry) => entry.state);
   }
 
-  cancelBtw(roomId: string): BtwState | null {
-    const entry = this.roomBtwStates.get(roomId);
+  getBtwState(roomId: string, threadId?: string): BtwState | null {
+    const threads = this.roomBtwThreads.get(roomId);
+    if (!threads || threads.size === 0) return null;
+    if (threadId) {
+      return threads.get(threadId)?.state ?? null;
+    }
+    let latest: BtwState | null = null;
+    for (const entry of threads.values()) {
+      latest = entry.state;
+    }
+    return latest;
+  }
+
+  private emitBtwUpdated(roomId: string, threadId?: string): void {
+    const btwThreads = this.listBtwThreads(roomId);
+    const btw =
+      (threadId ? btwThreads.find((t) => t.id === threadId) : undefined)
+      ?? btwThreads.at(-1)
+      ?? null;
+    this.bus.emit(roomId, {
+      type: 'btw_updated',
+      roomId,
+      btw,
+      btwThreads,
+      ...(threadId ? { threadId } : {}),
+    });
+  }
+
+  private static summarizeBtwTitle(raw: string): string {
+    const collapsed = raw
+      .replace(/^@(?:personal|codex|agy)\s+/i, '')
+      .replace(/^\/btw\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!collapsed) return 'Side Question';
+    return collapsed.length > 36 ? `${collapsed.slice(0, 36)}…` : collapsed;
+  }
+
+  private static summarizeBtwAnchorExcerpt(raw: string): string {
+    const collapsed = raw
+      .replace(/^@[a-z0-9_-]+\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!collapsed) return '';
+    return collapsed.length > 32 ? `${collapsed.slice(0, 32)}…` : collapsed;
+  }
+
+  private static formatLiveTaskSnapshot(
+    activeHandle: RunningTaskHandle | undefined,
+    history: readonly ChatMessage[],
+  ): string | undefined {
+    const draft = activeHandle?.draft;
+    if (!activeHandle || !draft) return undefined;
+
+    const task = activeHandle.ctx.task;
+    const flushedTaskMessages = history
+      .filter((m) => m.taskId === task.id && m.content.trim().length > 0)
+      .map((m) => m.content.trim());
+    const steps = draft.steps ?? [];
+    const toolCalls = draft.toolCalls ?? [];
+    const content = draft.content.trim();
+    const reasoning = draft.reasoning.trim();
+    const statusDetail = draft.statusDetail?.trim();
+
+    const hasStructuredExtras =
+      flushedTaskMessages.length > 0
+      || steps.length > 0
+      || toolCalls.length > 0
+      || Boolean(statusDetail)
+      || Boolean(content && reasoning);
+
+    if (!hasStructuredExtras) {
+      return content || reasoning || undefined;
+    }
+
+    const elapsedSec = Math.max(1, Math.round((Date.now() - task.startedAt) / 1000));
+    const sections: string[] = [
+      `Active agent: @${task.agent} (status: ${draft.status}${statusDetail ? ` — ${statusDetail}` : ''}, elapsed: ${elapsedSec}s)`,
+    ];
+
+    if (steps.length > 0) {
+      const doneCount = steps.filter((s) => s.status === 'done').length;
+      const stepLines = steps.map((s) => `  - [${s.status}] ${s.title}`);
+      sections.push(`Checklist progress (${doneCount}/${steps.length}):\n${stepLines.join('\n')}`);
+    }
+
+    if (toolCalls.length > 0) {
+      const recentTools = toolCalls.slice(-8).map((tc) => {
+        const summary = tc.outputSummary?.trim()
+          ? ` -> ${tc.outputSummary.trim().slice(0, 180)}`
+          : '';
+        return `  - [${tc.status}] ${tc.toolName}${tc.inputSummary ? ` (${tc.inputSummary.slice(0, 100)})` : ''}${summary}`;
+      });
+      sections.push(`Recent tool activity (${toolCalls.length} total):\n${recentTools.join('\n')}`);
+    }
+
+    if (flushedTaskMessages.length > 0) {
+      const recentCheckpoints = flushedTaskMessages.slice(-4).join('\n---\n').slice(-2800);
+      sections.push(`Progress updates emitted so far in this active turn:\n${recentCheckpoints}`);
+    }
+
+    if (content) {
+      sections.push(`Current streaming text:\n${content.slice(-1800)}`);
+    }
+    if (reasoning) {
+      sections.push(`Current live reasoning:\n${reasoning.slice(-1800)}`);
+    }
+
+    return sections.join('\n\n');
+  }
+
+  cancelBtw(roomId: string, threadId?: string): BtwState | null {
+    const threads = this.roomBtwThreads.get(roomId);
+    if (!threads || threads.size === 0) return null;
+    let entry: { state: BtwState; controller?: AbortController } | undefined;
+    if (threadId) {
+      entry = threads.get(threadId);
+    } else {
+      const all = [...threads.values()];
+      entry = [...all].reverse().find((item) => item.state.status === 'running') ?? all.at(-1);
+    }
     if (!entry) return null;
     if (entry.state.status === 'running') {
       entry.controller?.abort();
       entry.controller = undefined;
+      const now = Date.now();
+      const turns = entry.state.turns.map((turn, idx, arr) =>
+        idx === arr.length - 1 && turn.status === 'running'
+          ? { ...turn, status: 'cancelled' as const, activeToolLabel: undefined, finishedAt: now }
+          : turn,
+      );
       entry.state = {
         ...entry.state,
         status: 'cancelled',
-        finishedAt: Date.now(),
+        activeToolLabel: undefined,
+        finishedAt: now,
+        turns,
       };
-      this.bus.emit(roomId, {
-        type: 'btw_updated',
-        roomId,
-        btw: entry.state,
-      });
+      this.emitBtwUpdated(roomId, entry.state.id);
     }
     return entry.state;
   }
 
-  dismissBtw(roomId: string): void {
-    const entry = this.roomBtwStates.get(roomId);
-    if (entry) {
-      entry.controller?.abort();
-      this.roomBtwStates.delete(roomId);
+  dismissBtw(roomId: string, threadId?: string): void {
+    const threads = this.roomBtwThreads.get(roomId);
+    if (threads) {
+      if (threadId) {
+        const entry = threads.get(threadId);
+        if (entry) {
+          entry.controller?.abort();
+          threads.delete(threadId);
+        }
+        if (threads.size === 0) {
+          this.roomBtwThreads.delete(roomId);
+        }
+        this.emitBtwUpdated(roomId, threadId);
+        return;
+      }
+      for (const entry of threads.values()) {
+        entry.controller?.abort();
+      }
+      this.roomBtwThreads.delete(roomId);
     }
     this.bus.emit(roomId, {
       type: 'btw_updated',
       roomId,
       btw: null,
+      btwThreads: [],
     });
+  }
+
+  promoteBtw(roomId: string, threadId: string): Room {
+    const room = this.repos.rooms.getById(roomId);
+    if (!room) {
+      throw new Error(`Room not found: ${roomId}`);
+    }
+    const threads = this.roomBtwThreads.get(roomId);
+    const entry = threads?.get(threadId);
+    if (!entry) {
+      throw new Error(`Side question not found: ${threadId}`);
+    }
+    if (entry.state.status === 'running') {
+      throw new Error('Cannot promote while side question is running.');
+    }
+
+    const defaultPersonaId = this.repos.settings.get('defaultPersonaId') ?? 'default-personal';
+    let initializingRoomId: string | undefined;
+    let newRoom: Room;
+    try {
+      newRoom = this.repos.rooms.create(
+        {
+          title: entry.state.title || 'Side Question',
+          workspacePath: room.workspacePath,
+          defaultPersonaId: room.defaultPersonaId,
+          participants: room.participants,
+          approvalMode: room.approvalMode,
+        },
+        defaultPersonaId,
+        room.approvalMode,
+        (id) => {
+          initializingRoomId = id;
+          this.copyBtwHistory(room, id, entry.state);
+        },
+      );
+    } catch (error) {
+      // SQLite rolls back the room and messages, but not the copied files.
+      if (initializingRoomId) this.artifacts.discardNewRoomFiles(initializingRoomId);
+      throw error;
+    }
+    this.dismissBtw(roomId, threadId);
+    return newRoom;
+  }
+
+  private copyBtwHistory(room: Room, newRoomId: string, state: BtwState): void {
+    const roomId = room.id;
+    const persona = this.resolveRoomPersona(room);
+    const allRoomMessages = this.repos.messages.listByRoom(roomId, 500);
+    let cutoffIdx = -1;
+    if (state.anchorMessageId) {
+      const anchorIdx = allRoomMessages.findIndex((m) => m.id === state.anchorMessageId);
+      if (anchorIdx >= 0) {
+        cutoffIdx = anchorIdx;
+        // Include completed replies belonging to the anchored turn that existed before the side question started
+        for (let i = anchorIdx + 1; i < allRoomMessages.length; i++) {
+          const m = allRoomMessages[i];
+          if (m.senderType === 'user' || m.senderType === 'external') break;
+          if (m.createdAt <= state.startedAt) {
+            cutoffIdx = i;
+          }
+        }
+      }
+    }
+    if (cutoffIdx < 0) {
+      for (let i = 0; i < allRoomMessages.length; i++) {
+        if (allRoomMessages[i].createdAt <= state.startedAt) {
+          cutoffIdx = i;
+        }
+      }
+    }
+
+    const contextMessages = cutoffIdx >= 0 ? allRoomMessages.slice(0, cutoffIdx + 1) : [];
+    const copiedIds = this.artifacts.copyForNewRoom(
+      roomId,
+      newRoomId,
+      contextMessages.flatMap((msg) => msg.artifactIds),
+    );
+    for (const msg of contextMessages) {
+      this.repos.messages.create({
+        roomId: newRoomId,
+        senderType: msg.senderType,
+        senderName: msg.senderName,
+        targetAgent: msg.targetAgent,
+        content: msg.content,
+        reasoning: msg.reasoning,
+        ...(msg.reasoningTranslated ? { reasoningTranslated: msg.reasoningTranslated } : {}),
+        reasoningDurationMs: msg.reasoningDurationMs,
+        toolCalls: msg.toolCalls,
+        segments: msg.segments,
+        questions: msg.questions,
+        artifactIds: msg.artifactIds.map((id) => copiedIds.get(id)!),
+        createdAt: msg.createdAt,
+      });
+    }
+
+    for (const turn of state.turns) {
+      this.repos.messages.create({
+        roomId: newRoomId,
+        senderType: 'user',
+        senderName: '主人',
+        targetAgent: turn.agent,
+        content: turn.question,
+        artifactIds: [],
+        createdAt: turn.startedAt,
+      });
+      const answerBody = turn.answer.trim() || (turn.error ? `回答失败：${turn.error}` : '');
+      if (answerBody || turn.reasoning?.trim()) {
+        const senderName =
+          turn.agent === 'personal' ? (persona?.name || 'Personal Agent') : turn.agent;
+        const segments: MessageSegment[] = [];
+        if (turn.reasoning?.trim()) {
+          segments.push({
+            type: 'reasoning',
+            content: turn.reasoning,
+            durationMs: turn.reasoningDurationMs ?? 0,
+          });
+        }
+        if (answerBody) {
+          segments.push({ type: 'text', content: answerBody });
+        }
+        this.repos.messages.create({
+          roomId: newRoomId,
+          senderType: turn.agent,
+          senderName,
+          content: answerBody,
+          reasoning: turn.reasoning,
+          reasoningDurationMs: turn.reasoningDurationMs,
+          ...(segments.length > 0 ? { segments } : {}),
+          artifactIds: [],
+          createdAt: turn.finishedAt ?? Date.now(),
+        });
+      }
+    }
   }
 
   askBtw(roomId: string, input: AskBtwInput): BtwState {
@@ -457,31 +744,116 @@ export class RoomHub {
       throw new Error(`Agent "${targetAgent}" does not support /btw side questions.`);
     }
 
-    const prev = this.roomBtwStates.get(roomId);
-    if (prev?.state.status === 'running') {
-      prev.controller?.abort();
+    let roomThreads = this.roomBtwThreads.get(roomId);
+    if (!roomThreads) {
+      roomThreads = new Map();
+      this.roomBtwThreads.set(roomId, roomThreads);
     }
-
-    const controller = new AbortController();
-    const state: BtwState = {
-      id: crypto.randomUUID(),
-      roomId,
-      agent: targetAgent,
-      question,
-      answer: '',
-      status: 'running',
-      startedAt: Date.now(),
-    };
-    const entry: { state: BtwState; controller?: AbortController } = { state, controller };
-    this.roomBtwStates.set(roomId, entry);
-    this.bus.emit(roomId, {
-      type: 'btw_updated',
-      roomId,
-      btw: state,
-    });
 
     const activeTaskId = this.getActiveTaskId(roomId);
     const activeHandle = activeTaskId ? this.runningTasks.get(activeTaskId) : undefined;
+    const history = this.repos.messages.listByRoom(roomId, 40);
+
+    let anchorUserMsg: ChatMessage | undefined;
+    if (activeHandle?.ctx.triggerMessageId) {
+      anchorUserMsg =
+        history.find((m) => m.id === activeHandle.ctx.triggerMessageId)
+        ?? this.repos.messages.getById(activeHandle.ctx.triggerMessageId);
+    }
+    if (!anchorUserMsg) {
+      for (let i = history.length - 1; i >= 0; i--) {
+        if (history[i].senderType === 'user') {
+          anchorUserMsg = history[i];
+          break;
+        }
+      }
+    }
+    const anchorExcerpt = anchorUserMsg
+      ? RoomHub.summarizeBtwAnchorExcerpt(anchorUserMsg.content)
+      : '';
+    const anchorMeta =
+      anchorUserMsg && anchorExcerpt
+        ? {
+            anchorMessageId: anchorUserMsg.id,
+            anchorExcerpt,
+            startedDuringTask: Boolean(activeHandle),
+          }
+        : {};
+
+    const now = Date.now();
+    const controller = new AbortController();
+    const turnId = crypto.randomUUID();
+    const existingEntry = input.threadId ? roomThreads.get(input.threadId) : undefined;
+
+    let priorTurns: Array<{ agent: AgentKind; question: string; answer: string }> = [];
+    let state: BtwState;
+    let entry: { state: BtwState; controller?: AbortController };
+
+    if (existingEntry) {
+      if (existingEntry.state.status === 'running') {
+        existingEntry.controller?.abort();
+      }
+      const settledTurns = existingEntry.state.turns.map((t) =>
+        t.status === 'running'
+          ? { ...t, status: 'cancelled' as const, finishedAt: now }
+          : t,
+      );
+      priorTurns = settledTurns
+        .filter((t) => t.question.trim() && t.answer.trim())
+        .map((t) => ({ agent: t.agent, question: t.question, answer: t.answer }));
+      const turn: BtwTurn = {
+        id: turnId,
+        agent: targetAgent,
+        question,
+        answer: '',
+        status: 'running',
+        startedAt: now,
+      };
+      state = {
+        ...existingEntry.state,
+        agent: targetAgent,
+        question,
+        answer: '',
+        reasoning: undefined,
+        reasoningDurationMs: undefined,
+        activeToolLabel: undefined,
+        error: undefined,
+        status: 'running',
+        finishedAt: undefined,
+        turns: [...settledTurns, turn],
+      };
+      existingEntry.state = state;
+      existingEntry.controller = controller;
+      entry = existingEntry;
+    } else {
+      const threadId = input.threadId?.trim() || crypto.randomUUID();
+      const turn: BtwTurn = {
+        id: turnId,
+        agent: targetAgent,
+        question,
+        answer: '',
+        status: 'running',
+        ...anchorMeta,
+        startedAt: now,
+      };
+      state = {
+        id: threadId,
+        roomId,
+        title: RoomHub.summarizeBtwTitle(question),
+        agent: targetAgent,
+        question,
+        answer: '',
+        status: 'running',
+        ...anchorMeta,
+        turns: [turn],
+        startedAt: now,
+      };
+      entry = { state, controller };
+      roomThreads.set(threadId, entry);
+    }
+
+    this.emitBtwUpdated(roomId, state.id);
+
     const activeBoundSession =
       activeHandle && activeHandle.ctx.task.agent === targetAgent
         ? (this.repos.tasks.getById(activeHandle.ctx.task.id)?.externalSessionId
@@ -491,17 +863,41 @@ export class RoomHub {
       activeBoundSession
       ?? this.repos.tasks.getLatestExternalSessionId(roomId, targetAgent, normalizedWorkspace);
 
-    const liveDraft = activeHandle?.draft;
-    const liveDraftText = liveDraft
-      ? (liveDraft.content.trim() || liveDraft.reasoning.trim() || undefined)
-      : undefined;
+    const liveDraftText = RoomHub.formatLiveTaskSnapshot(activeHandle, history);
 
-    const history = this.repos.messages.listByRoom(roomId, 40);
     const defaultPersonaId = this.repos.settings.get('defaultPersonaId') ?? 'default-personal';
     const persona =
       this.repos.personas.getById(room.defaultPersonaId)
       ?? this.repos.personas.getById(defaultPersonaId)
       ?? this.repos.personas.list()[0];
+
+    let reasoningStartedAt: number | undefined;
+    let textStarted = false;
+
+    const updateTurn = (
+      current: { state: BtwState; controller?: AbortController },
+      patch: Partial<BtwTurn>,
+    ): void => {
+      const turns = current.state.turns.map((t) =>
+        t.id === turnId ? { ...t, ...patch } : t,
+      );
+      const updatedTurn = turns.find((t) => t.id === turnId);
+      current.state = {
+        ...current.state,
+        ...(updatedTurn
+          ? {
+              answer: updatedTurn.answer,
+              reasoning: updatedTurn.reasoning,
+              reasoningDurationMs: updatedTurn.reasoningDurationMs,
+              activeToolLabel: updatedTurn.activeToolLabel,
+              status: updatedTurn.status,
+              error: updatedTurn.error,
+              finishedAt: updatedTurn.finishedAt,
+            }
+          : {}),
+        turns,
+      };
+    };
 
     void adapter
       .askSideQuestion({
@@ -511,75 +907,121 @@ export class RoomHub {
         externalSessionId,
         persona,
         history,
+        ...(priorTurns.length > 0 ? { priorTurns } : {}),
         liveDraftText,
         signal: controller.signal,
-        onDelta: (delta) => {
-          const current = this.roomBtwStates.get(roomId);
-          if (!current || current.state.id !== state.id || controller.signal.aborted) return;
-          current.state = {
-            ...current.state,
-            answer: current.state.answer + delta,
-          };
-          this.bus.emit(roomId, {
-            type: 'btw_updated',
-            roomId,
-            btw: current.state,
+        onReasoningDelta: (delta) => {
+          const current = this.roomBtwThreads.get(roomId)?.get(state.id);
+          if (!current || controller.signal.aborted) return;
+          const activeTurn = current.state.turns.find((t) => t.id === turnId);
+          if (!activeTurn || activeTurn.status !== 'running') return;
+          const ts = Date.now();
+          reasoningStartedAt ??= ts;
+          const nextReasoning = (activeTurn.reasoning ?? '') + delta;
+          const nextDuration = !textStarted
+            ? Math.max(100, ts - reasoningStartedAt)
+            : activeTurn.reasoningDurationMs;
+          updateTurn(current, {
+            reasoning: nextReasoning,
+            ...(nextDuration !== undefined ? { reasoningDurationMs: nextDuration } : {}),
           });
+          this.emitBtwUpdated(roomId, state.id);
+        },
+        onToolActivity: (label) => {
+          const current = this.roomBtwThreads.get(roomId)?.get(state.id);
+          if (!current || controller.signal.aborted) return;
+          const activeTurn = current.state.turns.find((t) => t.id === turnId);
+          if (!activeTurn || activeTurn.status !== 'running') return;
+          if (activeTurn.activeToolLabel === label) return;
+          updateTurn(current, { activeToolLabel: label });
+          this.emitBtwUpdated(roomId, state.id);
+        },
+        onDelta: (delta) => {
+          const current = this.roomBtwThreads.get(roomId)?.get(state.id);
+          if (!current || controller.signal.aborted) return;
+          const activeTurn = current.state.turns.find((t) => t.id === turnId);
+          if (!activeTurn || activeTurn.status !== 'running') return;
+          let frozenDuration = activeTurn.reasoningDurationMs;
+          if (!textStarted) {
+            textStarted = true;
+            if (reasoningStartedAt !== undefined) {
+              frozenDuration = Math.max(100, Date.now() - reasoningStartedAt);
+            }
+          }
+          updateTurn(current, {
+            answer: activeTurn.answer + delta,
+            ...(frozenDuration !== undefined ? { reasoningDurationMs: frozenDuration } : {}),
+          });
+          this.emitBtwUpdated(roomId, state.id);
         },
       })
       .then((finalText) => {
-        const current = this.roomBtwStates.get(roomId);
-        if (!current || current.state.id !== state.id) return;
-        current.controller = undefined;
+        const current = this.roomBtwThreads.get(roomId)?.get(state.id);
+        if (!current) return;
+        const activeTurn = current.state.turns.find((t) => t.id === turnId);
+        if (!activeTurn) return;
+        if (current.controller === controller) {
+          current.controller = undefined;
+        }
+        const finishedAt = Date.now();
+        const finalDuration =
+          !textStarted && reasoningStartedAt !== undefined
+            ? Math.max(100, finishedAt - reasoningStartedAt)
+            : activeTurn.reasoningDurationMs;
         if (controller.signal.aborted) {
-          if (current.state.status === 'running') {
-            current.state = {
-              ...current.state,
+          if (activeTurn.status === 'running') {
+            updateTurn(current, {
               status: 'cancelled',
-              finishedAt: Date.now(),
-            };
-            this.bus.emit(roomId, { type: 'btw_updated', roomId, btw: current.state });
+              activeToolLabel: undefined,
+              finishedAt,
+              ...(finalDuration !== undefined ? { reasoningDurationMs: finalDuration } : {}),
+            });
+            this.emitBtwUpdated(roomId, state.id);
           }
           return;
         }
-        current.state = {
-          ...current.state,
-          answer: finalText || current.state.answer,
+        updateTurn(current, {
+          answer: finalText || activeTurn.answer,
           status: 'completed',
-          finishedAt: Date.now(),
-        };
-        this.bus.emit(roomId, {
-          type: 'btw_updated',
-          roomId,
-          btw: current.state,
+          activeToolLabel: undefined,
+          finishedAt,
+          ...(finalDuration !== undefined ? { reasoningDurationMs: finalDuration } : {}),
         });
+        this.emitBtwUpdated(roomId, state.id);
       })
       .catch((error) => {
-        const current = this.roomBtwStates.get(roomId);
-        if (!current || current.state.id !== state.id) return;
-        current.controller = undefined;
+        const current = this.roomBtwThreads.get(roomId)?.get(state.id);
+        if (!current) return;
+        const activeTurn = current.state.turns.find((t) => t.id === turnId);
+        if (!activeTurn) return;
+        if (current.controller === controller) {
+          current.controller = undefined;
+        }
+        const finishedAt = Date.now();
+        const finalDuration =
+          !textStarted && reasoningStartedAt !== undefined
+            ? Math.max(100, finishedAt - reasoningStartedAt)
+            : activeTurn.reasoningDurationMs;
         if (controller.signal.aborted) {
-          if (current.state.status === 'running') {
-            current.state = {
-              ...current.state,
+          if (activeTurn.status === 'running') {
+            updateTurn(current, {
               status: 'cancelled',
-              finishedAt: Date.now(),
-            };
-            this.bus.emit(roomId, { type: 'btw_updated', roomId, btw: current.state });
+              activeToolLabel: undefined,
+              finishedAt,
+              ...(finalDuration !== undefined ? { reasoningDurationMs: finalDuration } : {}),
+            });
+            this.emitBtwUpdated(roomId, state.id);
           }
           return;
         }
-        current.state = {
-          ...current.state,
+        updateTurn(current, {
           status: 'failed',
+          activeToolLabel: undefined,
           error: formatTaskError(error),
-          finishedAt: Date.now(),
-        };
-        this.bus.emit(roomId, {
-          type: 'btw_updated',
-          roomId,
-          btw: current.state,
+          finishedAt,
+          ...(finalDuration !== undefined ? { reasoningDurationMs: finalDuration } : {}),
         });
+        this.emitBtwUpdated(roomId, state.id);
       });
 
     return state;
@@ -620,8 +1062,13 @@ export class RoomHub {
   }
 
   hasActiveTasks(): boolean {
-    return this.activeRoomIds.size > 0 || this.runningTasks.size > 0
-      || [...this.roomBtwStates.values()].some(({ state }) => state.status === 'running');
+    return (
+      this.activeRoomIds.size > 0
+      || this.runningTasks.size > 0
+      || [...this.roomBtwThreads.values()].some((threads) =>
+        [...threads.values()].some(({ state }) => state.status === 'running'),
+      )
+    );
   }
 
   isRoomBusy(roomId: string): boolean {

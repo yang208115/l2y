@@ -967,14 +967,39 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
 
 export const BtwStatusSchema = z.enum(['running', 'completed', 'failed', 'cancelled']);
 
-export const BtwStateSchema = z.object({
+export const BtwTurnSchema = z.object({
   id: z.string().min(1),
-  roomId: z.string().min(1),
   agent: AgentKindSchema,
   question: z.string().min(1),
   answer: z.string(),
+  reasoning: z.string().optional(),
+  reasoningDurationMs: z.number().int().nonnegative().optional(),
+  activeToolLabel: z.string().optional(),
   status: BtwStatusSchema,
   error: z.string().optional(),
+  anchorMessageId: z.string().optional(),
+  anchorExcerpt: z.string().optional(),
+  startedDuringTask: z.boolean().optional(),
+  startedAt: z.number().int().nonnegative(),
+  finishedAt: z.number().int().nonnegative().optional(),
+});
+
+export const BtwStateSchema = z.object({
+  id: z.string().min(1),
+  roomId: z.string().min(1),
+  title: z.string().min(1).default('Side Question'),
+  agent: AgentKindSchema,
+  question: z.string().min(1),
+  answer: z.string(),
+  reasoning: z.string().optional(),
+  reasoningDurationMs: z.number().int().nonnegative().optional(),
+  activeToolLabel: z.string().optional(),
+  status: BtwStatusSchema,
+  error: z.string().optional(),
+  anchorMessageId: z.string().optional(),
+  anchorExcerpt: z.string().optional(),
+  startedDuringTask: z.boolean().optional(),
+  turns: z.array(BtwTurnSchema).default([]),
   startedAt: z.number().int().nonnegative(),
   finishedAt: z.number().int().nonnegative().optional(),
 });
@@ -982,6 +1007,7 @@ export const BtwStateSchema = z.object({
 export const AskBtwInputSchema = z.object({
   question: z.string().trim().min(1).max(8000),
   targetAgent: AgentKindSchema.optional(),
+  threadId: z.string().trim().min(1).optional(),
 });
 
 export const RoomStreamEventSchema = z.discriminatedUnion('type', [
@@ -992,12 +1018,15 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
     draft: StreamingDraftSchema.optional(),
     queuedMessages: z.array(QueuedMessageSchema).optional(),
     btw: BtwStateSchema.nullable().optional(),
+    btwThreads: z.array(BtwStateSchema).optional(),
   }),
   z.object({ type: z.literal('room_updated'), room: RoomSchema }),
   z.object({
     type: z.literal('btw_updated'),
     roomId: z.string(),
     btw: BtwStateSchema.nullable(),
+    btwThreads: z.array(BtwStateSchema).optional(),
+    threadId: z.string().optional(),
   }),
   z.object({
     type: z.literal('message_created'),

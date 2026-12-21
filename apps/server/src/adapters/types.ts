@@ -101,6 +101,12 @@ export interface AdapterSteerResult {
   delivery?: Promise<'delivered' | 'not_delivered'>;
 }
 
+export interface SideQuestionPriorTurn {
+  agent: AgentKind;
+  question: string;
+  answer: string;
+}
+
 export interface AdapterSideQuestionContext {
   roomId: string;
   workspacePath: string;
@@ -108,9 +114,12 @@ export interface AdapterSideQuestionContext {
   externalSessionId?: string;
   persona?: Persona;
   history: ChatMessage[];
+  priorTurns?: readonly SideQuestionPriorTurn[];
   liveDraftText?: string;
   signal: AbortSignal;
   onDelta: (delta: string) => void;
+  onReasoningDelta?: (delta: string) => void;
+  onToolActivity?: (label?: string) => void;
 }
 
 export interface AgentAdapter {

@@ -300,17 +300,31 @@ export async function askBtw(roomId: string, input: AskBtwInput): Promise<BtwSta
   return res.btw;
 }
 
-export async function cancelBtw(roomId: string): Promise<BtwState | null> {
-  const res = await requestJson<{ btw: BtwState | null }>(`/api/rooms/${roomId}/btw/cancel`, {
+export async function cancelBtw(roomId: string, threadId?: string): Promise<BtwState | null> {
+  const url = threadId
+    ? `/api/rooms/${roomId}/btw/${encodeURIComponent(threadId)}/cancel`
+    : `/api/rooms/${roomId}/btw/cancel`;
+  const res = await requestJson<{ btw: BtwState | null }>(url, {
     method: 'POST',
   });
   return res.btw;
 }
 
-export async function dismissBtw(roomId: string): Promise<void> {
-  await requestJson<{ ok: boolean }>(`/api/rooms/${roomId}/btw`, {
+export async function dismissBtw(roomId: string, threadId?: string): Promise<void> {
+  const url = threadId
+    ? `/api/rooms/${roomId}/btw/${encodeURIComponent(threadId)}`
+    : `/api/rooms/${roomId}/btw`;
+  await requestJson<{ ok: boolean }>(url, {
     method: 'DELETE',
   });
+}
+
+export async function promoteBtw(roomId: string, threadId: string): Promise<Room> {
+  const res = await requestJson<{ room: Room }>(
+    `/api/rooms/${roomId}/btw/${encodeURIComponent(threadId)}/promote`,
+    { method: 'POST' },
+  );
+  return res.room;
 }
 
 export type EnqueueMessageResult =

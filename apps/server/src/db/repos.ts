@@ -780,6 +780,7 @@ export class RoomRepo {
     input: CreateRoomInput,
     fallbackPersonaId: string,
     fallbackApprovalMode: ApprovalMode = DEFAULT_APPROVAL_MODE,
+    initialize?: (roomId: string) => void,
   ): Room {
     const now = Date.now();
     const id = crypto.randomUUID();
@@ -815,6 +816,7 @@ export class RoomRepo {
       if (workspacePath) {
         new WorkspaceRepo(this.db).upsert(workspacePath, now);
       }
+      initialize?.(id);
     })();
     return this.getById(id)!;
   }

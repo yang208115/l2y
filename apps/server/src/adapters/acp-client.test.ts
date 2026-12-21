@@ -383,6 +383,51 @@ lines.on('line', (line) => {
       update('agent_message_chunk', { content: { type: 'text', text: 'finished' } });
       return send({ id: promptId, result: { stopReason: 'end_turn' } });
     }
+    if (scenario === 'btw-truncated-on-deny') {
+      promptId = id;
+      if (promptCount === 1) {
+        update('agent_message_chunk', {
+          messageId: 'm1',
+          content: { type: 'text', text: '让我只读检查一下实时进度喵~' },
+        });
+        update('tool_call', {
+          toolCallId: 'T_cmd',
+          name: 'run_command',
+          status: 'in_progress',
+          rawInput: { CommandLine: 'ls -la' },
+        });
+        send({
+          id: 'btw-perm-truncate',
+          method: 'session/request_permission',
+          params: {
+            sessionId,
+            toolCall: { toolCallId: 'T_cmd', name: 'run_command', kind: 'execute' },
+            options: [
+              { optionId: 'allow', kind: 'allow_once', name: 'Allow' },
+              { optionId: 'deny', kind: 'reject_once', name: 'Deny' },
+            ],
+          },
+        });
+        return;
+      }
+      update('tool_call', {
+        toolCallId: 'T_read',
+        name: 'read_file',
+        status: 'in_progress',
+        rawInput: { Path: '/tmp/atoms_reduced.json' },
+      });
+      update('tool_call_update', {
+        toolCallId: 'T_read',
+        name: 'read_file',
+        status: 'completed',
+        rawOutput: '85 atoms',
+      });
+      update('agent_message_chunk', {
+        messageId: 'm2',
+        content: { type: 'text', text: '当前已完成 80%（共 85 条原子）喵！' },
+      });
+      return send({ id: promptId, result: { stopReason: 'end_turn' } });
+    }
     if (scenario === 'btw-fork' || scenario === 'btw-fork-err' || scenario === 'btw-no-fork') {
       promptId = id;
       update('agent_message_chunk', { content: { type: 'text', text: 'side ' } });
@@ -546,6 +591,10 @@ lines.on('line', (line) => {
   if (id === 0 && msg.error) {
     unknownReceived = true;
     update('agent_message_chunk', { content: { text: '!' } });
+  }
+  if (id === 'btw-perm-truncate') {
+    // Real agy --acp halts the turn with zero post-deny text chunks when a permission prompt is rejected.
+    return send({ id: promptId, result: { stopReason: 'cancelled' } });
   }
   if (id === 'btw-perm') {
     update('agent_message_chunk', { content: { type: 'text', text: msg.result?.outcome?.optionId || 'none' } });
@@ -1216,6 +1265,33 @@ test('AgyAcpAdapter.askSideQuestion uses session/fork, auto-denies tools, closes
     const promptText = messages.find((m) => m.method === 'session/prompt')?.params.prompt[0].text as string;
     assert.match(promptText, /Check auth flow/);
     assert.match(promptText, /Explain the bug/);
+  }
+
+  // 3. Auto-recovery when a denied permission (e.g. run_command) truncates the turn with zero post-deny chunks
+  {
+    const { ctx, adapter, wire } = setup(t, 'btw-truncated-on-deny');
+    const deltas: string[] = [];
+    const toolLabels: Array<string | undefined> = [];
+    const answer = await adapter.askSideQuestion({
+      roomId: ctx.task.roomId,
+      workspacePath: ctx.task.workspacePath,
+      question: '现在什么进度',
+      externalSessionId: 'main-agy-sid',
+      history: [],
+      signal: new AbortController().signal,
+      onDelta: (d) => deltas.push(d),
+      onToolActivity: (label) => toolLabels.push(label),
+    });
+    assert.equal(
+      answer,
+      '让我只读检查一下实时进度喵~\n\n当前已完成 80%（共 85 条原子）喵！',
+    );
+    assert.equal(deltas.join(''), answer);
+    assert.ok(toolLabels.includes('read_file: atoms_reduced.json'));
+    assert.equal(toolLabels.at(-1), undefined);
+    const promptCalls = wire().filter((m) => m.method === 'session/prompt');
+    assert.equal(promptCalls.length, 2);
+    assert.match(String(promptCalls[1].params.prompt[0].text), /run_command/);
   }
 });
 
