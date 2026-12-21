@@ -1,0 +1,163 @@
+{
+  "apiVersion": 1,
+  "id": "onebot-v11",
+  "name": "OneBot v11 (QQ 适配器)",
+  "version": "0.3.0",
+  "description": "参考 NekroNXT adapter-onebot-11 的完整 QQ 适配器：支持正/反向 WS、心跳/握手/重连、数组段与 CQ 码、引用与合并转发展开、多模态图片、处理中表情反馈、戳一戳/群通知、QQ 平台动作工具与独立控制面板 WebUI。",
+  "runtime": {
+    "entry": "index.mjs",
+    "scope": "global",
+    "capabilities": ["agent", "ws", "http", "network"],
+    "ui": {
+      "entry": "ui/index.html",
+      "title": "QQ 机器人控制台",
+      "description": "连接实况、群与私聊上下文、选群发消息测试、实时活动日志与策略白名单。"
+    },
+    "configSchema": [
+      {
+        "key": "mode",
+        "label": "连接模式",
+        "type": "select",
+        "description": "反向 WS 由 QQ 端主动连接 l2y（推荐）；正向 WS 由 l2y 主动连接 QQ 端。",
+        "default": "reverse_ws",
+        "options": [
+          { "value": "reverse_ws", "label": "反向 WebSocket (/ws/plugins/onebot-v11)" },
+          { "value": "forward_ws", "label": "正向 WebSocket (连接 wsUrl)" }
+        ]
+      },
+      {
+        "key": "wsUrl",
+        "label": "正向 WS 地址",
+        "type": "string",
+        "description": "仅正向 WS 模式下使用，例如 ws://127.0.0.1:3001",
+        "default": "ws://127.0.0.1:3001",
+        "placeholder": "ws://127.0.0.1:3001"
+      },
+      {
+        "key": "accessToken",
+        "label": "Access Token",
+        "type": "secret",
+        "description": "可选。配置后反向 WS 会校验 Bearer 头或 ?access_token=，正向 WS 会附加 Authorization 头。",
+        "placeholder": "与 OneBot 端保持一致"
+      },
+      {
+        "key": "personaId",
+        "label": "使用人设",
+        "type": "persona",
+        "description": "留空则使用 l2y 默认人设及其模型配置。"
+      },
+      {
+        "key": "workspacePath",
+        "label": "工作区目录",
+        "type": "string",
+        "description": "可选。仅当需要读取工作区技能或工具时填写。",
+        "placeholder": "/path/to/workspace"
+      },
+      {
+        "key": "triggerMode",
+        "label": "群聊触发方式",
+        "type": "select",
+        "default": "at_or_private",
+        "options": [
+          { "value": "at_or_private", "label": "私聊全部回复 / 群聊 @ 触发" },
+          { "value": "prefix", "label": "仅指定前缀触发" },
+          { "value": "all", "label": "全部回复" }
+        ]
+      },
+      {
+        "key": "commandPrefix",
+        "label": "触发前缀",
+        "type": "string",
+        "description": "triggerMode 为 prefix 时生效。",
+        "default": "/ai "
+      },
+      {
+        "key": "allowedGroups",
+        "label": "群聊白名单",
+        "type": "string_list",
+        "description": "留空表示不限群号；填写多个请用逗号分隔。"
+      },
+      {
+        "key": "allowedUsers",
+        "label": "私聊白名单",
+        "type": "string_list",
+        "description": "留空表示不限 QQ 号；填写多个请用逗号分隔。"
+      },
+      {
+        "key": "allowedTools",
+        "label": "允许宿主工具",
+        "type": "string_list",
+        "description": "传给脱房 Agent 循环的 l2y 宿主工具白名单（默认拒绝需要人工审批的高危工具）。",
+        "default": ["recall_memory", "remember", "search_personal_archive", "propose_profile_memory", "web_search", "web_fetch"]
+      },
+      {
+        "key": "maxHistoryTurns",
+        "label": "上下文轮数",
+        "type": "number",
+        "description": "每个 QQ 群/私聊独立保留的最近对话轮数（1~50）。",
+        "default": 15
+      },
+      {
+        "key": "replyQuote",
+        "label": "群聊引用原消息",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "passiveGroupContext",
+        "label": "群聊静默沉淀上下文",
+        "type": "boolean",
+        "description": "将群里未触发机器人的普通消息与通知记入上下文，便于 @ 提问时理解前情。",
+        "default": true
+      },
+      {
+        "key": "processingFeedback",
+        "label": "群聊处理中贴表情反馈",
+        "type": "boolean",
+        "description": "收到触发消息时贴 QQ 表情 212，回复完成后自动取消（忽略自身回声）。",
+        "default": true
+      },
+      {
+        "key": "capturePokeEvents",
+        "label": "接收戳一戳事件",
+        "type": "boolean",
+        "description": "有人戳机器人账号时自动触发回应。",
+        "default": true
+      },
+      {
+        "key": "captureGroupNotices",
+        "label": "记录群通知事件",
+        "type": "boolean",
+        "description": "记录入群、退群、禁言、撤回、群文件、精华、表情回应等群通知。",
+        "default": true
+      },
+      {
+        "key": "enablePlatformActions",
+        "label": "启用基础 QQ 动作工具",
+        "type": "boolean",
+        "description": "注入 qq_poke、qq_like、qq_react、qq_send_forward、qq_recall_message、qq_group_sign_in、qq_get_group_members。",
+        "default": true
+      },
+      {
+        "key": "enableAdminActions",
+        "label": "启用群管 QQ 动作工具",
+        "type": "boolean",
+        "description": "默认关闭。开启后注入禁言、踢人、改名片、设精华、群公告、全员禁言、改群名、设头衔与管理员工具。",
+        "default": false
+      },
+      {
+        "key": "enableRawApi",
+        "label": "启用受控 Raw API 工具",
+        "type": "boolean",
+        "description": "默认关闭。开启后允许调用 OneBot 11 API（自动拦截重启、清缓存、改自身资料等危险接口）。",
+        "default": false
+      },
+      {
+        "key": "systemPromptExtra",
+        "label": "追加系统提示词",
+        "type": "string",
+        "default": "你正在通过 QQ 回复消息，请保持表达自然简洁，避免过长排版。"
+      }
+    ]
+  }
+}

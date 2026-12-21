@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>QQ 机器人控制台</title>
+    <link rel="stylesheet" href="./console.css" />
+    <script defer src="./console.js"></script>
+  </head>
+  <body>
+    <div class="console-root">
+      <header class="status-strip" aria-label="QQ 连接状态总览">
+        <div class="status-identity">
+          <span id="conn-dot" class="status-dot" data-state="disconnected" aria-hidden="true"></span>
+          <div class="status-title-group">
+            <div class="status-title-row">
+              <strong id="account-title">未连接 QQ</strong>
+              <span id="conn-badge" class="pill">等待连接</span>
+              <span id="mode-badge" class="pill muted">—</span>
+            </div>
+            <div id="impl-subtitle" class="status-subtitle">等待宿主初始化…</div>
+          </div>
+        </div>
+
+        <dl class="status-metrics" aria-label="运行计数">
+          <div class="metric">
+            <dt>已处理</dt>
+            <dd id="metric-handled">0</dd>
+          </div>
+          <div class="metric">
+            <dt>会话</dt>
+            <dd id="metric-sessions">0</dd>
+          </div>
+          <div class="metric">
+            <dt>报错</dt>
+            <dd id="metric-errors">0</dd>
+          </div>
+        </dl>
+
+        <div class="status-actions">
+          <button type="button" id="toggle-autorefresh" class="btn btn-secondary" aria-pressed="true">
+            自动刷新：开
+          </button>
+          <button type="button" id="refresh-now" class="btn btn-secondary">刷新</button>
+          <button type="button" id="toggle-pause" class="btn btn-primary" disabled>暂停回复</button>
+        </div>
+      </header>
+
+      <div id="global-banner" class="banner" role="status" hidden></div>
+
+      <div class="tablist" role="tablist" aria-label="QQ 控制台功能页">
+        <button
+          type="button"
+          id="tab-sessions"
+          role="tab"
+          aria-selected="true"
+          data-tab="sessions"
+        >
+          会话与上下文
+        </button>
+        <button
+          type="button"
+          id="tab-send"
+          role="tab"
+          aria-selected="false"
+          data-tab="send"
+          tabindex="-1"
+        >
+          发消息测试
+        </button>
+        <button
+          type="button"
+          id="tab-activity"
+          role="tab"
+          aria-selected="false"
+          data-tab="activity"
+          tabindex="-1"
+        >
+          实时活动与日志
+        </button>
+        <button
+          type="button"
+          id="tab-policy"
+          role="tab"
+          aria-selected="false"
+          data-tab="policy"
+          tabindex="-1"
+        >
+          快捷策略与白名单
+        </button>
+      </div>
+
+      <main class="panels-stack">
+        <section id="panel-sessions" role="tabpanel" aria-labelledby="tab-sessions" tabindex="0">
+          <div class="panel-body sessions-layout">
+            <aside class="card sessions-sidebar">
+              <div class="toolbar">
+                <div class="segmented" role="group" aria-label="会话类型筛选">
+                  <button type="button" class="seg-btn active" data-session-filter="all">全部</button>
+                  <button type="button" class="seg-btn" data-session-filter="group">群聊</button>
+                  <button type="button" class="seg-btn" data-session-filter="private">私聊</button>
+                </div>
+                <button type="button" id="clear-all-sessions" class="btn btn-danger-ghost btn-sm">
+                  清空全部
+                </button>
+              </div>
+              <input
+                type="search"
+                id="session-search"
+                class="input"
+                placeholder="搜索群名、昵称或号码…"
+                aria-label="搜索会话"
+              />
+              <div id="session-list" class="session-list" aria-live="polite"></div>
+            </aside>
+
+            <section class="card transcript-pane" aria-label="会话上下文记录">
+              <div class="transcript-header">
+                <div class="min-w-0">
+                  <strong id="transcript-title">请选择一个会话</strong>
+                  <div id="transcript-meta" class="muted-sm"></div>
+                </div>
+                <div class="row-actions">
+                  <button type="button" id="jump-send-target" class="btn btn-secondary btn-sm" disabled>
+                    去发消息
+                  </button>
+                  <button type="button" id="clear-one-session" class="btn btn-danger-ghost btn-sm" disabled>
+                    清空此会话
+                  </button>
+                </div>
+              </div>
+              <div id="transcript-body" class="transcript-body">
+                <p class="empty-hint">从左侧选择一个群聊或私聊会话，即可查看记忆上下文（包含静默群聊消息和通知）。</p>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="panel-send" role="tabpanel" aria-labelledby="tab-send" hidden="until-found">
+          <div class="panel-body send-layout">
+            <form id="send-form" class="card send-card">
+              <div class="toolbar">
+                <div>
+                  <strong>向指定 QQ 群或好友发消息</strong>
+                  <p class="muted-sm">用于测试 OneBot 联通性、权限或机器人主动通知。</p>
+                </div>
+                <button type="button" id="refresh-targets" class="btn btn-secondary btn-sm">
+                  刷新群/好友列表
+                </button>
+              </div>
+
+              <div id="targets-warning" class="inline-note warn" hidden></div>
+
+              <div class="form-row">
+                <span class="label">目标类型</span>
+                <div class="segmented" role="group" aria-label="目标类型">
+                  <button type="button" class="seg-btn active" data-send-type="group">群聊</button>
+                  <button type="button" class="seg-btn" data-send-type="private">私聊</button>
+                </div>
+              </div>
+
+              <div class="form-grid-2">
+                <label class="field">
+                  <span class="label" id="send-picker-label">从群列表选择</span>
+                  <select id="send-target-select" class="input">
+                    <option value="">-- 可选择或下方手动输入 --</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="label" id="send-id-label">群号</span>
+                  <input
+                    type="text"
+                    id="send-target-id"
+                    class="input mono"
+                    placeholder="输入目标群号或 QQ 号"
+                    required
+                  />
+                </label>
+              </div>
+
+              <div id="send-recent-wrap" class="field" hidden>
+                <span class="label">最近活跃目标</span>
+                <div id="send-recent-chips" class="chip-row"></div>
+              </div>
+
+              <label class="field">
+                <span class="label">消息内容（Ctrl/Cmd + Enter 发送）</span>
+                <textarea
+                  id="send-text"
+                  class="input textarea"
+                  rows="5"
+                  placeholder="输入要发送的测试消息…"
+                  required
+                ></textarea>
+              </label>
+
+              <div class="form-footer">
+                <span id="send-feedback" class="muted-sm" role="status"></span>
+                <button type="submit" id="send-submit" class="btn btn-primary">发送消息</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section id="panel-activity" role="tabpanel" aria-labelledby="tab-activity" hidden="until-found">
+          <div class="panel-body">
+            <div class="card activity-card">
+              <div class="toolbar wrap">
+                <div class="segmented" role="group" aria-label="日志视图">
+                  <button type="button" class="seg-btn active" data-feed-source="activity">活动流</button>
+                  <button type="button" class="seg-btn" data-feed-source="logs">运行日志</button>
+                </div>
+                <div id="activity-filters" class="chip-row" role="group" aria-label="活动类型筛选">
+                  <button type="button" class="chip-btn active" data-activity-kind="all">全部</button>
+                  <button type="button" class="chip-btn" data-activity-kind="message">收发消息</button>
+                  <button type="button" class="chip-btn" data-activity-kind="passive">静默上下文</button>
+                  <button type="button" class="chip-btn" data-activity-kind="notice">通知/戳一戳</button>
+                  <button type="button" class="chip-btn" data-activity-kind="tool">工具调用</button>
+                  <button type="button" class="chip-btn" data-activity-kind="memory">记忆路由</button>
+                  <button type="button" class="chip-btn" data-activity-kind="error">报错</button>
+                </div>
+                <div id="log-filters" class="chip-row" role="group" aria-label="日志级别筛选" hidden>
+                  <button type="button" class="chip-btn active" data-log-level="all">全部</button>
+                  <button type="button" class="chip-btn" data-log-level="info">info</button>
+                  <button type="button" class="chip-btn" data-log-level="warn">warn</button>
+                  <button type="button" class="chip-btn" data-log-level="error">error</button>
+                </div>
+                <input
+                  type="search"
+                  id="feed-search"
+                  class="input input-compact"
+                  placeholder="搜索摘要、发送者或群号…"
+                  aria-label="搜索活动或日志"
+                />
+              </div>
+
+              <div id="feed-list" class="feed-list" aria-live="polite"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="panel-policy" role="tabpanel" aria-labelledby="tab-policy" hidden="until-found">
+          <div class="panel-body">
+            <form id="policy-form" class="policy-grid">
+              <section class="card policy-card">
+                <strong class="section-title">触发与人设</strong>
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span class="label">使用人设</span>
+                    <select id="policy-persona" class="input">
+                      <option value="">默认人设</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="label">群聊触发模式</span>
+                    <select id="policy-trigger-mode" class="input">
+                      <option value="at_or_private">私聊全部 / 群聊 @ 触发</option>
+                      <option value="prefix">仅指定前缀触发</option>
+                      <option value="all">全部消息回复</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="label">触发前缀</span>
+                    <input type="text" id="policy-prefix" class="input mono" placeholder="/ai " />
+                  </label>
+                  <label class="field">
+                    <span class="label">上下文保留轮数（1~50）</span>
+                    <input type="number" id="policy-max-turns" class="input" min="1" max="50" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span class="label">追加系统提示词</span>
+                  <textarea id="policy-system-extra" class="input textarea" rows="3"></textarea>
+                </label>
+              </section>
+
+              <section class="card policy-card">
+                <strong class="section-title">行为与工具开关</strong>
+                <div class="toggle-grid">
+                  <label class="toggle-item" for="opt-reply-quote">
+                    <input type="checkbox" id="opt-reply-quote" class="accent-check" />
+                    <span>群聊引用原消息</span>
+                  </label>
+                  <label class="toggle-item" for="opt-passive-context">
+                    <input type="checkbox" id="opt-passive-context" class="accent-check" />
+                    <span>静默收集群聊上下文</span>
+                  </label>
+                  <label class="toggle-item" for="opt-processing-feedback">
+                    <input type="checkbox" id="opt-processing-feedback" class="accent-check" />
+                    <span>处理中表情反馈（212）</span>
+                  </label>
+                  <label class="toggle-item" for="opt-capture-poke">
+                    <input type="checkbox" id="opt-capture-poke" class="accent-check" />
+                    <span>捕获戳一戳事件</span>
+                  </label>
+                  <label class="toggle-item" for="opt-capture-notice">
+                    <input type="checkbox" id="opt-capture-notice" class="accent-check" />
+                    <span>捕获群通知事件</span>
+                  </label>
+                  <label class="toggle-item" for="opt-platform-actions">
+                    <input type="checkbox" id="opt-platform-actions" class="accent-check" />
+                    <span>基础 QQ 动作工具</span>
+                  </label>
+                  <label class="toggle-item" for="opt-admin-actions">
+                    <input type="checkbox" id="opt-admin-actions" class="accent-check" />
+                    <span>群管 QQ 动作工具</span>
+                  </label>
+                  <label class="toggle-item" for="opt-raw-api">
+                    <input type="checkbox" id="opt-raw-api" class="accent-check" />
+                    <span>受控 Raw API 工具</span>
+                  </label>
+                </div>
+              </section>
+
+              <section class="card policy-card">
+                <div class="toolbar">
+                  <strong class="section-title">群聊白名单（留空不限制）</strong>
+                  <button type="button" id="policy-refresh-targets" class="btn btn-secondary btn-sm">
+                    拉取群/好友列表
+                  </button>
+                </div>
+                <div id="group-whitelist-chips" class="chip-row"></div>
+                <div class="whitelist-add-row">
+                  <input type="text" id="group-whitelist-input" class="input mono" placeholder="输入群号" />
+                  <button type="button" id="group-whitelist-add" class="btn btn-secondary">添加</button>
+                  <select id="group-whitelist-pick" class="input">
+                    <option value="">从群列表添加…</option>
+                  </select>
+                </div>
+
+                <div class="divider"></div>
+
+                <strong class="section-title">私聊白名单（留空不限制）</strong>
+                <div id="user-whitelist-chips" class="chip-row"></div>
+                <div class="whitelist-add-row">
+                  <input type="text" id="user-whitelist-input" class="input mono" placeholder="输入 QQ 号" />
+                  <button type="button" id="user-whitelist-add" class="btn btn-secondary">添加</button>
+                  <select id="user-whitelist-pick" class="input">
+                    <option value="">从好友列表添加…</option>
+                  </select>
+                </div>
+              </section>
+
+              <div class="policy-save-bar">
+                <span id="policy-feedback" class="muted-sm" role="status">
+                  保存后会热重载插件运行配置（不清除 Access Token）。
+                </span>
+                <button type="submit" id="policy-save" class="btn btn-primary">保存并热重载</button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>
