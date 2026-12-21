@@ -109,6 +109,7 @@ export function TurnSegments({
   onTranslateMessage,
   onOpenPlan,
   onInspectToolCall,
+  onOpenTeamwork,
   onPreviewLocalFile,
 }: {
   messageId?: string;
@@ -130,6 +131,7 @@ export function TurnSegments({
   onTranslateMessage?: (messageId: string, input: TranslateMessageInput) => Promise<void>;
   onOpenPlan?: (locator: ActivePlanLocator) => void;
   onInspectToolCall?: (call: StreamingToolCall) => void;
+  onOpenTeamwork?: (convId?: string) => void;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }) {
   const displayContent = cleanAgentText(content, agent, questions);
@@ -153,6 +155,7 @@ export function TurnSegments({
               : undefined
           }
           onInspectToolCall={onInspectToolCall}
+          onOpenTeamwork={onOpenTeamwork}
         />
         {displayContent && (
           <MarkdownContent
@@ -216,6 +219,7 @@ export function TurnSegments({
           liveNow={liveNow}
           agent={agent}
           onInspectToolCall={onInspectToolCall}
+          onOpenTeamwork={onOpenTeamwork}
         />
       );
     }
@@ -340,6 +344,7 @@ export function LiveAnswer({
   translationStatuses,
   onOpenPlan,
   onInspectToolCall,
+  onOpenTeamwork,
   onPreviewLocalFile,
   onAnswerLiveQuestions,
   workspacePath,
@@ -352,6 +357,7 @@ export function LiveAnswer({
   translationStatuses?: Record<string, TranslationStatusEntry>;
   onOpenPlan: (locator: ActivePlanLocator) => void;
   onInspectToolCall: (call: StreamingToolCall) => void;
+  onOpenTeamwork?: (convId?: string) => void;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
   onAnswerLiveQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
 }) {
@@ -450,6 +456,7 @@ export function LiveAnswer({
           translationStatuses={translationStatuses}
           onOpenPlan={onOpenPlan}
           onInspectToolCall={onInspectToolCall}
+          onOpenTeamwork={onOpenTeamwork}
           onPreviewLocalFile={onPreviewLocalFile}
         />
         {draft.questions && (

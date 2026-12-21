@@ -19,8 +19,10 @@ import type {
   Room,
   RoomStreamEvent,
   StreamingDraft,
+  TeamworkSnapshot,
 } from '@l2y/shared';
 import {
+  getRoomTeamwork,
   listArtifacts,
   listMessages,
   listPausedHandoffs,
@@ -71,6 +73,7 @@ export function useSession(
   const [pausedHandoffs, setPausedHandoffs] = useState<PausedHandoff[]>([]);
   const [btw, setBtw] = useState<BtwState | null>(null);
   const [btwThreads, setBtwThreads] = useState<BtwState[]>([]);
+  const [teamwork, setTeamwork] = useState<TeamworkSnapshot | null>(null);
   const [streaming, setStreaming] = useState<StreamingDraft | null>(null);
   const [translationStatuses, setTranslationStatuses] = useState<Record<string, TranslationStatusEntry>>({});
   const [lastOutcome, setLastOutcome] = useState<SessionOutcome | null>(null);
@@ -117,6 +120,19 @@ export function useSession(
     setPausedHandoffs(paused);
   }, []);
 
+  const refreshTeamwork = useCallback(async () => {
+    const roomId = activeIdRef.current;
+    if (!roomId) return;
+    const reqGen = generationRef.current;
+    try {
+      const snapshot = await getRoomTeamwork(roomId);
+      if (reqGen !== generationRef.current || activeIdRef.current !== roomId) return;
+      setTeamwork(snapshot);
+    } catch {
+      // Teamwork endpoint may be disabled (403) or unavailable.
+    }
+  }, []);
+
   useEffect(() => {
     setLastOutcome(null);
     setTaskUpdateSeq(0);
@@ -126,6 +142,7 @@ export function useSession(
     setPausedHandoffs([]);
     setBtw(null);
     setBtwThreads([]);
+    setTeamwork(null);
     generationRef.current += 1;
     if (!id) {
       setQueuedMessages([]);
@@ -192,6 +209,9 @@ export function useSession(
         }
         setBtw(evt.btw ?? null);
         setBtwThreads(evt.btwThreads ?? (evt.btw ? [evt.btw] : []));
+        if (evt.teamwork) {
+          setTeamwork(evt.teamwork);
+        }
         if (evt.queuedMessages) {
           setQueuedMessages(evt.queuedMessages);
         }
@@ -204,14 +224,16 @@ export function useSession(
           listPendingApprovals(id),
           listQueuedMessages(id),
           listPausedHandoffs(id),
+          getRoomTeamwork(id).catch(() => null),
         ])
-          .then(([history, files, approvals, queued, paused]) => {
+          .then(([history, files, approvals, queued, paused, tw]) => {
             if (request !== generationRef.current) return;
             setMessages(history);
             setArtifacts(files);
             setApprovals(approvals);
             setQueuedMessages(queued);
             setPausedHandoffs(paused);
+            if (tw) setTeamwork(tw);
           })
           .catch((err: Error) => { if (request === generationRef.current) onError(err); })
           .finally(() => {
@@ -240,6 +262,8 @@ export function useSession(
       } else if (evt.type === 'btw_updated') {
         setBtw(evt.btw);
         setBtwThreads(evt.btwThreads ?? (evt.btw ? [evt.btw] : []));
+      } else if (evt.type === 'teamwork_updated') {
+        setTeamwork(evt.snapshot);
       } else if (evt.type === 'agent_event' || evt.type === 'task_updated') {
         const now = Date.now();
         if (evt.type === 'agent_event') {
@@ -366,6 +390,8 @@ export function useSession(
     pausedHandoffs,
     btw,
     btwThreads,
+    teamwork,
+    refreshTeamwork,
     refreshPausedHandoffs,
     streaming,
     translationStatuses,

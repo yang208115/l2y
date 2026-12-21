@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ApprovalMode, Room } from '@l2y/shared';
+import type { ApprovalMode, Room, TeamworkSnapshot } from '@l2y/shared';
 import {
   ArrowUp,
   ChevronRight,
@@ -18,6 +18,7 @@ import {
   Share2,
   SlidersHorizontal,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import { listDirectories, pickDirectory, type DirectoryListing } from '../api/client.js';
 import { folderName } from '../format.js';
@@ -42,6 +43,8 @@ interface Props {
   onOpenSessionSettings: () => void;
   onOpenShare?: () => void;
   hasActiveShare?: boolean;
+  teamwork?: TeamworkSnapshot | null;
+  onOpenTeamwork?: () => void;
   workbenchOpen?: boolean;
   onToggleWorkbench?: () => void;
 }
@@ -64,6 +67,8 @@ export function WorkspaceBar({
   onOpenSessionSettings,
   onOpenShare,
   hasActiveShare = false,
+  teamwork = null,
+  onOpenTeamwork,
   workbenchOpen = false,
   onToggleWorkbench,
 }: Props) {
@@ -219,6 +224,29 @@ export function WorkspaceBar({
       )}
 
       <div className="topbar-actions">
+        {onOpenTeamwork && teamwork && (teamwork.hasTeamwork || teamwork.keepAlive.state === 'background_teamwork') && (
+          <button
+            type="button"
+            className="topbar-teamwork-chip"
+            title="打开 Teamwork 子智能体交流与拓扑面板"
+            onClick={onOpenTeamwork}
+          >
+            <span
+              className="topbar-teamwork-dot"
+              data-live={
+                teamwork.aliveSubagentCount > 0 || teamwork.keepAlive.state === 'background_teamwork'
+                  ? 'true'
+                  : undefined
+              }
+              aria-hidden="true"
+            />
+            <Users size={13.5} aria-hidden="true" />
+            <span>
+              Teamwork {teamwork.aliveSubagentCount}/{Math.max(0, teamwork.agents.length - 1)}
+            </span>
+          </button>
+        )}
+
         {onOpenShare && (
           <button
             type="button"

@@ -21,6 +21,7 @@ import { resolveApproval } from '../api/client.js';
 import { ApprovalBanner } from '../components/ApprovalBanner.js';
 import { ChatTimeline } from '../components/ChatTimeline.js';
 import { MessageComposer } from '../components/MessageComposer.js';
+import { Modal } from '../components/Modal.js';
 import { PausedHandoffBar } from '../components/PausedHandoffBar.js';
 import { SessionSettingsModal } from '../components/SessionSettingsModal.js';
 import type { SettingsTab } from '../components/SettingsModal.js';
@@ -159,6 +160,8 @@ export function SessionView({
     queuedMessages,
     pausedHandoffs,
     btwThreads,
+    teamwork,
+    refreshTeamwork,
     refreshPausedHandoffs,
     streaming,
     translationStatuses,
@@ -176,6 +179,7 @@ export function SessionView({
   );
   const [transientOutcome, setTransientOutcome] = useState<SessionOutcome | null>(null);
   const [sessionSettingsTarget, setSessionSettingsTarget] = useState<'default' | 'stats' | null>(null);
+  const [confirmCancelTaskId, setConfirmCancelTaskId] = useState<string | null>(null);
   const [workbenchOpenRequest, setWorkbenchOpenRequest] = useState<WorkbenchOpenRequest | null>(null);
   const [jumpToTurnRequest, setJumpToTurnRequest] = useState<{ turnId: string; seq: number }>();
   const [restoreDraft, setRestoreDraft] = useState<{
@@ -204,6 +208,7 @@ export function SessionView({
   useEffect(() => {
     setRestoreDraft(undefined);
     setSessionSettingsTarget(null);
+    setConfirmCancelTaskId(null);
     handlers.setHandoffActing(false);
     setWorkbenchOpenRequest(null);
     setJumpToTurnRequest(undefined);
@@ -277,6 +282,8 @@ export function SessionView({
             onOpenSessionSettings={() => setSessionSettingsTarget('default')}
             onOpenShare={onOpenShare}
             hasActiveShare={hasActiveShare}
+            teamwork={teamwork}
+            onOpenTeamwork={() => handlers.handleOpenTeamwork()}
             workbenchOpen={workbenchOpen}
             onToggleWorkbench={onToggleWorkbench}
           />
@@ -307,6 +314,7 @@ export function SessionView({
               onTranslateMessage={onTranslateMessage}
               onTranslateDraft={onTranslateDraft}
               onSelectArtifact={handlers.handleOpenArtifact}
+              onOpenTeamwork={handlers.handleOpenTeamwork}
               onPreviewLocalFile={handlers.handlePreviewLocalFile}
               jumpToTurnRequest={jumpToTurnRequest}
               workspacePath={workspacePath}
@@ -333,6 +341,7 @@ export function SessionView({
               void resolveApproval(id, approved).catch(onError);
             }}
             onAutoApprove={() => onChangeApprovalMode('auto')}
+            onOpenTeamwork={handlers.handleOpenTeamwork}
           />
 
           <MessageComposer
@@ -377,7 +386,13 @@ export function SessionView({
             onLoadAgyUsage={onLoadAgyUsage}
             onLoadCodexCapabilities={onLoadCodexCapabilities}
             onSelectCodexModel={onSelectCodexModel}
-            onCancel={streaming ? handlers.handleCancelTask(streaming.taskId) : undefined}
+            onCancel={
+              streaming
+                ? streaming.agent === 'agy' && (teamwork?.aliveSubagentCount ?? 0) > 0
+                  ? async () => { setConfirmCancelTaskId(streaming.taskId); }
+                  : handlers.handleCancelTask(streaming.taskId)
+                : undefined
+            }
             runningAgent={streaming?.agent}
             queuedMessages={queuedMessages}
             onEnqueue={handlers.handleEnqueue}
@@ -403,6 +418,7 @@ export function SessionView({
           streaming={streaming}
           artifacts={artifacts}
           btwThreads={btwThreads}
+          teamwork={teamwork}
           selectedAgent={effectiveSelectedAgent}
           persona={persona}
           agyCaps={agyCaps}
@@ -415,6 +431,15 @@ export function SessionView({
           onBindWorkspace={onBind}
           onSendArtifactToAgent={handlers.handleSendArtifactToAgent}
           onOpenPluginSettings={() => onSettings('Plugins')}
+          onRefreshTeamwork={refreshTeamwork}
+          onStopTeamworkSession={
+            handlers.handleStopTeamworkSession
+              ? async () => {
+                  await handlers.handleStopTeamworkSession?.();
+                  await refreshTeamwork();
+                }
+              : undefined
+          }
           onAskBtw={handlers.handleAskBtw}
           onCancelBtw={handlers.handleCancelBtw}
           onDismissBtw={handlers.handleDismissBtw}
@@ -424,6 +449,41 @@ export function SessionView({
           onPreviewLocalFile={handlers.handlePreviewLocalFile}
         />
       </div>
+
+      {confirmCancelTaskId && (
+        <Modal
+          title="确认停止当前任务与 Teamwork 团队？"
+          subtitle={`当前有 ${teamwork?.aliveSubagentCount ?? 0} 个后台子智能体正在运行`}
+          onClose={() => setConfirmCancelTaskId(null)}
+        >
+          <div className="flex flex-col gap-4">
+            <p className="text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+              取消当前 AGY 任务会同时关闭底层的 <code>agy acp</code> 会话进程，所有正在执行的 Teamwork 子智能体将被中断。确定要停止吗？
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setConfirmCancelTaskId(null)}
+              >
+                继续执行
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  const targetTaskId = confirmCancelTaskId;
+                  setConfirmCancelTaskId(null);
+                  const cancelFn = handlers.handleCancelTask(targetTaskId);
+                  void cancelFn?.();
+                }}
+              >
+                确认停止
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {sessionSettingsTarget && (
         <SessionSettingsModal

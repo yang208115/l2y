@@ -163,11 +163,24 @@ import type {
   SkillSourceSchema,
   StreamingDraftSchema,
   StreamingToolCallSchema,
+  SubagentOriginSchema,
   TaskSchema,
   TaskStatusSchema,
   TaskStepTelemetrySchema,
   TaskTelemetrySchema,
   TaskTokenSummarySchema,
+  TeamworkAgentNodeSchema,
+  TeamworkAgentStateSchema,
+  TeamworkFilePreviewSchema,
+  TeamworkMessageKindSchema,
+  TeamworkMessageSchema,
+  TeamworkParticipantRefSchema,
+  TeamworkSessionKeepAliveSchema,
+  TeamworkSnapshotSchema,
+  TeamworkTranscriptResponseSchema,
+  TeamworkTranscriptStepSchema,
+  TeamworkTranscriptToolCallSchema,
+  TeamworkWorkspaceFileSchema,
   TokenUsageSchema,
   ToolCategorySchema,
   ToolMetadataSchema,
@@ -397,3 +410,17 @@ export type ShareSettingsStatus = z.infer<typeof ShareSettingsStatusSchema>;
 export type UpdateShareSettingsInput = z.infer<typeof UpdateShareSettingsInputSchema>;
 export type ImportArtifactToWorkspaceInput = z.input<typeof ImportArtifactToWorkspaceInputSchema>;
 export type ImportArtifactToWorkspaceResult = z.infer<typeof ImportArtifactToWorkspaceResultSchema>;
+
+export type SubagentOrigin = z.infer<typeof SubagentOriginSchema>;
+export type TeamworkAgentState = z.infer<typeof TeamworkAgentStateSchema>;
+export type TeamworkAgentNode = z.infer<typeof TeamworkAgentNodeSchema>;
+export type TeamworkMessageKind = z.infer<typeof TeamworkMessageKindSchema>;
+export type TeamworkParticipantRef = z.infer<typeof TeamworkParticipantRefSchema>;
+export type TeamworkMessage = z.infer<typeof TeamworkMessageSchema>;
+export type TeamworkWorkspaceFile = z.infer<typeof TeamworkWorkspaceFileSchema>;
+export type TeamworkSessionKeepAlive = z.infer<typeof TeamworkSessionKeepAliveSchema>;
+export type TeamworkSnapshot = z.infer<typeof TeamworkSnapshotSchema>;
+export type TeamworkTranscriptToolCall = z.infer<typeof TeamworkTranscriptToolCallSchema>;
+export type TeamworkTranscriptStep = z.infer<typeof TeamworkTranscriptStepSchema>;
+export type TeamworkTranscriptResponse = z.infer<typeof TeamworkTranscriptResponseSchema>;
+export type TeamworkFilePreview = z.infer<typeof TeamworkFilePreviewSchema>;

@@ -71,6 +71,10 @@ export class AcpClient {
   private readonly rpcHost: AcpRpcTransportHost;
   private closing?: Promise<void>;
   private cancelled = false;
+  private initialized = false;
+  private inTurn = false;
+  private appliedModel?: string;
+  private appliedThoughtLevel?: string;
   private sessionConfigOptions?: JsonObject[];
   private supportsSystemPromptAppend = false;
   private sessionReady = false;
@@ -83,8 +87,8 @@ export class AcpClient {
   private commandsPromise: Promise<void>;
 
   constructor(
-    private readonly ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
-    private readonly options: AcpOptions = {},
+    private ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
+    private options: AcpOptions = {},
   ) {
     this.readyPromise = new Promise<void>((resolve) => {
       this.readyResolve = resolve;
@@ -239,7 +243,7 @@ export class AcpClient {
       model: this.options.model,
       thoughtLevel: this.options.thoughtLevel,
     };
-    if (config.model) {
+    if (config.model && config.model !== this.appliedModel) {
       const res = await this.call('session/set_config_option', {
         sessionId,
         configId: 'model',
@@ -248,8 +252,9 @@ export class AcpClient {
       if (Array.isArray(res.configOptions)) {
         this.sessionConfigOptions = res.configOptions.map(object);
       }
+      this.appliedModel = config.model;
     }
-    if (config.thoughtLevel) {
+    if (config.thoughtLevel && config.thoughtLevel !== this.appliedThoughtLevel) {
       const supported = supportedThoughtValues(this.sessionConfigOptions);
       if (!supported || supported.has(config.thoughtLevel)) {
         await this.call('session/set_config_option', {
@@ -257,6 +262,7 @@ export class AcpClient {
           configId: 'thought_level',
           value: config.thoughtLevel,
         });
+        this.appliedThoughtLevel = config.thoughtLevel;
       }
     }
   }
@@ -375,8 +381,63 @@ export class AcpClient {
     }
   }
 
-  async run(text: string, { requireExistingSession = false } = {}): Promise<string | undefined> {
-    try {
+  getSessionId(): string {
+    return this.state.sessionId;
+  }
+
+  isClosed(): boolean {
+    return Boolean(this.closing) || !this.child.stdin.writable || this.child.killed;
+  }
+
+  isInTurn(): boolean {
+    return this.inTurn;
+  }
+
+  rebindTurn(
+    ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
+    options: AcpOptions,
+  ): void {
+    this.ctx = ctx;
+    this.options = options;
+    this.state.ctx = ctx;
+    this.state.options = options;
+    this.state.backgroundMode = false;
+    this.rpcHost.onRawMessage = options.onRawMessage;
+    this.state.tools.clear();
+    this.state.finishedTools.clear();
+    this.state.emittedQuestions.clear();
+    this.state.emittedPlanExits.clear();
+    this.state.lastTextMessageId = '';
+    this.state.reply = '';
+    this.state.settledUsage = undefined;
+    this.state.inFlightTurnUsage = undefined;
+    this.state.lastEmittedUsage = undefined;
+    this.state.deniedPermissionTools = [];
+    this.state.receivedTextAfterDeny = false;
+    this.cancelled = false;
+    this.promptFatalError = undefined;
+    this.anyPromptCompleted = false;
+    this.lastStopReason = undefined;
+    this.steeredCount = 0;
+    this.readyPromise = new Promise<void>((resolve) => {
+      this.readyResolve = resolve;
+    });
+  }
+
+  enterBackgroundMode(
+    bgCtx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
+    bgOptions: AcpOptions,
+  ): void {
+    this.ctx = bgCtx;
+    this.options = bgOptions;
+    this.state.ctx = bgCtx;
+    this.state.options = bgOptions;
+    this.state.backgroundMode = true;
+    this.rpcHost.onRawMessage = bgOptions.onRawMessage;
+  }
+
+  private async ensureInitializedAndOpened(requireExistingSession: boolean): Promise<string> {
+    if (!this.initialized) {
       const initResult = await this.call('initialize', {
         protocolVersion: 1,
         clientInfo: { name: 'l2y', version: '0.1.0' },
@@ -384,13 +445,35 @@ export class AcpClient {
       const agyMeta = object(object(object(initResult.agentCapabilities)._meta).antigravity);
       this.supportsSystemPromptAppend = object(agyMeta.systemPrompt).append === true;
       this.state.sessionId = await this.openSession(requireExistingSession);
-      const sessionId = this.state.sessionId;
-      this.ctx.emit({ type: 'session_bound', externalSessionId: sessionId });
-      // agy resets the mode on resume, even if the session used this mode before.
-      this.state.mode = this.options.mode || 'accept-edits';
-      await this.call('session/set_mode', { sessionId, modeId: this.state.mode });
+      this.initialized = true;
+      this.appliedModel = undefined;
+      this.appliedThoughtLevel = undefined;
+    } else if (
+      requireExistingSession
+      && this.ctx.task.externalSessionId
+      && this.state.sessionId !== this.ctx.task.externalSessionId
+    ) {
+      throw new Error(`ACP session mismatch: expected ${this.ctx.task.externalSessionId}, got ${this.state.sessionId}`);
+    }
 
-      await this.applyConfiguredOptions(sessionId);
+    const sessionId = this.state.sessionId;
+    this.ctx.emit({ type: 'session_bound', externalSessionId: sessionId });
+    const desiredMode = this.options.mode || 'accept-edits';
+    if (this.state.mode !== desiredMode) {
+      this.state.mode = desiredMode;
+      await this.call('session/set_mode', { sessionId, modeId: desiredMode });
+    }
+    await this.applyConfiguredOptions(sessionId);
+    return sessionId;
+  }
+
+  async run(
+    text: string,
+    { requireExistingSession = false, keepAlive = false } = {},
+  ): Promise<string | undefined> {
+    this.inTurn = true;
+    try {
+      const sessionId = await this.ensureInitializedAndOpened(requireExistingSession);
 
       const modelConfig = this.sessionConfigOptions?.find(
         (item) => item.id === 'model' || item.category === 'model',
@@ -446,9 +529,12 @@ export class AcpClient {
       if (!detail) throw error;
       throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
     } finally {
+      this.inTurn = false;
       this.sessionReady = false;
       this.readyResolve?.();
-      await this.close();
+      if (!keepAlive || this.cancelled || this.promptFatalError || this.closing) {
+        await this.close();
+      }
     }
   }
 
@@ -539,6 +625,24 @@ export class AcpClient {
       this.state.send({ method: 'session/cancel', params: { sessionId: this.state.sessionId } });
     }
     return this.close(new Error('ACP turn cancelled'));
+  }
+
+  async closeGracefully(timeoutMs = 1500): Promise<void> {
+    if (!this.closing && this.state.sessionId && this.child.stdin.writable) {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          this.call('session/close', { sessionId: this.state.sessionId }).catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    await this.close();
   }
 
   close(error = new Error('ACP connection closed')): Promise<void> {

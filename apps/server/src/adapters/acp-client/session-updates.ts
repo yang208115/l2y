@@ -1,9 +1,11 @@
 import {
   addTokenUsage,
   normalizeAgyTurnUsage,
+  parseSubagentToolCallId,
   tokenUsageEquals,
   truncateToolOutput,
   type AgentSlashCommand,
+  type SubagentOrigin,
   type TokenUsage,
 } from '@l2y/shared';
 import { firstString, object, type JsonObject } from '../process.js';
@@ -20,13 +22,14 @@ import {
 import type { RpcId } from './rpc-transport.js';
 
 export interface AcpSessionState {
-  readonly ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>;
-  readonly options: AcpOptions;
+  ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>;
+  options: AcpOptions;
   readonly permissions: Set<RpcId>;
   readonly tools: Map<string, string>;
   readonly emittedQuestions: Set<string>;
   readonly emittedPlanExits: Map<string, string>;
   readonly finishedTools: Set<string>;
+  backgroundMode?: boolean;
   sessionId: string;
   lastTextMessageId: string;
   reply: string;
@@ -95,9 +98,35 @@ function handleExitPlanMode(
   return true;
 }
 
+function resolveCallSubagent(state: AcpSessionState, toolCallId: string): SubagentOrigin | undefined {
+  const parsed = parseSubagentToolCallId(toolCallId);
+  if (!parsed) return undefined;
+  state.options.onSubagentActivity?.(state.sessionId, parsed.subagentConversationId);
+  return (
+    state.options.resolveSubagent?.(state.sessionId, parsed.subagentConversationId)
+    ?? { conversationId: parsed.subagentConversationId }
+  );
+}
+
 export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObject): void {
   const toolCallId = firstString(update.toolCallId);
   const toolName = firstString(update.name, state.tools.get(toolCallId), update.title, update.kind, 'tool');
+  if (state.backgroundMode) {
+    if (update.sessionUpdate === 'available_commands_update') {
+      state.availableCommands = parseAcpAvailableCommands(update.availableCommands);
+      state.commandsReceived = true;
+      state.commandsResolve?.();
+      state.options.onAvailableCommands?.(state.availableCommands);
+    } else if (update.sessionUpdate === 'current_mode_update') {
+      state.mode = firstString(update.currentModeId, state.mode);
+    } else if (
+      (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+      && toolCallId
+    ) {
+      resolveCallSubagent(state, toolCallId);
+    }
+    return;
+  }
   switch (update.sessionUpdate) {
     case 'available_commands_update': {
       state.availableCommands = parseAcpAvailableCommands(update.availableCommands);
@@ -183,12 +212,19 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
       }
       if (handleExitPlanMode(state, update, toolCallId, toolName, rawName)) break;
       if (toolCallId && state.finishedTools.has(toolCallId)) break;
+      const subagent = resolveCallSubagent(state, toolCallId);
       const status = firstString(update.status);
       const isTerminal = ['completed', 'failed', 'finished'].includes(status);
       if (toolCallId && !isTerminal) {
         state.tools.set(toolCallId, toolName);
       }
-      state.ctx.emit({ type: 'tool_start', toolCallId, toolName, input: update.rawInput ?? update.args ?? {} });
+      state.ctx.emit({
+        type: 'tool_start',
+        toolCallId,
+        toolName,
+        input: update.rawInput ?? update.args ?? {},
+        ...(subagent ? { subagent } : {}),
+      });
       if (isTerminal) {
         if (toolCallId) {
           state.tools.delete(toolCallId);
@@ -201,6 +237,7 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
           toolName,
           isError: status === 'failed',
           outputSummary: truncateToolOutput(extracted || firstString(update.title, status)),
+          ...(subagent ? { subagent } : {}),
         });
       } else {
         const liveOutput = extractToolOutput(update);
@@ -211,6 +248,7 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
             toolName,
             output: truncateToolOutput(liveOutput),
             mode: 'replace',
+            ...(subagent ? { subagent } : {}),
           });
         }
       }
@@ -238,6 +276,7 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
       }
       if (handleExitPlanMode(state, update, toolCallId, toolName, rawName)) break;
       if (toolCallId && state.finishedTools.has(toolCallId)) break;
+      const subagent = resolveCallSubagent(state, toolCallId);
       const status = firstString(update.status);
       if (!['completed', 'failed', 'finished'].includes(status)) {
         const liveOutput = extractToolOutput(update);
@@ -248,6 +287,7 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
             toolName,
             output: truncateToolOutput(liveOutput),
             mode: 'replace',
+            ...(subagent ? { subagent } : {}),
           });
         }
         return;
@@ -263,6 +303,7 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
         toolName,
         isError: status === 'failed',
         outputSummary: truncateToolOutput(extracted || firstString(update.title, status)),
+        ...(subagent ? { subagent } : {}),
       });
     }
   }
@@ -285,6 +326,8 @@ export async function handleAcpPermissionRequest(
   const location = Array.isArray(tool.locations) ? object(tool.locations[0]).path : undefined;
   const options = Array.isArray(params.options) ? params.options.map(object) : [];
   const toolName = firstString(tool.name, tool.kind, tool.title, 'tool');
+  const toolCallId = firstString(tool.toolCallId);
+  const subagent = toolCallId ? resolveCallSubagent(state, toolCallId) : undefined;
   state.permissions.add(id);
   let selected = '';
   try {
@@ -293,7 +336,12 @@ export async function handleAcpPermissionRequest(
         roomId: task.roomId, taskId: task.id, agent: 'agy', toolName,
         description: firstString(args.CommandLine, args.command, args.cmd, args.Path, args.path,
           args.TargetFile, args.file_path, location, tool.title, toolName),
-        payload: { toolCall: tool, options, mode: state.mode },
+        payload: {
+          toolCall: tool,
+          options,
+          mode: state.mode,
+          ...(subagent ? { _subagent: subagent } : {}),
+        },
       });
       if (!signal.aborted) {
         selected = optionId(options, approved);

@@ -13,6 +13,7 @@ import { FilePane } from './FilePane.js';
 import { PluginRoomTaskStatsPane } from './PluginRoomTaskStatsPane.js';
 import { ReviewPane } from './ReviewPane.js';
 import { SideQuestionPane, resolveBtwThreadTitle } from './SideQuestionPane.js';
+import { TeamworkPane } from './TeamworkPane.js';
 import { TerminalPane } from './TerminalPane.js';
 import { WorkbenchLauncher } from './WorkbenchLauncher.js';
 import {
@@ -47,6 +48,7 @@ export function WorkbenchSidebar({
   streaming,
   artifacts,
   btwThreads = [],
+  teamwork = null,
   selectedAgent = 'personal',
   persona,
   agyCaps,
@@ -59,6 +61,8 @@ export function WorkbenchSidebar({
   onBindWorkspace,
   onSendArtifactToAgent,
   onOpenPluginSettings,
+  onRefreshTeamwork,
+  onStopTeamworkSession,
   onAskBtw,
   onCancelBtw,
   onDismissBtw,
@@ -86,6 +90,10 @@ export function WorkbenchSidebar({
     seq: number;
   }>();
   const [artifactRequest, setArtifactRequest] = useState<ArtifactSelectRequest>();
+  const [teamworkSelectRequest, setTeamworkSelectRequest] = useState<{
+    agentId?: string;
+    seq: number;
+  }>();
 
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const panelRef = useRef<HTMLElement>(null);
@@ -246,6 +254,7 @@ export function WorkbenchSidebar({
         payload?: WorkbenchFilePayload;
         btwThreadId?: string;
         artifactId?: string;
+        teamworkAgentId?: string;
         title?: string;
       },
     ) => {
@@ -266,6 +275,13 @@ export function WorkbenchSidebar({
       if (options?.artifactId) {
         setArtifactRequest((prev) => ({
           artifactId: options.artifactId!,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
+
+      if (kind === 'teamwork' && options?.teamworkAgentId) {
+        setTeamworkSelectRequest((prev) => ({
+          agentId: options.teamworkAgentId,
           seq: (prev?.seq ?? 0) + 1,
         }));
       }
@@ -349,6 +365,7 @@ export function WorkbenchSidebar({
       payload: openRequest.payload,
       btwThreadId: openRequest.btwThreadId,
       artifactId: openRequest.artifactId,
+      teamworkAgentId: openRequest.teamworkAgentId,
       title: openRequest.title,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -606,6 +623,16 @@ export function WorkbenchSidebar({
                     workspacePath={workspacePath}
                     selectedRequest={artifactRequest}
                     onSendArtifactToAgent={onSendArtifactToAgent}
+                  />
+                )}
+                {tab.kind === 'teamwork' && (
+                  <TeamworkPane
+                    roomId={roomId}
+                    teamwork={teamwork}
+                    dark={dark}
+                    selectRequest={teamworkSelectRequest}
+                    onRefresh={onRefreshTeamwork}
+                    onStopSession={onStopTeamworkSession}
                   />
                 )}
                 {descriptor?.pluginMeta?.template === 'room_task_stats' && (

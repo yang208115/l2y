@@ -9,6 +9,46 @@ export function isShellToolName(toolName: string): boolean {
 
 export const MAX_TOOL_OUTPUT_CHARS = 4000;
 export const MAX_TOOL_INPUT_DETAIL_CHARS = 32_000;
+export const MAX_PERSISTED_SUBAGENT_OUTPUT_CHARS = 400;
+export const MAX_PERSISTED_SUBAGENT_CALLS = 120;
+
+export const SUBAGENT_TOOL_CALL_ID_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i;
+
+export function parseSubagentToolCallId(
+  toolCallId: string,
+): { subagentConversationId: string; rawCallId: string } | null {
+  const match = SUBAGENT_TOOL_CALL_ID_RE.exec(toolCallId);
+  if (!match) return null;
+  return { subagentConversationId: match[1], rawCallId: match[2] };
+}
+
+export function isSubagentToolCall(call: {
+  toolCallId: string;
+  subagent?: unknown;
+}): boolean {
+  return Boolean(call.subagent) || parseSubagentToolCallId(call.toolCallId) !== null;
+}
+
+export function slimPersistedToolCall<
+  T extends {
+    toolCallId: string;
+    subagent?: unknown;
+    inputDetail?: string;
+    outputSummary?: string;
+  },
+>(call: T): T {
+  if (!isSubagentToolCall(call)) return call;
+  const { inputDetail: _omitted, ...rest } = call;
+  const next = rest as T;
+  if (typeof next.outputSummary === 'string' && next.outputSummary.length > MAX_PERSISTED_SUBAGENT_OUTPUT_CHARS) {
+    return {
+      ...next,
+      outputSummary: truncateToolOutput(next.outputSummary, MAX_PERSISTED_SUBAGENT_OUTPUT_CHARS),
+    };
+  }
+  return next;
+}
 
 function fnv1aHex(input: string): string {
   let hash = 0x811c9dc5;

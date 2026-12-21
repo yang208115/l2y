@@ -7,6 +7,8 @@ import {
   TaskStatusSchema,
 } from './common.js';
 
+import { SubagentOriginSchema } from './teamwork.js';
+
 const ToolCallSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
@@ -14,6 +16,7 @@ const ToolCallSchema = z.object({
   inputSummary: z.string().optional(),
   inputDetail: z.string().optional(),
   outputSummary: z.string().optional(),
+  subagent: SubagentOriginSchema.optional(),
 });
 
 export const StreamingToolCallSchema = ToolCallSchema.extend({

@@ -15,6 +15,7 @@ import {
   Plus,
   Sparkles,
   SquareTerminal,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -35,6 +36,8 @@ export function TabIcon({ descriptor }: { descriptor?: WorkbenchToolDescriptor }
       return <MessageSquarePlus size={13.5} className="shrink-0" />;
     case 'package':
       return <Package size={13.5} className="shrink-0" />;
+    case 'teamwork':
+      return <Users size={13.5} className="shrink-0" />;
     case 'activity':
       return <Activity size={13.5} className="shrink-0" />;
     case 'bar_chart':

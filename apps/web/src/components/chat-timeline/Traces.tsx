@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   isShellToolName,
+  isSubagentToolCall,
   reasoningTranslationKey,
   type AgentKind,
   type PlanStep,
@@ -22,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { TranslationStatusEntry } from '../../useSession.js';
+import { SubagentActivityBar, resolveSubagentDisplayLabel } from './SubagentActivityBar.js';
 import { seconds, toolStatusLabel, type TraceViewMode } from './helpers.js';
 
 export function ReasoningTrace({
@@ -250,13 +252,17 @@ export function ToolCallRow({
   liveNow,
   agent,
   anyHasOutput,
+  showSubagentBadge = true,
   onInspect,
+  onOpenTeamwork,
 }: {
   call: StreamingToolCall;
   liveNow?: number;
   agent?: AgentKind;
   anyHasOutput: boolean;
+  showSubagentBadge?: boolean;
   onInspect?: (call: StreamingToolCall) => void;
+  onOpenTeamwork?: (convId?: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -304,8 +310,30 @@ export function ToolCallRow({
     return () => el.removeEventListener('beforematch', onBeforeMatch);
   }, [hasOutput]);
 
+  const subagentInfo =
+    showSubagentBadge && isSubagentToolCall(call) ? resolveSubagentDisplayLabel(call) : undefined;
+
   const inlineHeader = (
     <>
+      {subagentInfo && (
+        onOpenTeamwork ? (
+          <button
+            type="button"
+            className="subagent-badge is-clickable"
+            title={subagentInfo.typeName || subagentInfo.conversationId}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenTeamwork(subagentInfo.conversationId);
+            }}
+          >
+            {subagentInfo.label}
+          </button>
+        ) : (
+          <span className="subagent-badge" title={subagentInfo.typeName || subagentInfo.conversationId}>
+            {subagentInfo.label}
+          </span>
+        )
+      )}
       <code>{call.toolName}</code>
       {call.inputSummary && (
         <span className="tool-call-input" title={call.inputSummary}>
@@ -378,36 +406,54 @@ export function ToolsTrace({
   liveNow,
   agent,
   onInspectToolCall,
+  onOpenTeamwork,
 }: {
   toolCalls?: StreamingDraft['toolCalls'];
   liveNow?: number;
   agent?: AgentKind;
   onInspectToolCall?: (call: StreamingToolCall) => void;
+  onOpenTeamwork?: (convId?: string) => void;
 }) {
   const visibleCalls = toolCalls?.filter((call) => call.toolName !== 'exit_plan_mode') ?? [];
   if (!visibleCalls.length) return null;
-  const anyHasOutput = visibleCalls.some((call) => Boolean(call.outputSummary));
+  const rootCalls = visibleCalls.filter((call) => !isSubagentToolCall(call));
+  const subagentCalls = visibleCalls.filter((call) => isSubagentToolCall(call));
+  const anyHasOutput = rootCalls.some((call) => Boolean(call.outputSummary));
 
   return (
-    <details className="trace">
-      <summary>
-        <Wrench size={14} aria-hidden="true" />
-        <span>{visibleCalls.length} 次工具调用</span>
-        <ChevronRight size={14} className="chevron" aria-hidden="true" />
-      </summary>
-      <div className="trace-body tool-calls-body">
-        {visibleCalls.map((call) => (
-          <ToolCallRow
-            key={call.toolCallId}
-            call={call}
-            liveNow={liveNow}
-            agent={agent}
-            anyHasOutput={anyHasOutput}
-            onInspect={onInspectToolCall}
-          />
-        ))}
-      </div>
-    </details>
+    <>
+      {rootCalls.length > 0 && (
+        <details className="trace">
+          <summary>
+            <Wrench size={14} aria-hidden="true" />
+            <span>{rootCalls.length} 次工具调用</span>
+            <ChevronRight size={14} className="chevron" aria-hidden="true" />
+          </summary>
+          <div className="trace-body tool-calls-body">
+            {rootCalls.map((call) => (
+              <ToolCallRow
+                key={call.toolCallId}
+                call={call}
+                liveNow={liveNow}
+                agent={agent}
+                anyHasOutput={anyHasOutput}
+                onInspect={onInspectToolCall}
+                onOpenTeamwork={onOpenTeamwork}
+              />
+            ))}
+          </div>
+        </details>
+      )}
+      {subagentCalls.length > 0 && (
+        <SubagentActivityBar
+          calls={subagentCalls}
+          liveNow={liveNow}
+          agent={agent}
+          onInspectToolCall={onInspectToolCall}
+          onOpenTeamwork={onOpenTeamwork}
+        />
+      )}
+    </>
   );
 }
 
@@ -422,6 +468,7 @@ export function Trace({
   canTranslate,
   onTranslateReasoning,
   onInspectToolCall,
+  onOpenTeamwork,
 }: {
   reasoning?: string;
   translatedReasoning?: string;
@@ -433,6 +480,7 @@ export function Trace({
   canTranslate?: boolean;
   onTranslateReasoning?: () => Promise<void>;
   onInspectToolCall?: (call: StreamingToolCall) => void;
+  onOpenTeamwork?: (convId?: string) => void;
 }) {
   const hasVisibleTools = Boolean(toolCalls?.some((call) => call.toolName !== 'exit_plan_mode'));
   if (!reasoning && !hasVisibleTools) return null;
@@ -457,6 +505,7 @@ export function Trace({
         liveNow={liveNow}
         agent={agent}
         onInspectToolCall={onInspectToolCall}
+        onOpenTeamwork={onOpenTeamwork}
       />
     </>
   );

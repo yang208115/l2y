@@ -7,6 +7,7 @@ import type {
   AskQuestionPrompt,
   PlanStep,
   PlanStepStatus,
+  SubagentOrigin,
 } from '@l2y/shared';
 import { firstString, object, type JsonObject } from '../process.js';
 
@@ -26,6 +27,8 @@ export interface AcpOptions {
     message: JsonObject,
     meta: { sessionId?: string; method?: string; sessionUpdate?: string },
   ) => void;
+  resolveSubagent?: (rootSessionId: string, subagentConversationId: string) => SubagentOrigin | undefined;
+  onSubagentActivity?: (rootSessionId: string, subagentConversationId: string) => void;
   spawn?: (command: string, args: string[], options: { cwd: string; stdio: 'pipe' }) => ChildProcessWithoutNullStreams;
 }
 

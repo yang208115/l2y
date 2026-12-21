@@ -1,7 +1,10 @@
 import type { AgentEvent, MessageSegment, StreamingDraft, StreamingToolCall, Task } from '../types.js';
 import {
+  MAX_PERSISTED_SUBAGENT_CALLS,
   MAX_TOOL_OUTPUT_CHARS,
   extractToolInputDetail,
+  isSubagentToolCall,
+  slimPersistedToolCall,
   summarizeToolInput,
   truncateToolOutput,
 } from './tool-summary.js';
@@ -135,6 +138,8 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
 
       const segments = draft.segments ? [...draft.segments] : [];
       if (event.type === 'tool_start') {
+        const existing = index >= 0 ? toolCalls[index] : undefined;
+        const subagent = event.subagent ?? existing?.subagent;
         const inputSummary = summarizeToolInput(event.input, toolName);
         const rawInputDetail = extractToolInputDetail(event.input, toolName);
         const inputDetail = rawInputDetail && rawInputDetail !== inputSummary ? rawInputDetail : undefined;
@@ -145,6 +150,7 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
           startedAt: now,
           ...(inputSummary ? { inputSummary } : {}),
           ...(inputDetail ? { inputDetail } : {}),
+          ...(subagent ? { subagent } : {}),
         };
         toolCalls[index < 0 ? toolCalls.length : index] = entry;
 
@@ -159,18 +165,20 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
         }
       } else if (event.type === 'tool_output') {
         const existing = index >= 0 ? toolCalls[index] : undefined;
+        const subagent = event.subagent ?? existing?.subagent;
         const rawOutput = event.mode === 'append'
           ? `${existing?.outputSummary ?? ''}${event.output}`
           : event.output;
         const outputSummary = truncateToolOutput(rawOutput, MAX_TOOL_OUTPUT_CHARS);
         const nextEntry: StreamingToolCall = existing
-          ? { ...existing, outputSummary }
+          ? { ...existing, outputSummary, ...(subagent ? { subagent } : {}) }
           : {
               toolCallId,
               toolName,
               status: 'running',
               startedAt: now,
               outputSummary,
+              ...(subagent ? { subagent } : {}),
             };
         toolCalls[index < 0 ? toolCalls.length : index] = nextEntry;
 
@@ -186,9 +194,11 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
             const segOutput = event.mode === 'append'
               ? truncateToolOutput(`${prevSegOutput}${event.output}`, MAX_TOOL_OUTPUT_CHARS)
               : outputSummary;
+            const segSubagent = subagent ?? prevCall.subagent;
             nextCalls[callIdx] = {
               ...prevCall,
               outputSummary: segOutput,
+              ...(segSubagent ? { subagent: segSubagent } : {}),
             };
             segments[i] = { type: 'tools', calls: nextCalls };
             updatedSegment = true;
@@ -208,6 +218,7 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
         }
       } else {
         const existing = index >= 0 ? toolCalls[index] : undefined;
+        const subagent = event.subagent ?? existing?.subagent;
         const outputSummary = event.outputSummary
           ? truncateToolOutput(event.outputSummary)
           : (existing?.outputSummary ?? '');
@@ -219,6 +230,7 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
           finishedAt: now,
           ...(existing?.inputSummary ? { inputSummary: existing.inputSummary } : {}),
           ...(existing?.inputDetail ? { inputDetail: existing.inputDetail } : {}),
+          ...(subagent ? { subagent } : {}),
           outputSummary,
         };
         toolCalls[index < 0 ? toolCalls.length : index] = finishedEntry;
@@ -231,11 +243,13 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
           if (callIdx >= 0) {
             const nextCalls = [...seg.calls];
             const prevCall = nextCalls[callIdx];
+            const segSubagent = subagent ?? prevCall.subagent;
             nextCalls[callIdx] = {
               ...finishedEntry,
               ...(prevCall.startedAt !== undefined ? { startedAt: prevCall.startedAt } : {}),
               ...(prevCall.inputSummary ? { inputSummary: prevCall.inputSummary } : {}),
               ...(prevCall.inputDetail ? { inputDetail: prevCall.inputDetail } : {}),
+              ...(segSubagent ? { subagent: segSubagent } : {}),
             };
             segments[i] = { type: 'tools', calls: nextCalls };
             updatedSegment = true;
@@ -333,9 +347,26 @@ export function finalizeDraftSegments(
         durationMs: seg.durationMs,
       });
     } else if (seg.type === 'tools') {
-      const completedCalls = seg.calls.filter((call) => call.status !== 'running');
+      const completedCalls = seg.calls
+        .filter((call) => call.status !== 'running')
+        .map(slimPersistedToolCall);
       if (completedCalls.length === 0) continue;
-      cleaned.push({ type: 'tools', calls: completedCalls });
+      let keptCalls = completedCalls;
+      let subagentCount = 0;
+      for (const call of completedCalls) {
+        if (isSubagentToolCall(call)) subagentCount++;
+      }
+      if (subagentCount > MAX_PERSISTED_SUBAGENT_CALLS) {
+        let toDrop = subagentCount - MAX_PERSISTED_SUBAGENT_CALLS;
+        keptCalls = completedCalls.filter((call) => {
+          if (toDrop > 0 && isSubagentToolCall(call)) {
+            toDrop--;
+            return false;
+          }
+          return true;
+        });
+      }
+      cleaned.push({ type: 'tools', calls: keptCalls });
     } else if (seg.type === 'plan_exit') {
       cleaned.push({
         type: 'plan_exit',

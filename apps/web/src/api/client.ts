@@ -40,6 +40,11 @@ export {
   listArtifacts,
   getArtifactContent,
   uploadRoomFiles,
+  getRoomTeamwork,
+  getTeamworkMessageFull,
+  getTeamworkAgentTranscript,
+  getTeamworkFile,
+  stopRoomTeamworkSession,
   subscribeRoomEvents,
 } from './rooms.js';
 

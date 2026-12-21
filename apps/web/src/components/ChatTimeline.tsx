@@ -31,6 +31,7 @@ export function ChatTimeline({
   onTranslateMessage,
   onTranslateDraft,
   onSelectArtifact,
+  onOpenTeamwork,
   onPreviewLocalFile,
   onAnswerQuestions,
   onAnswerLiveQuestions,
@@ -240,6 +241,7 @@ export function ChatTimeline({
                               fallback: call,
                             })
                           }
+                          onOpenTeamwork={onOpenTeamwork}
                           onPreviewLocalFile={onPreviewLocalFile}
                         />
                         {msg.questions && (
@@ -304,6 +306,7 @@ export function ChatTimeline({
                   fallback: call,
                 })
               }
+              onOpenTeamwork={onOpenTeamwork}
               onPreviewLocalFile={onPreviewLocalFile}
               onAnswerLiveQuestions={onAnswerLiveQuestions}
             />

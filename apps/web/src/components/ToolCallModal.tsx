@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isShellToolName, type StreamingToolCall } from '@l2y/shared';
+import { isShellToolName, parseSubagentToolCallId, type StreamingToolCall } from '@l2y/shared';
 import { Check, ChevronRight, Copy, WrapText } from 'lucide-react';
 import { Modal } from './Modal.js';
 
@@ -80,8 +80,10 @@ export function ToolCallModal({
   const lineCount = displayInput ? displayInput.split('\n').length : 0;
   const outputLineCount = call.outputSummary ? call.outputSummary.split('\n').length : 0;
 
+  const parsedSub = parseSubagentToolCallId(call.toolCallId);
+  const subLabel = call.subagent?.role || call.subagent?.typeName || parsedSub?.subagentConversationId.slice(0, 8);
   const title = isCommand ? '完整命令' : '工具调用参数';
-  const subtitle = `${call.toolName} · ${toolStatusLabel(call.status)}${
+  const subtitle = `${subLabel ? `[${subLabel}] ` : ''}${call.toolName} · ${toolStatusLabel(call.status)}${
     elapsedMs !== undefined ? ` ${seconds(elapsedMs)}` : ''
   }`;
 

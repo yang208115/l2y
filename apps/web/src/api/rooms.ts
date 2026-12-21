@@ -14,6 +14,9 @@ import type {
   RoomStreamEvent,
   SendMessageInput,
   Task,
+  TeamworkFilePreview,
+  TeamworkSnapshot,
+  TeamworkTranscriptResponse,
   UpdateQueuedMessageInput,
   UpdateRoomInput,
   Workspace,
@@ -271,6 +274,57 @@ export async function uploadRoomFiles(roomId: string, files: File[]): Promise<Ar
     throw new Error(message);
   }
   return data.artifacts ?? [];
+}
+
+export async function getRoomTeamwork(roomId: string): Promise<TeamworkSnapshot> {
+  const res = await requestJson<{ teamwork: TeamworkSnapshot }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/teamwork`,
+  );
+  return res.teamwork;
+}
+
+export async function getTeamworkMessageFull(
+  roomId: string,
+  msgId: string,
+): Promise<{ id: string; content: string; title?: string; timestamp: string }> {
+  const res = await requestJson<{
+    message: { id: string; content: string; title?: string; timestamp: string };
+  }>(`/api/rooms/${encodeURIComponent(roomId)}/teamwork/messages/${encodeURIComponent(msgId)}`);
+  return res.message;
+}
+
+export async function getTeamworkAgentTranscript(
+  roomId: string,
+  convId: string,
+  opts?: { afterStep?: number; limit?: number; fullStep?: number },
+): Promise<TeamworkTranscriptResponse> {
+  const qs = new URLSearchParams();
+  if (opts?.afterStep !== undefined) qs.set('afterStep', String(opts.afterStep));
+  if (opts?.limit !== undefined) qs.set('limit', String(opts.limit));
+  if (opts?.fullStep !== undefined) qs.set('fullStep', String(opts.fullStep));
+  const suffix = qs.toString();
+  const res = await requestJson<{ transcript: TeamworkTranscriptResponse }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/teamwork/agents/${encodeURIComponent(convId)}/transcript${suffix ? `?${suffix}` : ''}`,
+  );
+  return res.transcript;
+}
+
+export async function getTeamworkFile(
+  roomId: string,
+  relativePath: string,
+): Promise<TeamworkFilePreview> {
+  const res = await requestJson<{ file: TeamworkFilePreview }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/teamwork/files?path=${encodeURIComponent(relativePath)}`,
+  );
+  return res.file;
+}
+
+export async function stopRoomTeamworkSession(roomId: string): Promise<TeamworkSnapshot> {
+  const res = await requestJson<{ ok: boolean; teamwork: TeamworkSnapshot }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/teamwork/stop-session`,
+    { method: 'POST' },
+  );
+  return res.teamwork;
 }
 
 export function subscribeRoomEvents(

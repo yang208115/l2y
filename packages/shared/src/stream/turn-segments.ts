@@ -4,6 +4,7 @@ import {
   finalizeDraftSegments,
   resolveCompletedText,
 } from './draft-reducer.js';
+import { slimPersistedToolCall } from './tool-summary.js';
 
 export interface IndexedMessageSegment {
   segment: MessageSegment;
@@ -160,13 +161,15 @@ export function splitDraftAtSteer(
     if (call.status === 'running') {
       runningCalls.push(call);
     } else {
+      const slim = slimPersistedToolCall(call);
       completedCalls.push({
-        toolCallId: call.toolCallId,
-        toolName: call.toolName,
-        status: call.status,
-        ...(call.inputSummary ? { inputSummary: call.inputSummary } : {}),
-        ...(call.inputDetail ? { inputDetail: call.inputDetail } : {}),
-        ...(call.outputSummary ? { outputSummary: call.outputSummary } : {}),
+        toolCallId: slim.toolCallId,
+        toolName: slim.toolName,
+        status: slim.status === 'error' ? 'error' : 'completed',
+        ...(slim.inputSummary ? { inputSummary: slim.inputSummary } : {}),
+        ...(slim.inputDetail ? { inputDetail: slim.inputDetail } : {}),
+        ...(slim.outputSummary ? { outputSummary: slim.outputSummary } : {}),
+        ...(slim.subagent ? { subagent: slim.subagent } : {}),
       });
     }
   }
@@ -264,14 +267,18 @@ export function finalizePartialDraft(
   const segments = finalizeDraftSegments(settledDraft, content, now);
   const toolCalls = settledDraft.toolCalls
     .filter((call) => call.status !== 'running')
-    .map((call): NonNullable<ChatMessage['toolCalls']>[number] => ({
-      toolCallId: call.toolCallId,
-      toolName: call.toolName,
-      status: call.status === 'error' ? 'error' : 'completed',
-      ...(call.inputSummary ? { inputSummary: call.inputSummary } : {}),
-      ...(call.inputDetail ? { inputDetail: call.inputDetail } : {}),
-      ...(call.outputSummary !== undefined ? { outputSummary: call.outputSummary } : {}),
-    }));
+    .map((call): NonNullable<ChatMessage['toolCalls']>[number] => {
+      const slim = slimPersistedToolCall(call);
+      return {
+        toolCallId: slim.toolCallId,
+        toolName: slim.toolName,
+        status: slim.status === 'error' ? 'error' : 'completed',
+        ...(slim.inputSummary ? { inputSummary: slim.inputSummary } : {}),
+        ...(slim.inputDetail ? { inputDetail: slim.inputDetail } : {}),
+        ...(slim.outputSummary !== undefined ? { outputSummary: slim.outputSummary } : {}),
+        ...(slim.subagent ? { subagent: slim.subagent } : {}),
+      };
+    });
 
   const hasOutput =
     content.trim().length > 0

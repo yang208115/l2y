@@ -6,6 +6,10 @@ import {
   TaskStatusSchema,
 } from './common.js';
 import {
+  SubagentOriginSchema,
+  TeamworkSnapshotSchema,
+} from './teamwork.js';
+import {
   ApprovalRequestSchema,
   ArtifactSchema,
   AskQuestionPromptSchema,
@@ -128,6 +132,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
     toolCallId: z.string(),
     toolName: z.string(),
     input: z.unknown(),
+    subagent: SubagentOriginSchema.optional(),
   }),
   z.object({
     type: z.literal('tool_output'),
@@ -135,6 +140,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
     toolName: z.string(),
     output: z.string(),
     mode: z.enum(['append', 'replace']).optional(),
+    subagent: SubagentOriginSchema.optional(),
   }),
   z.object({
     type: z.literal('tool_end'),
@@ -142,6 +148,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
     toolName: z.string(),
     outputSummary: z.string(),
     isError: z.boolean().optional(),
+    subagent: SubagentOriginSchema.optional(),
   }),
   z.object({
     type: z.literal('steps_updated'),
@@ -241,6 +248,7 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
     queuedMessages: z.array(QueuedMessageSchema).optional(),
     btw: BtwStateSchema.nullable().optional(),
     btwThreads: z.array(BtwStateSchema).optional(),
+    teamwork: TeamworkSnapshotSchema.optional(),
   }),
   z.object({ type: z.literal('room_updated'), room: RoomSchema }),
   z.object({
@@ -313,6 +321,11 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('share_updated'),
     roomId: z.string(),
+  }),
+  z.object({
+    type: z.literal('teamwork_updated'),
+    roomId: z.string(),
+    snapshot: TeamworkSnapshotSchema,
   }),
 ]);
 

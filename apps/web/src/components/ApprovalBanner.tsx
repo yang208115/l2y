@@ -1,6 +1,18 @@
 import { useState } from 'react';
-import type { ApprovalRequest, SafetyGuardVerdict } from '@l2y/shared';
+import type { ApprovalRequest, SafetyGuardVerdict, SubagentOrigin } from '@l2y/shared';
 import { Check, CheckCheck, ShieldAlert, Terminal, X } from 'lucide-react';
+
+function readSubagentOrigin(payload: Record<string, unknown>): SubagentOrigin | undefined {
+  const raw = payload._subagent;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.conversationId !== 'string' || !obj.conversationId.trim()) return undefined;
+  return {
+    conversationId: obj.conversationId,
+    ...(typeof obj.role === 'string' && obj.role.trim() ? { role: obj.role.trim() } : {}),
+    ...(typeof obj.typeName === 'string' && obj.typeName.trim() ? { typeName: obj.typeName.trim() } : {}),
+  };
+}
 
 function readSafetyGuardVerdict(payload: Record<string, unknown>): SafetyGuardVerdict | undefined {
   const raw = payload._safetyGuard;
@@ -50,7 +62,7 @@ function ApprovalPayloadPreview({ item }: { item: ApprovalRequest }) {
   }
 
   const sanitizedPayload = Object.fromEntries(
-    Object.entries(item.payload).filter(([key]) => key !== '_safetyGuard'),
+    Object.entries(item.payload).filter(([key]) => key !== '_safetyGuard' && key !== '_subagent'),
   );
   return <pre className="preview">{JSON.stringify(sanitizedPayload, null, 2)}</pre>;
 }
@@ -59,10 +71,12 @@ export function ApprovalBanner({
   approvals,
   onResolve,
   onAutoApprove,
+  onOpenTeamwork,
 }: {
   approvals: ApprovalRequest[];
   onResolve: (id: string, approved: boolean) => void;
   onAutoApprove?: () => Promise<void> | void;
+  onOpenTeamwork?: (convId?: string) => void;
 }) {
   const [enablingAuto, setEnablingAuto] = useState(false);
 
@@ -83,6 +97,9 @@ export function ApprovalBanner({
       <div className="approval-stack">
         {approvals.map((item) => {
           const guard = readSafetyGuardVerdict(item.payload);
+          const subagent = readSubagentOrigin(item.payload);
+          const subagentLabel =
+            subagent?.role || subagent?.typeName || subagent?.conversationId.slice(0, 8);
           const review =
             guard?.utilityReview
             && typeof guard.utilityReview === 'object'
@@ -97,8 +114,32 @@ export function ApprovalBanner({
               <span className="agent-tag" data-agent={item.agent}>
                 @{item.agent}
               </span>
+              {subagent && subagentLabel && (
+                onOpenTeamwork ? (
+                  <button
+                    type="button"
+                    className="approval-subagent-badge is-clickable"
+                    title={`来自 Teamwork 后台子智能体（${subagent.typeName || subagent.conversationId}），点击查看交流`}
+                    onClick={() => onOpenTeamwork(subagent.conversationId)}
+                  >
+                    ↳ {subagentLabel}
+                  </button>
+                ) : (
+                  <span
+                    className="approval-subagent-badge"
+                    title={`来自 Teamwork 后台子智能体（${subagent.typeName || subagent.conversationId}）`}
+                  >
+                    ↳ {subagentLabel}
+                  </span>
+                )
+              )}
               <code className="approval-tool">{item.toolName}</code>
             </div>
+            {subagent && (
+              <div className="approval-subagent-note">
+                来自 Teamwork 后台子智能体请求，主会话本身未在执行该命令
+              </div>
+            )}
             {guard && (
               <div className="approval-safety-note" data-degraded={guard.degraded ? 'true' : 'false'}>
                 <span>

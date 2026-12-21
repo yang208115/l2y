@@ -3,6 +3,7 @@ import {
   finalizeDraftSegments,
   finalizePartialDraft,
   resolveCompletedText,
+  slimPersistedToolCall,
   type AgentEvent,
   type AgentHandoff,
   type ChatMessage,
@@ -218,14 +219,18 @@ export function createTaskStreamHandlers(params: {
       const { reasoning, reasoningDurationMs } = handle.draft;
       const toolCalls = handle.draft.toolCalls
         .filter((call) => call.status !== 'running')
-        .map((call): NonNullable<ChatMessage['toolCalls']>[number] => ({
-          toolCallId: call.toolCallId,
-          toolName: call.toolName,
-          status: call.status === 'error' ? 'error' : 'completed',
-          ...(call.inputSummary ? { inputSummary: call.inputSummary } : {}),
-          ...(call.inputDetail ? { inputDetail: call.inputDetail } : {}),
-          ...(call.outputSummary !== undefined ? { outputSummary: call.outputSummary } : {}),
-        }));
+        .map((call): NonNullable<ChatMessage['toolCalls']>[number] => {
+          const slim = slimPersistedToolCall(call);
+          return {
+            toolCallId: slim.toolCallId,
+            toolName: slim.toolName,
+            status: slim.status === 'error' ? 'error' : 'completed',
+            ...(slim.inputSummary ? { inputSummary: slim.inputSummary } : {}),
+            ...(slim.inputDetail ? { inputDetail: slim.inputDetail } : {}),
+            ...(slim.outputSummary !== undefined ? { outputSummary: slim.outputSummary } : {}),
+            ...(slim.subagent ? { subagent: slim.subagent } : {}),
+          };
+        });
       const segments = finalizeDraftSegments(handle.draft, finalText, now);
       const hasPostSteerContent =
         finalText.trim().length > 0

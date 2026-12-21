@@ -24,6 +24,7 @@ import {
 export {
   hydrateLegacyPlanExitMessages,
   hydrateLegacyToolCallDetails,
+  hydrateSubagentToolCallOrigins,
 } from './repos/legacy-hydration.js';
 export { CustomAgentRepo, McpServerRepo } from './repos/mcp-custom-agent.js';
 export { MemoryRepo, SkillRepo } from './repos/memory-skill.js';

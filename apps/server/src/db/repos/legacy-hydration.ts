@@ -1,4 +1,10 @@
-import type { ChatMessage, MessageSegment, StreamingToolCall } from '@l2y/shared';
+import {
+  parseSubagentToolCallId,
+  type ChatMessage,
+  type MessageSegment,
+  type StreamingToolCall,
+  type SubagentOrigin,
+} from '@l2y/shared';
 
 function splitToolsWithPlanExits<T extends StreamingToolCall>(
   calls: readonly T[],
@@ -121,6 +127,84 @@ export function hydrateLegacyToolCallDetails(
     const detail = details.get(call.toolCallId);
     if (!detail || detail === call.inputSummary) return call;
     return { ...call, inputDetail: detail };
+  };
+
+  return messages.map((msg) => {
+    if (msg.senderType !== 'agy') return msg;
+
+    let toolCallsChanged = false;
+    const nextToolCalls = msg.toolCalls?.map((call) => {
+      const next = hydrateCall(call);
+      if (next !== call) toolCallsChanged = true;
+      return next;
+    });
+
+    let segmentsChanged = false;
+    const nextSegments = msg.segments?.map((seg) => {
+      if (seg.type !== 'tools') return seg;
+      let segChanged = false;
+      const nextCalls = seg.calls.map((call) => {
+        const next = hydrateCall(call);
+        if (next !== call) segChanged = true;
+        return next;
+      });
+      if (!segChanged) return seg;
+      segmentsChanged = true;
+      return { ...seg, calls: nextCalls };
+    });
+
+    if (!toolCallsChanged && !segmentsChanged) return msg;
+    return {
+      ...msg,
+      ...(toolCallsChanged && nextToolCalls ? { toolCalls: nextToolCalls } : {}),
+      ...(segmentsChanged && nextSegments ? { segments: nextSegments } : {}),
+    };
+  });
+}
+
+/**
+ * Hydrate historical Agy messages whose subagent tool calls lack resolved `subagent` role metadata.
+ */
+export function hydrateSubagentToolCallOrigins(
+  messages: ChatMessage[],
+  resolveOrigin: (subagentConversationId: string) => SubagentOrigin | undefined,
+): ChatMessage[] {
+  const needsHydration = messages.some(
+    (msg) =>
+      msg.senderType === 'agy'
+      && (
+        msg.toolCalls?.some(
+          (call) => parseSubagentToolCallId(call.toolCallId) !== null && !call.subagent?.role,
+        )
+        || msg.segments?.some(
+          (seg) =>
+            seg.type === 'tools'
+            && seg.calls.some(
+              (call) => parseSubagentToolCallId(call.toolCallId) !== null && !call.subagent?.role,
+            ),
+        )
+      ),
+  );
+  if (!needsHydration) return messages;
+
+  const hydrateCall = <
+    T extends NonNullable<ChatMessage['toolCalls']>[number] | StreamingToolCall,
+  >(
+    call: T,
+  ): T => {
+    const parsed = parseSubagentToolCallId(call.toolCallId);
+    if (!parsed || call.subagent?.role) return call;
+    const origin = resolveOrigin(parsed.subagentConversationId);
+    if (!origin) return call;
+    if (
+      call.subagent
+      && call.subagent.conversationId === origin.conversationId
+      && call.subagent.role === origin.role
+      && call.subagent.typeName === origin.typeName
+    ) {
+      return call;
+    }
+    return { ...call, subagent: origin };
   };
 
   return messages.map((msg) => {

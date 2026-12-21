@@ -10,6 +10,7 @@ import type {
   ResolvedPluginPanel,
   Room,
   StreamingDraft,
+  TeamworkSnapshot,
 } from '@l2y/shared';
 import type { WorkbenchFilePayload } from '../../../api/client.js';
 import type { ParsedLocalFileUrl } from '../../../localFileUrl.js';
@@ -57,6 +58,7 @@ export interface WorkbenchOpenRequest {
   payload?: WorkbenchFilePayload;
   btwThreadId?: string;
   artifactId?: string;
+  teamworkAgentId?: string;
   title?: string;
 }
 
@@ -72,6 +74,7 @@ export interface WorkbenchSidebarProps {
   streaming: StreamingDraft | null;
   artifacts: Artifact[];
   btwThreads?: readonly BtwState[];
+  teamwork?: TeamworkSnapshot | null;
   selectedAgent?: AgentKind;
   persona?: Persona;
   agyCaps?: AgyCapabilities;
@@ -84,6 +87,8 @@ export interface WorkbenchSidebarProps {
   onBindWorkspace: () => void;
   onSendArtifactToAgent?: (artifact: Artifact, targetAgent?: AgentKind) => void;
   onOpenPluginSettings?: () => void;
+  onRefreshTeamwork?: () => Promise<void>;
+  onStopTeamworkSession?: () => Promise<void>;
   onAskBtw?: (question: string, targetAgent: AgentKind, threadId?: string) => Promise<BtwState>;
   onCancelBtw?: (threadId: string) => Promise<void>;
   onDismissBtw?: (threadId: string) => Promise<void>;

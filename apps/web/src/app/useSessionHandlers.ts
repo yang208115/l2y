@@ -15,6 +15,7 @@ import {
   resumePausedHandoff,
   rollbackMessage,
   sendQueuedMessageNow,
+  stopRoomTeamworkSession,
   updateQueuedMessage,
   uploadRoomFiles,
   type ApiRequestError,
@@ -102,6 +103,29 @@ export function useSessionHandlers({
     },
     [onOpenWorkbench, setWorkbenchOpenRequest],
   );
+
+  const handleOpenTeamwork = useCallback(
+    (agentId?: string) => {
+      onOpenWorkbench();
+      const seq = ++workbenchRequestSeqRef.current;
+      setWorkbenchOpenRequest({
+        seq,
+        kind: 'teamwork',
+        ...(agentId ? { teamworkAgentId: agentId } : {}),
+      });
+    },
+    [onOpenWorkbench, setWorkbenchOpenRequest],
+  );
+
+  const handleStopTeamworkSession = room
+    ? async () => {
+        try {
+          await stopRoomTeamworkSession(room.id);
+        } catch (err) {
+          onError(err as Error);
+        }
+      }
+    : undefined;
 
   const handlePreviewLocalFile = useCallback(
     async (file: ParsedLocalFileUrl): Promise<LocalFilePreviewOutcome> => {
@@ -361,6 +385,8 @@ export function useSessionHandlers({
     setHandoffActing,
     handleAskBtw,
     handleOpenArtifact,
+    handleOpenTeamwork,
+    handleStopTeamworkSession,
     handlePreviewLocalFile,
     handleResumeHandoff,
     handleDiscardHandoff,

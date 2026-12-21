@@ -38,6 +38,7 @@ export interface ChatTimelineProps {
   onTranslateMessage?: (messageId: string, input: TranslateMessageInput) => Promise<void>;
   onTranslateDraft?: (input: TranslateDraftInput) => Promise<void>;
   onSelectArtifact: (artifact: Artifact) => void;
+  onOpenTeamwork?: (convId?: string) => void;
   onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
   onAnswerQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;
   onAnswerLiveQuestions?: (content: string, targetAgent?: AgentKind) => Promise<void>;

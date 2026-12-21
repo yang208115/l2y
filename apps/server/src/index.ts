@@ -3,16 +3,19 @@ import path from 'node:path';
 import { serve, type HttpBindings } from '@hono/node-server';
 import { Hono } from 'hono';
 import { ZodError } from 'zod';
+import { AcpSessionPool } from './adapters/acp-session-pool.js';
 import { AgyAcpAdapter } from './adapters/agy-acp.js';
 import { CodexAdapter, resolveCodexSandboxMode } from './adapters/codex.js';
 import { PersonalAgentAdapter } from './adapters/personal.js';
 import { AdapterRegistry } from './adapters/types.js';
 import { loadConfig } from './config.js';
+import { AgyTeamworkMonitor } from './core/agy-teamwork/index.js';
 import { ApprovalGate } from './core/approvals.js';
 import { ArtifactStore } from './core/artifacts.js';
 import { ContextAnalysisService } from './core/context-analysis.js';
 import { RoomEventBus } from './core/events.js';
 import { RoomHub } from './core/hub.js';
+import { createBackgroundApprovalHandler } from './core/hub/background-approval.js';
 import { ProfileMemoryService } from './core/profile-memory.js';
 import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
 import { RESTART_EXIT_CODE, ServerRestart } from './core/restart.js';
@@ -40,6 +43,7 @@ import { PluginRuntimeManager } from './plugins/runtime-manager.js';
 import { PluginService } from './plugins/service.js';
 import { createPluginRoutes } from './routes/plugins.js';
 import { createRoomRoutes, createContextRoutes } from './routes/rooms.js';
+import { createTeamworkRoutes } from './routes/teamwork.js';
 import { createPublicShareRoutes } from './routes/share-public.js';
 import { createRoomShareRoutes } from './routes/shares.js';
 import { createSiwcRoutes } from './routes/siwc.js';
@@ -92,11 +96,50 @@ const profileMemory = new ProfileMemoryService({
   settings: repos.settings,
 });
 
+const utilityAi = new UtilityAiService({
+  settings: repos.settings,
+  siwc,
+  siwcModels,
+});
+const safetyGuard = new SafetyGuardService({
+  settings: repos.settings,
+  siwc,
+});
+const acpSessionPool: AcpSessionPool = new AcpSessionPool({
+  hasAliveSubagents: (sessionId) => teamworkMonitor.hasAliveSubagents(sessionId),
+  onStatusChange: (roomId, sessionId) => teamworkMonitor.notifyActivity(roomId, sessionId),
+});
+const teamworkMonitor = new AgyTeamworkMonitor({
+  repos,
+  bus,
+  getKeepAliveStatus: (roomId) => acpSessionPool.getRoomStatus(roomId),
+});
+const onBackgroundApproval = createBackgroundApprovalHandler({
+  repos,
+  approvals,
+  bus,
+  safetyGuard,
+  utilityAi,
+});
 const agyAdapter = new AgyAcpAdapter({
   mode: process.env.L2Y_AGY_MODE,
   sandbox: process.env.L2Y_AGY_SANDBOX === '1',
   settings: repos.settings,
   acpMessages: repos.acpMessages,
+  sessionPool: acpSessionPool,
+  onBackgroundApproval,
+  onSessionBound: (roomId, sessionId) => teamworkMonitor.notifyActivity(roomId, sessionId),
+  resolveSubagent: (rootSessionId, subagentConversationId) =>
+    teamworkMonitor.resolveSubagent(rootSessionId, subagentConversationId),
+  onSubagentActivity: (rootSessionId) => {
+    const rooms = repos.rooms.list();
+    for (const room of rooms) {
+      if (teamworkMonitor.resolveRootSessionId(room.id) === rootSessionId) {
+        teamworkMonitor.notifyActivity(room.id, rootSessionId);
+        break;
+      }
+    }
+  },
 });
 const contextAnalysis = new ContextAnalysisService({
   repos,
@@ -132,15 +175,6 @@ adapters.register(agyAdapter);
 
 const host = config.host === '0.0.0.0' ? '127.0.0.1' : config.host === '::' ? '::1' : config.host;
 const callbackUrl = `http://${host.includes(':') ? '[' + host + ']' : host}:${config.port}/internal/hooks/codex`;
-const utilityAi = new UtilityAiService({
-  settings: repos.settings,
-  siwc,
-  siwcModels,
-});
-const safetyGuard = new SafetyGuardService({
-  settings: repos.settings,
-  siwc,
-});
 const terminalManager = new TerminalManager({
   available: isLoopbackHost(config.host),
 });
@@ -304,7 +338,22 @@ app.route('/api/workspaces', createWorkspaceRoutes(repos));
 app.route('/api/context', createContextRoutes(contextAnalysis));
 app.route('/s', createPublicShareRoutes(shareService));
 app.route('/api/rooms', createRoomShareRoutes(repos, bus, shareService));
-app.route('/api/rooms', createRoomRoutes(repos, bus, hub, artifacts, contextAnalysis));
+app.route(
+  '/api/rooms',
+  createTeamworkRoutes({
+    repos,
+    monitor: teamworkMonitor,
+    agyAdapter,
+    allowLocalFilesystem: isLoopbackHost(config.host),
+  }),
+);
+app.route(
+  '/api/rooms',
+  createRoomRoutes(repos, bus, hub, artifacts, contextAnalysis, {
+    teamworkMonitor,
+    onRoomSessionReset: (roomId) => agyAdapter.closeRoomSession(roomId),
+  }),
+);
 app.route('/api/approvals', createApprovalRoutes(repos.approvals, approvals));
 app.route(
   '/api/artifacts',
@@ -373,8 +422,10 @@ function shutdown(signal: string, exitCode = 0): void {
   // Open room event streams would otherwise keep server.close() waiting indefinitely.
   if (server instanceof Server) setTimeout(() => server.closeAllConnections(), 250).unref();
   terminalManager.closeAll();
+  teamworkMonitor.closeAll();
   void Promise.allSettled([
     closed,
+    agyAdapter.closeAll(),
     pluginIngress.stop(),
     pluginRuntimeManager.stopAll(),
     mcpManager.closeAll(),

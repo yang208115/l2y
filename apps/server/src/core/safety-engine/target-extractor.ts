@@ -51,7 +51,7 @@ function extractCompactToolArgs(payload: Record<string, unknown>): Record<string
   if (Object.keys(toolInput).length > 0) return toolInput;
   const copy: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(payload)) {
-    if (k === '_safetyGuard' || k === 'options' || k === 'mode') continue;
+    if (k === '_safetyGuard' || k === '_subagent' || k === 'options' || k === 'mode') continue;
     copy[k] = v;
   }
   return copy;

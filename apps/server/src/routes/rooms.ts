@@ -16,6 +16,7 @@ import {
   UpdateRoomInputSchema,
   type Artifact,
 } from '@l2y/shared';
+import type { AgyTeamworkMonitor } from '../core/agy-teamwork/index.js';
 import { inferMimeType, type ArtifactStore } from '../core/artifacts.js';
 import { ContextAnalysisService } from '../core/context-analysis.js';
 import type { RoomEventBus } from '../core/events.js';
@@ -24,6 +25,7 @@ import { resolveDefaultApprovalMode } from '../core/provider-settings.js';
 import {
   hydrateLegacyPlanExitMessages,
   hydrateLegacyToolCallDetails,
+  hydrateSubagentToolCallOrigins,
   type Repositories,
 } from '../db/repos.js';
 import { resolveWorkspacePath } from './workspaces.js';
@@ -79,12 +81,18 @@ export function createContextRoutes(contextAnalysis: ContextAnalysisService): Ho
   return app;
 }
 
+export interface RoomRoutesOptions {
+  teamworkMonitor?: AgyTeamworkMonitor;
+  onRoomSessionReset?: (roomId: string) => Promise<void> | void;
+}
+
 export function createRoomRoutes(
   repos: Repositories,
   bus: RoomEventBus,
   hub: RoomHub,
   artifacts?: ArtifactStore,
   contextAnalysis?: ContextAnalysisService,
+  options?: RoomRoutesOptions,
 ): Hono {
   const app = new Hono();
   const analyzer = contextAnalysis ?? new ContextAnalysisService({ repos });
@@ -133,11 +141,19 @@ export function createRoomRoutes(
       }
     }
 
+    const existingRoom = repos.rooms.getById(id);
     const updated = repos.rooms.update(id, {
       ...parsed,
       workspacePath: nextWorkspacePath,
     });
     if (!updated) return c.json({ error: 'Room not found' }, 404);
+    if (
+      existingRoom
+      && nextWorkspacePath !== undefined
+      && existingRoom.workspacePath !== updated.workspacePath
+    ) {
+      void options?.onRoomSessionReset?.(id);
+    }
     bus.emit(id, { type: 'room_updated', room: updated });
     if (
       parsed.approvalMode === 'auto'
@@ -158,19 +174,31 @@ export function createRoomRoutes(
     hub.dismissBtw(roomId);
     hub.clearRoomExternalWakes(roomId);
     analyzer.clearRoomSnapshot(roomId);
+    void options?.onRoomSessionReset?.(roomId);
     return c.json({ ok: true });
   });
 
   app.get('/:id/messages', (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
-    const messages = hydrateLegacyToolCallDetails(
+    const hydratedBase = hydrateLegacyToolCallDetails(
       hydrateLegacyPlanExitMessages(
         repos.messages.listByRoom(room.id),
         () => repos.acpMessages.findExitPlansByRoom(room.id),
       ),
       () => repos.acpMessages.findToolInputDetailsByRoom(room.id),
     );
+    const teamworkMonitor = options?.teamworkMonitor;
+    const messages = teamworkMonitor
+      ? (() => {
+          const rootSessionId = teamworkMonitor.resolveRootSessionId(room.id);
+          return rootSessionId
+            ? hydrateSubagentToolCallOrigins(hydratedBase, (subId) =>
+                teamworkMonitor.resolveSubagent(rootSessionId, subId),
+              )
+            : hydratedBase;
+        })()
+      : hydratedBase;
     return c.json({ messages });
   });
 
@@ -541,6 +569,11 @@ export function createRoomRoutes(
           });
       };
 
+      const initialTeamwork = options?.teamworkMonitor?.getSnapshot(roomId);
+      const includeTeamwork = Boolean(
+        initialTeamwork && (initialTeamwork.hasTeamwork || initialTeamwork.keepAlive.state !== 'none'),
+      );
+
       sendEvent('room_event', {
         type: 'connected',
         roomId,
@@ -549,6 +582,7 @@ export function createRoomRoutes(
         queuedMessages: repos.queuedMessages.listByRoom(roomId),
         btw: hub.getBtwState(roomId),
         btwThreads: hub.listBtwThreads(roomId),
+        ...(includeTeamwork ? { teamwork: initialTeamwork } : {}),
       });
 
       sendEvent('room_event', { type: 'room_updated', room });
@@ -556,6 +590,7 @@ export function createRoomRoutes(
       const unsubscribe = bus.subscribe(roomId, (event) => {
         sendEvent('room_event', event);
       });
+      const stopTeamworkWatch = options?.teamworkMonitor?.acquireWatch(roomId);
 
       const heartbeat = setInterval(() => {
         if (closed) return;
@@ -569,6 +604,7 @@ export function createRoomRoutes(
           closed = true;
           clearInterval(heartbeat);
           unsubscribe();
+          stopTeamworkWatch?.();
           resolve();
         });
       });

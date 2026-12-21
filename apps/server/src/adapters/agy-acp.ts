@@ -7,6 +7,8 @@ import type {
   AgentHealth,
   AgyCapabilities,
   AgyUsageSnapshot,
+  ApprovalRequest,
+  TeamworkSessionKeepAlive,
   TokenUsage,
   UpdateAgyConfigInput,
 } from '@l2y/shared';
@@ -18,6 +20,7 @@ import {
   type AcpProbeResult,
   probeAcpModels,
 } from './acp-client.js';
+import type { AcpSessionPool } from './acp-session-pool.js';
 import { AgyUsageService } from './agy-usage.js';
 import {
   buildAgentPrompt,
@@ -68,6 +71,11 @@ export interface AgyAcpAdapterOptions extends AcpOptions {
   settings?: SettingsRepo;
   acpMessages?: Pick<AcpMessageRepo, 'append'>;
   usageService?: AgyUsageService;
+  sessionPool?: AcpSessionPool;
+  onSessionBound?: (roomId: string, sessionId: string) => void;
+  onBackgroundApproval?: (
+    req: Omit<ApprovalRequest, 'id' | 'status' | 'createdAt' | 'resolvedAt'>,
+  ) => Promise<boolean>;
 }
 
 export class AgyAcpAdapter implements AgentAdapter {
@@ -229,6 +237,18 @@ export class AgyAcpAdapter implements AgentAdapter {
     return this.usageService.read(options);
   }
 
+  getRoomSessionStatus(roomId: string): TeamworkSessionKeepAlive {
+    return this.options.sessionPool?.getRoomStatus(roomId) ?? { state: 'none', aliveSubagentCount: 0 };
+  }
+
+  async closeRoomSession(roomId: string): Promise<void> {
+    await this.options.sessionPool?.closeRoom(roomId);
+  }
+
+  async closeAll(): Promise<void> {
+    await this.options.sessionPool?.closeAll();
+  }
+
   private buildAgyPrompt(
     rawPrompt: string,
     inputArtifacts: AdapterRunContext['inputArtifacts'],
@@ -273,30 +293,29 @@ export class AgyAcpAdapter implements AgentAdapter {
 
     let latestCompactUsage: TokenUsage | undefined;
     let boundSessionId = task.externalSessionId;
-    const runCtx: AdapterRunContext = isCompact
-      ? {
-          ...ctx,
-          emit: (event) => {
-            if (event.type === 'session_bound') {
-              boundSessionId = event.externalSessionId;
-              ctx.emit(event);
-              return;
-            }
-            if (event.type === 'usage_updated') {
-              latestCompactUsage = event.usage;
-              // Compaction telemetry reports pre-compaction input + summary output as `used`,
-              // not the post-compaction window occupancy. Strip `contextUsed` so the meter
-              // does not falsely lock at 100%.
-              const { contextUsed: _discarded, ...strippedUsage } = event.usage;
-              ctx.emit({ ...event, usage: strippedUsage });
-              return;
-            }
-            ctx.emit(event);
-          },
+    const runCtx: AdapterRunContext = {
+      ...ctx,
+      emit: (event) => {
+        if (event.type === 'session_bound') {
+          boundSessionId = event.externalSessionId;
+          this.options.onSessionBound?.(task.roomId, event.externalSessionId);
+          ctx.emit(event);
+          return;
         }
-      : ctx;
+        if (isCompact && event.type === 'usage_updated') {
+          latestCompactUsage = event.usage;
+          // Compaction telemetry reports pre-compaction input + summary output as `used`,
+          // not the post-compaction window occupancy. Strip `contextUsed` so the meter
+          // does not falsely lock at 100%.
+          const { contextUsed: _discarded, ...strippedUsage } = event.usage;
+          ctx.emit({ ...event, usage: strippedUsage });
+          return;
+        }
+        ctx.emit(event);
+      },
+    };
 
-    const client = new AcpClient(runCtx, {
+    const clientOptions: AcpOptions = {
       ...this.options,
       getConfig: () => ({
         model: this.options.settings?.get('agyModel') || this.options.model,
@@ -322,16 +341,74 @@ export class AgyAcpAdapter implements AgentAdapter {
         });
         this.options.onRawMessage?.(message, meta);
       },
-    });
+    };
+
+    const pool = this.options.sessionPool;
+    const reusedClient = pool?.acquire(task.roomId, targetCwd, task.externalSessionId);
+    let client: AcpClient;
+    if (reusedClient) {
+      reusedClient.rebindTurn(runCtx, clientOptions);
+      client = reusedClient;
+    } else {
+      client = new AcpClient(runCtx, clientOptions);
+      pool?.register(task.roomId, targetCwd, client, task.id);
+    }
+
     this.clients.set(task.id, { client, artifacts: ctx.artifacts });
     const abort = () => { void client.cancel(); };
     signal.addEventListener('abort', abort, { once: true });
     let finalText: string | undefined;
     try {
-      finalText = await client.run(prompt, { requireExistingSession: isCompact });
+      finalText = await client.run(prompt, {
+        requireExistingSession: isCompact,
+        keepAlive: Boolean(pool) && !signal.aborted,
+      });
     } finally {
       signal.removeEventListener('abort', abort);
       this.clients.delete(task.id);
+      if (pool) {
+        if (!signal.aborted && !client.isClosed()) {
+          const lastSessionId = client.getSessionId() || boundSessionId || task.externalSessionId;
+          pool.releaseAfterTurn(
+            task.roomId,
+            targetCwd,
+            client,
+            task.id,
+            (bgSignal) => ({
+              task: {
+                ...task,
+                externalSessionId: lastSessionId,
+                status: 'running',
+              },
+              emit: () => {},
+              requestApproval: async (req) => {
+                if (bgSignal.aborted) return false;
+                if (!this.options.onBackgroundApproval) return false;
+                return this.options.onBackgroundApproval(req);
+              },
+              signal: bgSignal,
+            }),
+            {
+              ...clientOptions,
+              onRawMessage: (message, meta) => {
+                this.options.acpMessages?.append({
+                  roomId: task.roomId,
+                  taskId: task.id,
+                  externalSessionId: meta.sessionId || lastSessionId,
+                  direction: 'in',
+                  method: meta.method,
+                  sessionUpdate: meta.sessionUpdate,
+                  payload: message,
+                });
+                pool.touch(task.roomId);
+                this.options.onRawMessage?.(message, meta);
+              },
+            },
+          );
+        } else {
+          pool.remove(task.roomId, targetCwd, client);
+        }
+      }
       if (!signal.aborted) {
         this.usageService.invalidateCache();
       }
