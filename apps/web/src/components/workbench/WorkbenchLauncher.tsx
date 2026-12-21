@@ -48,6 +48,8 @@ function ToolIcon({
       return <Clock size={size} className={className} />;
     case 'gauge':
       return <Gauge size={size} className={className} />;
+    case 'package':
+      return <Package size={size} className={className} />;
     case 'sparkles':
       return <Sparkles size={size} className={className} />;
     case 'bar_chart':
@@ -63,7 +65,6 @@ interface Props {
   onSelectTool: (kind: WorkbenchToolKind) => void;
   onOpenFile: (relPath: string) => void;
   onBindWorkspace: () => void;
-  onOpenArtifacts: () => void;
 }
 
 export function WorkbenchLauncher({
@@ -73,7 +74,6 @@ export function WorkbenchLauncher({
   onSelectTool,
   onOpenFile,
   onBindWorkspace,
-  onOpenArtifacts,
 }: Props) {
   const [query, setQuery] = useState('');
   const [matchedFiles, setMatchedFiles] = useState<Array<{ path: string; name: string }>>([]);
@@ -181,18 +181,6 @@ export function WorkbenchLauncher({
                   <FolderOpen size={14} />
                   <span>{workspacePath ? '切换工作区目录' : '绑定工作区目录'}</span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wb-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenArtifacts();
-                  }}
-                >
-                  <Package size={14} />
-                  <span>查看会话产物 ({artifactCount})</span>
-                </button>
               </div>
             )}
           </div>
@@ -208,6 +196,9 @@ export function WorkbenchLauncher({
             >
               <ToolIcon icon={item.icon} size={16} className="wb-launcher-item-icon" />
               <span className="flex-1 text-left">{item.label}</span>
+              {item.kind === 'artifacts' && artifactCount > 0 && (
+                <span className="wb-launcher-badge shrink-0">{artifactCount}</span>
+              )}
             </button>
           ))}
 

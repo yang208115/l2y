@@ -8,7 +8,7 @@ import type {
   TaskStatus,
 } from '@l2y/shared';
 
-export type BuiltinWorkbenchToolKind = 'review' | 'file' | 'terminal' | 'btw';
+export type BuiltinWorkbenchToolKind = 'review' | 'file' | 'terminal' | 'btw' | 'artifacts';
 export type WorkbenchToolKind = BuiltinWorkbenchToolKind | `plugin:${string}`;
 export type WorkbenchTabKind = 'launcher' | WorkbenchToolKind;
 
@@ -16,7 +16,7 @@ export interface WorkbenchToolDescriptor {
   kind: WorkbenchToolKind;
   label: string;
   defaultTitle: string;
-  icon: 'files' | 'file' | 'terminal' | 'side_question' | PluginPanelIcon;
+  icon: 'files' | 'file' | 'terminal' | 'side_question' | 'package' | PluginPanelIcon;
   singleton: boolean;
   source: 'builtin' | 'plugin';
   description?: string;
@@ -56,6 +56,15 @@ export const BUILTIN_WORKBENCH_TOOLS: ReadonlyArray<WorkbenchToolDescriptor> = [
     singleton: false,
     source: 'builtin',
     description: 'Ask a side question without interrupting the current task',
+  },
+  {
+    kind: 'artifacts',
+    label: 'Artifacts',
+    defaultTitle: 'Artifacts',
+    icon: 'package',
+    singleton: true,
+    source: 'builtin',
+    description: '查看当前会话的产物：上传附件、生成图片、Git 差异与命令日志',
   },
 ];
 

@@ -44,20 +44,23 @@ test('buildWorkbenchToolRegistry keeps built-ins first and excludes disabled or 
   const registry = buildWorkbenchToolRegistry([activePanel, disabledPanel, conflictedPanel]);
   assert.deepEqual(
     registry.map((item) => item.kind),
-    ['review', 'file', 'terminal', 'btw', 'plugin:task-monitor:panel:stats'],
+    ['review', 'file', 'terminal', 'btw', 'artifacts', 'plugin:task-monitor:panel:stats'],
   );
   assert.equal(registry[0].singleton, true);
   assert.equal(registry[2].singleton, false);
   assert.equal(registry[3].singleton, false);
   assert.equal(registry[3].label, 'Side Question');
   assert.equal(registry[4].singleton, true);
-  assert.equal(registry[4].source, 'plugin');
+  assert.equal(registry[4].label, 'Artifacts');
+  assert.equal(registry[4].icon, 'package');
+  assert.equal(registry[5].singleton, true);
+  assert.equal(registry[5].source, 'plugin');
 });
 
 test('filterWorkbenchTools matches built-in labels, plugin title, plugin name, and slug', () => {
   const registry = buildWorkbenchToolRegistry([makePanel()]);
 
-  assert.equal(filterWorkbenchTools(registry, '').length, 5);
+  assert.equal(filterWorkbenchTools(registry, '').length, 6);
   assert.deepEqual(
     filterWorkbenchTools(registry, 'term').map((t) => t.kind),
     ['terminal'],
@@ -65,6 +68,14 @@ test('filterWorkbenchTools matches built-in labels, plugin title, plugin name, a
   assert.deepEqual(
     filterWorkbenchTools(registry, 'side question').map((t) => t.kind),
     ['btw'],
+  );
+  assert.deepEqual(
+    filterWorkbenchTools(registry, 'artifacts').map((t) => t.kind),
+    ['artifacts'],
+  );
+  assert.deepEqual(
+    filterWorkbenchTools(registry, '产物').map((t) => t.kind),
+    ['artifacts'],
   );
   assert.deepEqual(
     filterWorkbenchTools(registry, '任务监控').map((t) => t.kind),

@@ -3,12 +3,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Columns2,
   FileCode2,
   FolderPlus,
   GitBranch,
   List,
   Loader2,
   RefreshCw,
+  Rows2,
 } from 'lucide-react';
 import {
   getWorkbenchGitDiff,
@@ -18,6 +20,8 @@ import {
   type WorkbenchGitDiffResponse,
 } from '../../api/client.js';
 import { FileTypeIcon } from './FileTypeIcon.js';
+import { firstAddedLineNumber, parsePatchToSplitRows } from './gitDiffParser.js';
+import { SplitDiffTable } from './SplitDiffTable.js';
 
 interface ParsedDiffLine {
   kind: 'hunk' | 'add' | 'del' | 'ctx' | 'meta';
@@ -117,6 +121,7 @@ export function ReviewPane({
   onOpenFile,
 }: Props) {
   const [scope, setScope] = useState<GitDiffScope>('all');
+  const [viewMode, setViewMode] = useState<'split' | 'unified'>('split');
   const [data, setData] = useState<WorkbenchGitDiffResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -224,6 +229,26 @@ export function ReviewPane({
         </div>
 
         <div className="wb-subheader-right">
+          <div className="wb-scope-group" role="group" aria-label="Diff 视图模式">
+            <button
+              type="button"
+              className="wb-scope-btn wb-split-mode-btn"
+              aria-pressed={viewMode === 'split'}
+              onClick={() => setViewMode('split')}
+            >
+              <Columns2 size={12.5} aria-hidden="true" />
+              <span>双栏</span>
+            </button>
+            <button
+              type="button"
+              className="wb-scope-btn wb-split-mode-btn"
+              aria-pressed={viewMode === 'unified'}
+              onClick={() => setViewMode('unified')}
+            >
+              <Rows2 size={12.5} aria-hidden="true" />
+              <span>单栏</span>
+            </button>
+          </div>
           <button
             type="button"
             className="wb-icon-btn"
@@ -283,6 +308,7 @@ export function ReviewPane({
               <DiffFileCard
                 key={file.path}
                 file={file}
+                viewMode={viewMode}
                 collapsed={Boolean(collapsedFiles[file.path])}
                 onToggle={() =>
                   setCollapsedFiles((prev) => ({ ...prev, [file.path]: !prev[file.path] }))
@@ -334,20 +360,26 @@ export function ReviewPane({
 
 function DiffFileCard({
   file,
+  viewMode,
   collapsed,
   onToggle,
   onOpenFile,
   registerRef,
 }: {
   file: WorkbenchGitDiffFile;
+  viewMode: 'split' | 'unified';
   collapsed: boolean;
   onToggle: () => void;
   onOpenFile: (relPath: string, line?: number) => void;
   registerRef: (el: HTMLElement | null) => void;
 }) {
-  const lines = useMemo(
-    () => (collapsed || file.isBinary ? [] : parsePatchLines(file.patch)),
-    [collapsed, file.isBinary, file.patch],
+  const unifiedLines = useMemo(
+    () => (collapsed || file.isBinary || viewMode !== 'unified' ? [] : parsePatchLines(file.patch)),
+    [collapsed, file.isBinary, file.patch, viewMode],
+  );
+  const splitRows = useMemo(
+    () => (collapsed || file.isBinary || viewMode !== 'split' ? [] : parsePatchToSplitRows(file.patch)),
+    [collapsed, file.isBinary, file.patch, viewMode],
   );
   const st = statusLabel(file.status);
   const baseName = file.path.split('/').pop() || file.path;
@@ -381,7 +413,11 @@ function DiffFileCard({
               title={`在 File 视图打开 ${file.path}`}
               aria-label={`打开文件 ${file.path}`}
               onClick={() => {
-                const firstAdded = lines.find((l) => l.newLine !== null)?.newLine ?? undefined;
+                const firstAdded = collapsed
+                  ? firstAddedLineNumber(parsePatchToSplitRows(file.patch))
+                  : viewMode === 'split'
+                    ? firstAddedLineNumber(splitRows)
+                    : (unifiedLines.find((l) => l.newLine !== null)?.newLine ?? undefined);
                 onOpenFile(file.path, firstAdded);
               }}
             >
@@ -392,30 +428,42 @@ function DiffFileCard({
       </header>
 
       {!collapsed && (
-        <div className="wb-diff-table-wrap">
-          {file.isBinary ? (
-            <div className="wb-diff-empty">Binary file changed</div>
-          ) : lines.length === 0 ? (
+        file.isBinary ? (
+          <div className="wb-diff-empty">Binary file changed</div>
+        ) : viewMode === 'split' ? (
+          splitRows.length === 0 ? (
             <div className="wb-diff-empty">No textual line changes</div>
           ) : (
-            <div className="wb-diff-rows">
-              {lines.map((line, idx) => (
-                <div key={idx} className="wb-diff-row" data-kind={line.kind}>
-                  {line.kind === 'hunk' || line.kind === 'meta' ? (
-                    <div className="wb-diff-hunk-cell">{line.text}</div>
-                  ) : (
-                    <>
-                      <span className="wb-diff-ln">{line.oldLine ?? ''}</span>
-                      <span className="wb-diff-ln">{line.newLine ?? ''}</span>
-                      <span className="wb-diff-sign">{line.marker}</span>
-                      <span className="wb-diff-code">{line.text || ' '}</span>
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+            <SplitDiffTable
+              rows={splitRows}
+              leftHeader={file.status === 'U' ? '变更前（未跟踪）' : '变更前'}
+              rightHeader="变更后"
+            />
+          )
+        ) : (
+          <div className="wb-diff-table-wrap">
+            {unifiedLines.length === 0 ? (
+              <div className="wb-diff-empty">No textual line changes</div>
+            ) : (
+              <div className="wb-diff-rows">
+                {unifiedLines.map((line, idx) => (
+                  <div key={idx} className="wb-diff-row" data-kind={line.kind}>
+                    {line.kind === 'hunk' || line.kind === 'meta' ? (
+                      <div className="wb-diff-hunk-cell">{line.text}</div>
+                    ) : (
+                      <>
+                        <span className="wb-diff-ln">{line.oldLine ?? ''}</span>
+                        <span className="wb-diff-ln">{line.newLine ?? ''}</span>
+                        <span className="wb-diff-sign">{line.marker}</span>
+                        <span className="wb-diff-code">{line.text || ' '}</span>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )
       )}
     </section>
   );

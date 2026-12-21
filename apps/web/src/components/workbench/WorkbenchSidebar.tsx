@@ -30,6 +30,7 @@ import {
   Maximize2,
   MessageSquarePlus,
   Minimize2,
+  Package,
   PanelLeft,
   PanelRight,
   Plus,
@@ -37,6 +38,7 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react';
+import { ArtifactsPane, type ArtifactSelectRequest } from './ArtifactsPane.js';
 import { FilePane } from './FilePane.js';
 import { PluginRoomTaskStatsPane } from './PluginRoomTaskStatsPane.js';
 import { ReviewPane } from './ReviewPane.js';
@@ -88,6 +90,8 @@ function TabIcon({ descriptor }: { descriptor?: WorkbenchToolDescriptor }) {
       return <SquareTerminal size={13.5} className="shrink-0" />;
     case 'side_question':
       return <MessageSquarePlus size={13.5} className="shrink-0" />;
+    case 'package':
+      return <Package size={13.5} className="shrink-0" />;
     case 'activity':
       return <Activity size={13.5} className="shrink-0" />;
     case 'bar_chart':
@@ -115,6 +119,7 @@ export interface WorkbenchOpenRequest {
   endLine?: number;
   payload?: WorkbenchFilePayload;
   btwThreadId?: string;
+  artifactId?: string;
   title?: string;
 }
 
@@ -140,7 +145,7 @@ interface Props {
   onToggleMaximize: () => void;
   onClose: () => void;
   onBindWorkspace: () => void;
-  onOpenArtifacts: () => void;
+  onSendArtifactToAgent?: (artifact: Artifact, targetAgent?: AgentKind) => void;
   onOpenPluginSettings?: () => void;
   onAskBtw?: (question: string, targetAgent: AgentKind, threadId?: string) => Promise<BtwState>;
   onCancelBtw?: (threadId: string) => Promise<void>;
@@ -173,7 +178,7 @@ export function WorkbenchSidebar({
   onToggleMaximize,
   onClose,
   onBindWorkspace,
-  onOpenArtifacts,
+  onSendArtifactToAgent,
   onOpenPluginSettings,
   onAskBtw,
   onCancelBtw,
@@ -201,6 +206,7 @@ export function WorkbenchSidebar({
     payload?: WorkbenchFilePayload;
     seq: number;
   }>();
+  const [artifactRequest, setArtifactRequest] = useState<ArtifactSelectRequest>();
 
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const panelRef = useRef<HTMLElement>(null);
@@ -360,6 +366,7 @@ export function WorkbenchSidebar({
         endLine?: number;
         payload?: WorkbenchFilePayload;
         btwThreadId?: string;
+        artifactId?: string;
         title?: string;
       },
     ) => {
@@ -373,6 +380,13 @@ export function WorkbenchSidebar({
           line: options.line,
           endLine: options.endLine,
           payload: options.payload,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
+
+      if (options?.artifactId) {
+        setArtifactRequest((prev) => ({
+          artifactId: options.artifactId!,
           seq: (prev?.seq ?? 0) + 1,
         }));
       }
@@ -455,6 +469,7 @@ export function WorkbenchSidebar({
       endLine: openRequest.endLine,
       payload: openRequest.payload,
       btwThreadId: openRequest.btwThreadId,
+      artifactId: openRequest.artifactId,
       title: openRequest.title,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -683,7 +698,6 @@ export function WorkbenchSidebar({
                       })
                     }
                     onBindWorkspace={onBindWorkspace}
-                    onOpenArtifacts={onOpenArtifacts}
                   />
                 )}
 
@@ -774,6 +788,15 @@ export function WorkbenchSidebar({
                     onShowAnchor={onShowAnchor}
                     onInsertToMainChat={onInsertToMainChat}
                     onPreviewLocalFile={onPreviewLocalFile}
+                  />
+                )}
+
+                {tab.kind === 'artifacts' && (
+                  <ArtifactsPane
+                    artifacts={artifacts}
+                    workspacePath={workspacePath}
+                    selectedRequest={artifactRequest}
+                    onSendArtifactToAgent={onSendArtifactToAgent}
                   />
                 )}
                 {descriptor?.pluginMeta?.template === 'room_task_stats' && (

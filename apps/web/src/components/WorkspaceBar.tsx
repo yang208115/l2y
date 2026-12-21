@@ -12,7 +12,6 @@ import {
   GitBranch,
   Home,
   Loader2,
-  Package,
   PanelLeftOpen,
   PanelRight,
   Pencil,
@@ -39,12 +38,10 @@ interface Props {
   onGenerateTitle?: () => Promise<void>;
   onChangeApprovalMode: (next: ApprovalMode) => Promise<void> | void;
   onOpenUtilityAiSettings?: () => void;
-  onOpenArtifacts: () => void;
   onOpenCollaborators: () => void;
   onOpenSessionSettings: () => void;
   onOpenShare?: () => void;
   hasActiveShare?: boolean;
-  artifactCount: number;
   workbenchOpen?: boolean;
   onToggleWorkbench?: () => void;
 }
@@ -63,12 +60,10 @@ export function WorkspaceBar({
   onGenerateTitle,
   onChangeApprovalMode,
   onOpenUtilityAiSettings,
-  onOpenArtifacts,
   onOpenCollaborators,
   onOpenSessionSettings,
   onOpenShare,
   hasActiveShare = false,
-  artifactCount,
   workbenchOpen = false,
   onToggleWorkbench,
 }: Props) {
@@ -236,17 +231,6 @@ export function WorkspaceBar({
             <span className="topbar-btn-label">{hasActiveShare ? '分享中' : '分享'}</span>
           </button>
         )}
-
-        <button
-          type="button"
-          className={artifactCount ? 'artifacts-btn has-items' : 'artifacts-btn'}
-          title="产物与协作者"
-          onClick={onOpenArtifacts}
-        >
-          <Package size={15} />
-          <span className="topbar-btn-label">产物</span>
-          {artifactCount > 0 && <span className="count-badge">{artifactCount}</span>}
-        </button>
 
         <button
           type="button"

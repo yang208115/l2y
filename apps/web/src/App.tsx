@@ -71,7 +71,6 @@ import {
   type ApiRequestError,
 } from './api/client.js';
 import { ApprovalBanner } from './components/ApprovalBanner.js';
-import { ArtifactDrawer } from './components/ArtifactDrawer.js';
 import { RoomShareModal } from './components/RoomShareModal.js';
 import { ChatTimeline } from './components/ChatTimeline.js';
 import type { LocalFilePreviewOutcome } from './components/MarkdownContent.js';
@@ -242,7 +241,6 @@ function Session({
     room?.id && translationStatuses[titleTranslationKey(room.id)]?.status === 'running',
   );
   const [transientOutcome, setTransientOutcome] = useState<SessionOutcome | null>(null);
-  const [drawer, setDrawer] = useState<Artifact | true>();
   const [sessionSettingsTarget, setSessionSettingsTarget] = useState<'default' | 'stats' | null>(null);
   const [handoffActing, setHandoffActing] = useState(false);
   const [workbenchOpenRequest, setWorkbenchOpenRequest] = useState<WorkbenchOpenRequest | null>(null);
@@ -295,6 +293,19 @@ function Session({
       onShareUpdate();
     }
   }, [shareUpdateSeq, onShareUpdate]);
+
+  const handleOpenArtifact = useCallback(
+    (artifact: Artifact) => {
+      onOpenWorkbench();
+      const seq = ++workbenchRequestSeqRef.current;
+      setWorkbenchOpenRequest({
+        seq,
+        kind: 'artifacts',
+        artifactId: artifact.id,
+      });
+    },
+    [onOpenWorkbench],
+  );
 
   const handlePreviewLocalFile = useCallback(
     async (file: ParsedLocalFileUrl): Promise<LocalFilePreviewOutcome> => {
@@ -491,8 +502,6 @@ function Session({
         onGenerateTitle={onGenerateTitle}
         onChangeApprovalMode={onChangeApprovalMode}
         onOpenUtilityAiSettings={() => onSettings('Utility AI')}
-        artifactCount={artifacts.length}
-        onOpenArtifacts={() => setDrawer(true)}
         onOpenCollaborators={() => onSettings('Collaborators')}
         onOpenSessionSettings={() => setSessionSettingsTarget('default')}
         onOpenShare={onOpenShare}
@@ -538,7 +547,7 @@ function Session({
           translationStatuses={translationStatuses}
           onTranslateMessage={onTranslateMessage}
           onTranslateDraft={onTranslateDraft}
-          onSelectArtifact={setDrawer}
+          onSelectArtifact={handleOpenArtifact}
           onPreviewLocalFile={handlePreviewLocalFile}
           jumpToTurnRequest={jumpToTurnRequest}
           workspacePath={workspacePath}
@@ -760,7 +769,17 @@ function Session({
           onToggleMaximize={onToggleWorkbenchMaximize}
           onClose={onToggleWorkbench}
           onBindWorkspace={onBind}
-          onOpenArtifacts={() => setDrawer(true)}
+          onSendArtifactToAgent={(artifact, targetAgent) => {
+            if (workbenchMaximized) {
+              onExitWorkbenchMaximize();
+            }
+            if (targetAgent) onSelectAgent(targetAgent);
+            setRestoreDraft({
+              id: Date.now(),
+              content: `请查看并处理附件「${artifact.title}」：`,
+              artifactIds: [artifact.id],
+            });
+          }}
           onOpenPluginSettings={() => onSettings('Plugins')}
           onAskBtw={handleAskBtw}
           onCancelBtw={
@@ -821,27 +840,6 @@ function Session({
           onPreviewLocalFile={handlePreviewLocalFile}
         />
       </div>
-
-      {drawer && (
-        <ArtifactDrawer
-          artifacts={artifacts}
-          selected={drawer === true ? undefined : drawer}
-          workspacePath={workspacePath}
-          onSendArtifactToAgent={(artifact, targetAgent) => {
-            if (targetAgent) onSelectAgent(targetAgent);
-            setRestoreDraft({
-              id: Date.now(),
-              content: `请查看并处理附件「${artifact.title}」：`,
-              artifactIds: [artifact.id],
-            });
-          }}
-          onClose={() => setDrawer(undefined)}
-          onSettings={() => {
-            setDrawer(undefined);
-            onSettings('Collaborators');
-          }}
-        />
-      )}
 
       {sessionSettingsTarget && (
         <SessionSettingsModal
