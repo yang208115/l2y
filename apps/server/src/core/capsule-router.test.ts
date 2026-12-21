@@ -276,6 +276,7 @@ test('L0 injects statically right after basePrompt with day-level timestamp cach
         systemPrompt: 'Subagent only.',
         enabledTools: [],
         enabled: true,
+        source: 'db',
         createdAt: 1,
         updatedAt: 1,
       },
@@ -409,6 +410,7 @@ test('L0 injects statically right after basePrompt with day-level timestamp cach
     systemPrompt: 'Subagent tool worker.',
     enabledTools: ['remember', 'search_personal_archive', 'propose_profile_memory'],
     enabled: true,
+    source: 'db',
     createdAt: 1,
     updatedAt: 1,
   };

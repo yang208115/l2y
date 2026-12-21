@@ -37,7 +37,25 @@ import {
   type PausedHandoff,
   type PausedHandoffReason,
   PausedHandoffReasonSchema,
+  type InstalledPlugin,
   type Persona,
+  type PluginActivation,
+  type PluginActivationGrantsInput,
+  PluginActivationGrantsInputSchema,
+  type PluginActivationGrantsStatus,
+  type PluginAgentSnapshot,
+  PluginAgentSnapshotSchema,
+  type PluginConfigField,
+  type PluginManifest,
+  PluginManifestSchema,
+  type PluginMcpSnapshot,
+  PluginMcpSnapshotSchema,
+  type PluginPanelSnapshot,
+  PluginPanelSnapshotSchema,
+  type PluginRuntimeManifest,
+  PluginRuntimeManifestSchema,
+  type PluginSkillSnapshot,
+  PluginSkillSnapshotSchema,
   type ProviderKind,
   type QueuedMessage,
   type ReasoningEffort,
@@ -206,10 +224,58 @@ interface QueuedMessageRow {
   target_agent: string | null;
   custom_agent_id: string | null;
   input_artifact_ids_json: string;
+  plugin_refs_json: string | null;
   position: number;
   created_at: number;
   updated_at: number;
 }
+
+interface PluginRow {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  digest: string;
+  source_dir: string;
+  manifest_json: string;
+  skills_json: string;
+  agents_json: string;
+  mcp_json: string;
+  panels_json: string;
+  runtime_json: string | null;
+  installed_at: number;
+  updated_at: number;
+}
+
+interface PluginRuntimeRow {
+  plugin_id: string;
+  enabled: number;
+  activated_digest: string;
+  config_json: string;
+  storage_json: string;
+  updated_at: number;
+}
+
+export interface PluginRuntimeRecord {
+  pluginId: string;
+  enabled: boolean;
+  activatedDigest: string;
+  config: Record<string, unknown>;
+  storage: Record<string, unknown>;
+  updatedAt: number;
+}
+
+interface PluginActivationRow {
+  plugin_id: string;
+  workspace_path: string;
+  activated_digest: string;
+  grants_json: string;
+  activated_at: number;
+  updated_at: number;
+}
+
+/** Server-internal plugin activation grants containing raw host-bound env/header values. */
+export type RawPluginActivationGrants = PluginActivationGrantsInput;
 
 interface AcpMessageRow {
   id: number;
@@ -379,6 +445,7 @@ function mapMcpServer(row: McpServerRow): McpServer {
     enabled: Boolean(row.enabled),
     approvalMode: row.approval_mode as McpApprovalMode,
     timeoutMs: row.timeout_ms,
+    source: 'db',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -405,6 +472,7 @@ function mapCustomAgent(row: CustomAgentRow): CustomAgent {
     enabledSkills: parseOptionalStringArray(row.enabled_skills_json),
     enabledMcpServerIds: parseOptionalStringArray(row.enabled_mcp_servers_json),
     enabled: Boolean(row.enabled),
+    source: 'db',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -483,9 +551,254 @@ function mapQueuedMessage(row: QueuedMessageRow): QueuedMessage {
     targetAgent: (row.target_agent ?? undefined) as AgentKind | undefined,
     customAgentId: row.custom_agent_id ?? undefined,
     inputArtifactIds: parseOptionalStringArray(row.input_artifact_ids_json) ?? [],
+    pluginRefs: parseOptionalStringArray(row.plugin_refs_json) ?? [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function parseRawPluginGrants(rawJson: string | null | undefined): RawPluginActivationGrants {
+  const empty: RawPluginActivationGrants = {
+    grantedTools: [],
+    authorizedMcpIds: [],
+    grantedEvents: [],
+    mcpHostBindings: {},
+    mcpEnvBindings: {},
+    mcpHeaderBindings: {},
+  };
+  if (!rawJson) return empty;
+  try {
+    const parsed = PluginActivationGrantsInputSchema.safeParse(JSON.parse(rawJson));
+    return parsed.success ? parsed.data : empty;
+  } catch {
+    return empty;
+  }
+}
+
+/** Strip raw secret values before returning activation grants over HTTP or to UI state. */
+function maskPluginGrants(raw: RawPluginActivationGrants): PluginActivationGrantsStatus {
+  const boundEnvKeys: Record<string, string[]> = {};
+  for (const [mcpId, envMap] of Object.entries(raw.mcpEnvBindings)) {
+    const keys = Object.entries(envMap)
+      .filter(([, value]) => value.length > 0)
+      .map(([key]) => key)
+      .sort();
+    if (keys.length > 0) boundEnvKeys[mcpId] = keys;
+  }
+  const boundHeaderKeys: Record<string, string[]> = {};
+  for (const [mcpId, headerMap] of Object.entries(raw.mcpHeaderBindings)) {
+    const keys = Object.entries(headerMap)
+      .filter(([, value]) => value.length > 0)
+      .map(([key]) => key)
+      .sort();
+    if (keys.length > 0) boundHeaderKeys[mcpId] = keys;
+  }
+  return {
+    grantedTools: [...raw.grantedTools],
+    authorizedMcpIds: [...raw.authorizedMcpIds],
+    grantedEvents: [...raw.grantedEvents],
+    mcpHostBindings: { ...raw.mcpHostBindings },
+    boundEnvKeys,
+    boundHeaderKeys,
+  };
+}
+
+function mapPluginActivation(row: PluginActivationRow): PluginActivation {
+  return {
+    pluginId: row.plugin_id,
+    workspacePath: row.workspace_path,
+    activatedDigest: row.activated_digest,
+    activatedAt: row.activated_at,
+    updatedAt: row.updated_at,
+    grants: maskPluginGrants(parseRawPluginGrants(row.grants_json)),
+  };
+}
+
+function mapInstalledPlugin(
+  row: PluginRow,
+  activations: PluginActivation[],
+  normalizedWorkspacePath: string,
+): InstalledPlugin {
+  const manifest = PluginManifestSchema.parse(JSON.parse(row.manifest_json));
+  const rawSkills = JSON.parse(row.skills_json) as unknown;
+  const skills = Array.isArray(rawSkills)
+    ? rawSkills.map((item) => PluginSkillSnapshotSchema.parse(item))
+    : [];
+  const rawAgents = row.agents_json ? (JSON.parse(row.agents_json) as unknown) : [];
+  const agents = Array.isArray(rawAgents)
+    ? rawAgents.map((item) => PluginAgentSnapshotSchema.parse(item))
+    : [];
+  const rawMcp = row.mcp_json ? (JSON.parse(row.mcp_json) as unknown) : [];
+  const mcp = Array.isArray(rawMcp)
+    ? rawMcp.map((item) => PluginMcpSnapshotSchema.parse(item))
+    : [];
+  const rawPanels = row.panels_json ? (JSON.parse(row.panels_json) as unknown) : [];
+  const panels = Array.isArray(rawPanels)
+    ? rawPanels.map((item) => PluginPanelSnapshotSchema.parse(item))
+    : [];
+  const runtime = row.runtime_json
+    ? PluginRuntimeManifestSchema.parse(JSON.parse(row.runtime_json))
+    : undefined;
+  const wsActivation = normalizedWorkspacePath
+    ? activations.find((item) => item.workspacePath === normalizedWorkspacePath)
+    : undefined;
+  const activatedInWorkspace = Boolean(wsActivation && wsActivation.activatedDigest === row.digest);
+  return {
+    id: row.id,
+    name: row.name,
+    version: row.version,
+    description: row.description,
+    digest: row.digest,
+    sourceDir: row.source_dir,
+    manifest,
+    skills,
+    agents,
+    mcp,
+    panels,
+    ...(runtime ? { runtime } : {}),
+    installedAt: row.installed_at,
+    updatedAt: row.updated_at,
+    activatedInWorkspace,
+    needsReauthorization: Boolean(wsActivation && wsActivation.activatedDigest !== row.digest),
+    ...(activatedInWorkspace && wsActivation ? { workspaceGrants: wsActivation.grants } : {}),
+    conflicts: [],
+    activations,
+  };
+}
+
+function parseJsonObject(rawJson: string | null | undefined): Record<string, unknown> {
+  if (!rawJson) return {};
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function mapPluginRuntimeRecord(row: PluginRuntimeRow): PluginRuntimeRecord {
+  return {
+    pluginId: row.plugin_id,
+    enabled: row.enabled === 1,
+    activatedDigest: row.activated_digest,
+    config: parseJsonObject(row.config_json),
+    storage: parseJsonObject(row.storage_json),
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * Strips `secret` fields from runtime config before returning over HTTP or to the Web UI.
+ */
+export function maskPluginRuntimeConfig(
+  schema: readonly PluginConfigField[],
+  rawConfig: Record<string, unknown>,
+): { maskedConfig: Record<string, unknown>; secretKeysSet: string[] } {
+  const secretKeys = new Set(
+    schema.filter((field) => field.type === 'secret').map((field) => field.key),
+  );
+  const maskedConfig: Record<string, unknown> = {};
+  const secretKeysSet: string[] = [];
+
+  for (const [key, value] of Object.entries(rawConfig)) {
+    if (secretKeys.has(key)) {
+      if (typeof value === 'string' && value.length > 0) {
+        secretKeysSet.push(key);
+      }
+      continue;
+    }
+    maskedConfig[key] = value;
+  }
+
+  // Fill schema defaults for non-secret fields that haven't been saved yet.
+  for (const field of schema) {
+    if (field.type === 'secret') continue;
+    if (!(field.key in maskedConfig) && field.default !== undefined) {
+      maskedConfig[field.key] = Array.isArray(field.default) ? [...field.default] : field.default;
+    }
+  }
+
+  secretKeysSet.sort();
+  return { maskedConfig, secretKeysSet };
+}
+
+/**
+ * Merges incoming runtime config patch against stored config while preserving existing
+ * secret values when omitted or blank (unless explicitly listed in `clearSecretKeys`).
+ */
+export function mergePluginRuntimeConfig(
+  schema: readonly PluginConfigField[],
+  previousRaw: Record<string, unknown>,
+  patch?: Record<string, unknown>,
+  clearSecretKeys?: readonly string[],
+): Record<string, unknown> {
+  const clearSet = new Set(clearSecretKeys ?? []);
+  const fieldByKey = new Map(schema.map((field) => [field.key, field]));
+  const next: Record<string, unknown> = {};
+
+  for (const field of schema) {
+    if (field.key in previousRaw) {
+      next[field.key] = previousRaw[field.key];
+    } else if (field.default !== undefined && field.type !== 'secret') {
+      next[field.key] = Array.isArray(field.default) ? [...field.default] : field.default;
+    }
+  }
+
+  if (patch) {
+    for (const [key, value] of Object.entries(patch)) {
+      const field = fieldByKey.get(key);
+      if (!field) continue;
+      if (field.type === 'secret') {
+        if (clearSet.has(key)) {
+          delete next[key];
+        } else if (typeof value === 'string' && value.length > 0) {
+          next[key] = value;
+        }
+        continue;
+      }
+      if (field.type === 'number') {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          next[key] = value;
+        } else if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
+          next[key] = Number(value);
+        }
+        continue;
+      }
+      if (field.type === 'boolean') {
+        next[key] = Boolean(value);
+        continue;
+      }
+      if (field.type === 'string_list') {
+        if (Array.isArray(value)) {
+          next[key] = value
+            .map((item) => String(item).trim())
+            .filter(Boolean);
+        } else if (typeof value === 'string') {
+          next[key] = value
+            .split(/[,\n]/)
+            .map((item) => item.trim())
+            .filter(Boolean);
+        }
+        continue;
+      }
+      if (value === null || value === undefined) {
+        delete next[key];
+      } else {
+        next[key] = typeof value === 'string' ? value.trim() : String(value);
+      }
+    }
+  }
+
+  for (const key of clearSet) {
+    const field = fieldByKey.get(key);
+    if (field?.type === 'secret') {
+      delete next[key];
+    }
+  }
+
+  return next;
 }
 
 function mapAcpMessage(row: AcpMessageRow): AcpMessageRecord {
@@ -1121,6 +1434,7 @@ export class QueuedMessageRepo {
     targetAgent?: AgentKind;
     customAgentId?: string;
     inputArtifactIds: string[];
+    pluginRefs?: string[];
   }): QueuedMessage {
     const id = crypto.randomUUID();
     const now = Date.now();
@@ -1131,8 +1445,8 @@ export class QueuedMessageRepo {
       this.db
         .prepare(`
           INSERT INTO queued_messages (
-            id, room_id, content, target_agent, custom_agent_id, input_artifact_ids_json, position, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, room_id, content, target_agent, custom_agent_id, input_artifact_ids_json, plugin_refs_json, position, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           id,
@@ -1141,6 +1455,7 @@ export class QueuedMessageRepo {
           input.targetAgent ?? null,
           input.customAgentId ?? null,
           JSON.stringify(input.inputArtifactIds),
+          JSON.stringify(input.pluginRefs ?? []),
           nextPosRow.nextPos,
           now,
           now,
@@ -1153,8 +1468,8 @@ export class QueuedMessageRepo {
     this.db
       .prepare(`
         INSERT OR REPLACE INTO queued_messages (
-          id, room_id, content, target_agent, custom_agent_id, input_artifact_ids_json, position, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, room_id, content, target_agent, custom_agent_id, input_artifact_ids_json, plugin_refs_json, position, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         item.id,
@@ -1163,6 +1478,7 @@ export class QueuedMessageRepo {
         item.targetAgent ?? null,
         item.customAgentId ?? null,
         JSON.stringify(item.inputArtifactIds),
+        JSON.stringify(item.pluginRefs ?? []),
         position,
         item.createdAt,
         item.updatedAt,
@@ -1177,6 +1493,7 @@ export class QueuedMessageRepo {
       targetAgent?: AgentKind | null;
       customAgentId?: string | null;
       inputArtifactIds?: string[];
+      pluginRefs?: string[];
     },
   ): QueuedMessage | undefined {
     const existing = this.getById(id);
@@ -1198,13 +1515,14 @@ export class QueuedMessageRepo {
             ? patch.customAgentId
             : existing.customAgentId,
       inputArtifactIds: patch.inputArtifactIds ?? existing.inputArtifactIds,
+      pluginRefs: patch.pluginRefs ?? existing.pluginRefs,
       updatedAt: Date.now(),
     };
 
     this.db
       .prepare(`
         UPDATE queued_messages
-        SET content = ?, target_agent = ?, custom_agent_id = ?, input_artifact_ids_json = ?, updated_at = ?
+        SET content = ?, target_agent = ?, custom_agent_id = ?, input_artifact_ids_json = ?, plugin_refs_json = ?, updated_at = ?
         WHERE id = ?
       `)
       .run(
@@ -1212,6 +1530,7 @@ export class QueuedMessageRepo {
         updated.targetAgent ?? null,
         updated.customAgentId ?? null,
         JSON.stringify(updated.inputArtifactIds),
+        JSON.stringify(updated.pluginRefs ?? []),
         updated.updatedAt,
         id,
       );
@@ -3139,11 +3458,257 @@ export class RoomShareRepo {
   }
 }
 
+export class PluginRepo {
+  constructor(private readonly db: SqliteDb) {}
+
+  private normalizeWorkspace(workspacePath?: string): string {
+    const trimmed = workspacePath?.trim();
+    return trimmed ? path.resolve(trimmed) : '';
+  }
+
+  private listActivationsMap(): Map<string, PluginActivation[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM plugin_activations ORDER BY workspace_path ASC')
+      .all() as PluginActivationRow[];
+    const map = new Map<string, PluginActivation[]>();
+    for (const row of rows) {
+      const list = map.get(row.plugin_id) ?? [];
+      list.push(mapPluginActivation(row));
+      map.set(row.plugin_id, list);
+    }
+    return map;
+  }
+
+  list(): InstalledPlugin[] {
+    return this.listForWorkspace(undefined);
+  }
+
+  listForWorkspace(workspacePath?: string): InstalledPlugin[] {
+    const normalizedWs = this.normalizeWorkspace(workspacePath);
+    const activationsMap = this.listActivationsMap();
+    const rows = this.db
+      .prepare('SELECT * FROM plugins ORDER BY updated_at DESC, id ASC')
+      .all() as PluginRow[];
+    return rows.map((row) =>
+      mapInstalledPlugin(row, activationsMap.get(row.id) ?? [], normalizedWs),
+    );
+  }
+
+  getById(id: string, workspacePath?: string): InstalledPlugin | undefined {
+    const row = this.db.prepare('SELECT * FROM plugins WHERE id = ?').get(id) as PluginRow | undefined;
+    if (!row) return undefined;
+    const actRows = this.db
+      .prepare('SELECT * FROM plugin_activations WHERE plugin_id = ? ORDER BY workspace_path ASC')
+      .all(id) as PluginActivationRow[];
+    return mapInstalledPlugin(
+      row,
+      actRows.map(mapPluginActivation),
+      this.normalizeWorkspace(workspacePath),
+    );
+  }
+
+  /**
+   * Returns raw activation grants (including host-bound env/header secrets) strictly when
+   * the plugin is activated in this workspace with the current digest. Server-internal only.
+   */
+  getRawActivationGrants(pluginId: string, workspacePath: string): RawPluginActivationGrants | undefined {
+    const normalizedWs = this.normalizeWorkspace(workspacePath);
+    if (!normalizedWs) return undefined;
+    const row = this.db
+      .prepare(`
+        SELECT pa.activated_digest, pa.grants_json, p.digest
+        FROM plugin_activations pa
+        JOIN plugins p ON p.id = pa.plugin_id
+        WHERE pa.plugin_id = ? AND pa.workspace_path = ?
+      `)
+      .get(pluginId, normalizedWs) as
+      | { activated_digest: string; grants_json: string; digest: string }
+      | undefined;
+    if (!row || row.activated_digest !== row.digest) return undefined;
+    return parseRawPluginGrants(row.grants_json);
+  }
+
+  upsertSnapshot(input: {
+    manifest: PluginManifest;
+    skills: PluginSkillSnapshot[];
+    agents?: PluginAgentSnapshot[];
+    mcp?: PluginMcpSnapshot[];
+    panels?: PluginPanelSnapshot[];
+    runtime?: PluginRuntimeManifest;
+    digest: string;
+    sourceDir: string;
+  }): { plugin: InstalledPlugin; updated: boolean } {
+    const now = Date.now();
+    const agents = input.agents ?? [];
+    const mcp = input.mcp ?? [];
+    const panels = input.panels ?? [];
+    const runtimeJson = input.runtime ? JSON.stringify(input.runtime) : null;
+    return this.db.transaction(() => {
+      const existing = this.db
+        .prepare('SELECT id FROM plugins WHERE id = ?')
+        .get(input.manifest.id) as { id: string } | undefined;
+      if (existing) {
+        // Keep plugin_activations & plugin_runtimes activated_digest untouched so old approvals never follow a new digest.
+        this.db
+          .prepare(`
+            UPDATE plugins
+            SET name = ?, version = ?, description = ?, digest = ?, source_dir = ?,
+                manifest_json = ?, skills_json = ?, agents_json = ?, mcp_json = ?, panels_json = ?, runtime_json = ?, updated_at = ?
+            WHERE id = ?
+          `)
+          .run(
+            input.manifest.name,
+            input.manifest.version,
+            input.manifest.description ?? '',
+            input.digest,
+            input.sourceDir,
+            JSON.stringify(input.manifest),
+            JSON.stringify(input.skills),
+            JSON.stringify(agents),
+            JSON.stringify(mcp),
+            JSON.stringify(panels),
+            runtimeJson,
+            now,
+            input.manifest.id,
+          );
+        return { plugin: this.getById(input.manifest.id)!, updated: true };
+      }
+      this.db
+        .prepare(`
+          INSERT INTO plugins (
+            id, name, version, description, digest, source_dir,
+            manifest_json, skills_json, agents_json, mcp_json, panels_json, runtime_json, installed_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          input.manifest.id,
+          input.manifest.name,
+          input.manifest.version,
+          input.manifest.description ?? '',
+          input.digest,
+          input.sourceDir,
+          JSON.stringify(input.manifest),
+          JSON.stringify(input.skills),
+          JSON.stringify(agents),
+          JSON.stringify(mcp),
+          JSON.stringify(panels),
+          runtimeJson,
+          now,
+          now,
+        );
+      return { plugin: this.getById(input.manifest.id)!, updated: false };
+    })();
+  }
+
+  getRuntimeRecord(pluginId: string): PluginRuntimeRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM plugin_runtimes WHERE plugin_id = ?')
+      .get(pluginId) as PluginRuntimeRow | undefined;
+    return row ? mapPluginRuntimeRecord(row) : undefined;
+  }
+
+  listRuntimeRecords(): PluginRuntimeRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM plugin_runtimes ORDER BY plugin_id ASC')
+      .all() as PluginRuntimeRow[];
+    return rows.map(mapPluginRuntimeRecord);
+  }
+
+  saveRuntimeConfig(input: {
+    pluginId: string;
+    enabled: boolean;
+    activatedDigest: string;
+    config: Record<string, unknown>;
+  }): PluginRuntimeRecord {
+    const now = Date.now();
+    this.db
+      .prepare(`
+        INSERT INTO plugin_runtimes (plugin_id, enabled, activated_digest, config_json, storage_json, updated_at)
+        VALUES (?, ?, ?, ?, '{}', ?)
+        ON CONFLICT(plugin_id)
+        DO UPDATE SET enabled = excluded.enabled,
+                      activated_digest = excluded.activated_digest,
+                      config_json = excluded.config_json,
+                      updated_at = excluded.updated_at
+      `)
+      .run(
+        input.pluginId,
+        input.enabled ? 1 : 0,
+        input.activatedDigest,
+        JSON.stringify(input.config),
+        now,
+      );
+    return this.getRuntimeRecord(input.pluginId)!;
+  }
+
+  saveRuntimeStorage(pluginId: string, storage: Record<string, unknown>): void {
+    const now = Date.now();
+    const serialized = JSON.stringify(storage);
+    this.db
+      .prepare(`
+        INSERT INTO plugin_runtimes (plugin_id, enabled, activated_digest, config_json, storage_json, updated_at)
+        VALUES (?, 0, '', '{}', ?, ?)
+        ON CONFLICT(plugin_id)
+        DO UPDATE SET storage_json = excluded.storage_json,
+                      updated_at = excluded.updated_at
+      `)
+      .run(pluginId, serialized, now);
+  }
+
+  setActivation(
+    pluginId: string,
+    workspacePath: string,
+    enabled: boolean,
+    grants?: RawPluginActivationGrants,
+  ): InstalledPlugin | undefined {
+    const normalizedWs = this.normalizeWorkspace(workspacePath);
+    if (!normalizedWs) {
+      throw new Error('Plugin activation requires a bound workspacePath.');
+    }
+    const existing = this.db
+      .prepare('SELECT digest FROM plugins WHERE id = ?')
+      .get(pluginId) as { digest: string } | undefined;
+    if (!existing) return undefined;
+
+    if (!enabled) {
+      this.db
+        .prepare('DELETE FROM plugin_activations WHERE plugin_id = ? AND workspace_path = ?')
+        .run(pluginId, normalizedWs);
+    } else {
+      const now = Date.now();
+      const storedGrants: RawPluginActivationGrants = grants ?? {
+        grantedTools: [],
+        authorizedMcpIds: [],
+        grantedEvents: [],
+        mcpHostBindings: {},
+        mcpEnvBindings: {},
+        mcpHeaderBindings: {},
+      };
+      this.db
+        .prepare(`
+          INSERT INTO plugin_activations (plugin_id, workspace_path, activated_digest, grants_json, activated_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(plugin_id, workspace_path)
+          DO UPDATE SET activated_digest = excluded.activated_digest,
+                        grants_json = excluded.grants_json,
+                        updated_at = excluded.updated_at
+        `)
+        .run(pluginId, normalizedWs, existing.digest, JSON.stringify(storedGrants), now, now);
+    }
+    return this.getById(pluginId, normalizedWs);
+  }
+
+  delete(pluginId: string): boolean {
+    return this.db.prepare('DELETE FROM plugins WHERE id = ?').run(pluginId).changes > 0;
+  }
+}
+
 export interface Repositories {
   settings: SettingsRepo;
   personas: PersonaRepo;
   memories: MemoryRepo;
   skills: SkillRepo;
+  plugins: PluginRepo;
   mcpServers: McpServerRepo;
   customAgents: CustomAgentRepo;
   workspaces: WorkspaceRepo;
@@ -3163,6 +3728,7 @@ export function createRepositories(db: SqliteDb): Repositories {
     personas: new PersonaRepo(db),
     memories: new MemoryRepo(db),
     skills: new SkillRepo(db),
+    plugins: new PluginRepo(db),
     mcpServers: new McpServerRepo(db),
     customAgents: new CustomAgentRepo(db),
     workspaces: new WorkspaceRepo(db),

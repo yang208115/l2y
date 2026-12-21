@@ -212,6 +212,7 @@ export function initDatabase(config: AppConfig): SqliteDb {
       target_agent TEXT,
       custom_agent_id TEXT,
       input_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+      plugin_refs_json TEXT,
       position INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
@@ -219,6 +220,46 @@ export function initDatabase(config: AppConfig): SqliteDb {
     );
     CREATE INDEX IF NOT EXISTS idx_queued_messages_room_pos
       ON queued_messages(room_id, position ASC, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS plugins (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      version TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      digest TEXT NOT NULL,
+      source_dir TEXT NOT NULL,
+      manifest_json TEXT NOT NULL,
+      skills_json TEXT NOT NULL,
+      agents_json TEXT NOT NULL DEFAULT '[]',
+      mcp_json TEXT NOT NULL DEFAULT '[]',
+      panels_json TEXT NOT NULL DEFAULT '[]',
+      runtime_json TEXT,
+      installed_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS plugin_runtimes (
+      plugin_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      activated_digest TEXT NOT NULL,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      storage_json TEXT NOT NULL DEFAULT '{}',
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS plugin_activations (
+      plugin_id TEXT NOT NULL,
+      workspace_path TEXT NOT NULL,
+      activated_digest TEXT NOT NULL,
+      grants_json TEXT NOT NULL DEFAULT '{}',
+      activated_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (plugin_id, workspace_path),
+      FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_plugin_activations_ws
+      ON plugin_activations(workspace_path, plugin_id);
 
     CREATE TABLE IF NOT EXISTS acp_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -547,6 +588,32 @@ export function initDatabase(config: AppConfig): SqliteDb {
     const artifactColumns = db.pragma('table_info(artifacts)') as Array<{ name: string }>;
     if (artifactColumns.length > 0 && !artifactColumns.some((column) => column.name === 'mime_type')) {
       db.exec('ALTER TABLE artifacts ADD COLUMN mime_type TEXT');
+    }
+    const queuedColumns = db.pragma('table_info(queued_messages)') as Array<{ name: string }>;
+    if (queuedColumns.length > 0 && !queuedColumns.some((column) => column.name === 'plugin_refs_json')) {
+      db.exec('ALTER TABLE queued_messages ADD COLUMN plugin_refs_json TEXT');
+    }
+    const pluginColumns = db.pragma('table_info(plugins)') as Array<{ name: string }>;
+    if (pluginColumns.length > 0) {
+      if (!pluginColumns.some((column) => column.name === 'agents_json')) {
+        db.exec("ALTER TABLE plugins ADD COLUMN agents_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (!pluginColumns.some((column) => column.name === 'mcp_json')) {
+        db.exec("ALTER TABLE plugins ADD COLUMN mcp_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (!pluginColumns.some((column) => column.name === 'panels_json')) {
+        db.exec("ALTER TABLE plugins ADD COLUMN panels_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (!pluginColumns.some((column) => column.name === 'runtime_json')) {
+        db.exec('ALTER TABLE plugins ADD COLUMN runtime_json TEXT');
+      }
+    }
+    const pluginActivationColumns = db.pragma('table_info(plugin_activations)') as Array<{ name: string }>;
+    if (
+      pluginActivationColumns.length > 0
+      && !pluginActivationColumns.some((column) => column.name === 'grants_json')
+    ) {
+      db.exec("ALTER TABLE plugin_activations ADD COLUMN grants_json TEXT NOT NULL DEFAULT '{}'");
     }
     db.exec(`
       INSERT OR IGNORE INTO workspaces (path, created_at, updated_at)

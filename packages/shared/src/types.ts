@@ -63,8 +63,53 @@ import type {
   PausedHandoffReasonSchema,
   PausedHandoffSchema,
   PersonaSchema,
+  PersonalCapabilitiesResponseSchema,
   PlanStepSchema,
   PlanStepStatusSchema,
+  PluginActivationGrantsInputSchema,
+  PluginActivationGrantsStatusSchema,
+  PluginActivationSchema,
+  PluginAgentContributionSchema,
+  PluginAgentSnapshotSchema,
+  PluginConflictSchema,
+  PluginConfigFieldSchema,
+  PluginConfigFieldTypeSchema,
+  PluginConfigOptionSchema,
+  PluginEventTopicSchema,
+  PluginIngressConfigSourceSchema,
+  PluginIngressStatusSchema,
+  PluginManifestSchema,
+  PluginMcpContributionSchema,
+  PluginMcpSnapshotSchema,
+  PluginModelProfileSchema,
+  PluginPanelContributionSchema,
+  PluginPanelIconSchema,
+  PluginPanelSnapshotSchema,
+  PluginPanelTemplateSchema,
+  PluginPreviewSchema,
+  PluginRoomEventSchema,
+  PluginRoomTaskEntrySchema,
+  PluginRoomTaskStatsSnapshotSchema,
+  PluginRuntimeCapabilitySchema,
+  PluginRuntimeLogEntrySchema,
+  PluginRuntimeLogLevelSchema,
+  PluginRuntimeManifestSchema,
+  PluginRuntimeStateSchema,
+  PluginRuntimeStatusSchema,
+  PluginRuntimeUiManifestSchema,
+  PluginSessionMessageSchema,
+  PluginSessionSummarySchema,
+  PluginSkillContributionSchema,
+  PluginSkillSnapshotSchema,
+  PluginTaskTimingSummarySchema,
+  PluginTaskUsageSummarySchema,
+  PreviewPluginInputSchema,
+  InstallPluginInputSchema,
+  InstalledPluginSchema,
+  ResolvedPluginPanelSchema,
+  TogglePluginActivationInputSchema,
+  UpdatePluginIngressInputSchema,
+  UpdatePluginRuntimeInputSchema,
   ProfileArchiveSourceSchema,
   ProfileAtomCategorySchema,
   ProfileAtomSchema,
@@ -169,6 +214,52 @@ export type CreateSkillInput = z.input<typeof CreateSkillInputSchema>;
 export type UpdateSkillInput = z.infer<typeof UpdateSkillInputSchema>;
 export type ImportSkillInput = z.input<typeof ImportSkillInputSchema>;
 export type ScannedSkillPreview = z.infer<typeof ScannedSkillPreviewSchema>;
+
+export type PluginModelProfile = z.infer<typeof PluginModelProfileSchema>;
+export type PluginRuntimeCapability = z.infer<typeof PluginRuntimeCapabilitySchema>;
+export type PluginConfigFieldType = z.infer<typeof PluginConfigFieldTypeSchema>;
+export type PluginConfigOption = z.infer<typeof PluginConfigOptionSchema>;
+export type PluginConfigField = z.infer<typeof PluginConfigFieldSchema>;
+export type PluginRuntimeManifest = z.infer<typeof PluginRuntimeManifestSchema>;
+export type PluginRuntimeUiManifest = z.infer<typeof PluginRuntimeUiManifestSchema>;
+export type PluginSessionMessage = z.infer<typeof PluginSessionMessageSchema>;
+export type PluginSessionSummary = z.infer<typeof PluginSessionSummarySchema>;
+export type PluginRuntimeStatus = z.infer<typeof PluginRuntimeStatusSchema>;
+export type PluginRuntimeLogLevel = z.infer<typeof PluginRuntimeLogLevelSchema>;
+export type PluginRuntimeLogEntry = z.infer<typeof PluginRuntimeLogEntrySchema>;
+export type PluginRuntimeState = z.infer<typeof PluginRuntimeStateSchema>;
+export type UpdatePluginRuntimeInput = z.infer<typeof UpdatePluginRuntimeInputSchema>;
+export type PluginIngressConfigSource = z.infer<typeof PluginIngressConfigSourceSchema>;
+export type PluginIngressStatus = z.infer<typeof PluginIngressStatusSchema>;
+export type UpdatePluginIngressInput = z.infer<typeof UpdatePluginIngressInputSchema>;
+export type PluginEventTopic = z.infer<typeof PluginEventTopicSchema>;
+export type PluginPanelTemplate = z.infer<typeof PluginPanelTemplateSchema>;
+export type PluginPanelIcon = z.infer<typeof PluginPanelIconSchema>;
+export type PluginSkillContribution = z.infer<typeof PluginSkillContributionSchema>;
+export type PluginAgentContribution = z.infer<typeof PluginAgentContributionSchema>;
+export type PluginMcpContribution = z.infer<typeof PluginMcpContributionSchema>;
+export type PluginPanelContribution = z.infer<typeof PluginPanelContributionSchema>;
+export type PluginManifest = z.infer<typeof PluginManifestSchema>;
+export type PluginSkillSnapshot = z.infer<typeof PluginSkillSnapshotSchema>;
+export type PluginAgentSnapshot = z.infer<typeof PluginAgentSnapshotSchema>;
+export type PluginMcpSnapshot = z.infer<typeof PluginMcpSnapshotSchema>;
+export type PluginPanelSnapshot = z.infer<typeof PluginPanelSnapshotSchema>;
+export type ResolvedPluginPanel = z.infer<typeof ResolvedPluginPanelSchema>;
+export type PluginTaskTimingSummary = z.infer<typeof PluginTaskTimingSummarySchema>;
+export type PluginTaskUsageSummary = z.infer<typeof PluginTaskUsageSummarySchema>;
+export type PluginRoomTaskEntry = z.infer<typeof PluginRoomTaskEntrySchema>;
+export type PluginRoomTaskStatsSnapshot = z.infer<typeof PluginRoomTaskStatsSnapshotSchema>;
+export type PluginRoomEvent = z.infer<typeof PluginRoomEventSchema>;
+export type PluginActivationGrantsInput = z.infer<typeof PluginActivationGrantsInputSchema>;
+export type PluginActivationGrantsStatus = z.infer<typeof PluginActivationGrantsStatusSchema>;
+export type PluginConflict = z.infer<typeof PluginConflictSchema>;
+export type PluginActivation = z.infer<typeof PluginActivationSchema>;
+export type InstalledPlugin = z.infer<typeof InstalledPluginSchema>;
+export type PluginPreview = z.infer<typeof PluginPreviewSchema>;
+export type PreviewPluginInput = z.infer<typeof PreviewPluginInputSchema>;
+export type InstallPluginInput = z.infer<typeof InstallPluginInputSchema>;
+export type TogglePluginActivationInput = z.infer<typeof TogglePluginActivationInputSchema>;
+export type PersonalCapabilitiesResponse = z.infer<typeof PersonalCapabilitiesResponseSchema>;
 
 export type McpTransport = z.infer<typeof McpTransportSchema>;
 export type McpApprovalMode = z.infer<typeof McpApprovalModeSchema>;

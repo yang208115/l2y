@@ -223,7 +223,7 @@ export function resolveAvailableSkills(options: {
   const resolvedWs = trimmedWs ? path.resolve(trimmedWs) : '';
 
   const dbSkills = options.repo
-    ? options.repo.list({ workspacePath: resolvedWs || undefined, enabledOnly: false })
+    ? options.repo.list(resolvedWs ? { workspacePath: resolvedWs } : { scope: 'global' })
     : [];
   const fsSkills = includeFilesystem
     ? discoverFilesystemSkills(options.dataDir, resolvedWs || undefined)

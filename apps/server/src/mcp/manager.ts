@@ -34,6 +34,7 @@ export interface McpRuntimeSummary {
 interface ActiveConnection {
   key: string;
   serverId: string;
+  effectiveCwd?: string;
   client: Client;
   transport: { close(): Promise<void> };
   stderrTail: string;
@@ -373,6 +374,7 @@ export class McpManager {
       const record: ActiveConnection = {
         key,
         serverId: server.id,
+        effectiveCwd: effectiveCwd || undefined,
         client,
         transport,
         stderrTail,
@@ -602,13 +604,26 @@ export class McpManager {
     });
   }
 
-  async invalidate(serverId: string): Promise<void> {
+  hasActiveConnection(serverId: string): boolean {
+    for (const conn of this.connections.values()) {
+      if (conn.serverId === serverId) return true;
+    }
+    return false;
+  }
+
+  async invalidate(serverId: string, workspacePath?: string): Promise<void> {
+    const resolvedWs = workspacePath?.trim() ? path.resolve(workspacePath.trim()) : undefined;
     const toClose: ActiveConnection[] = [];
     for (const [key, conn] of this.connections.entries()) {
-      if (conn.serverId === serverId) {
-        this.connections.delete(key);
-        toClose.push(conn);
+      if (conn.serverId !== serverId) continue;
+      if (resolvedWs && conn.effectiveCwd) {
+        const matchesWs =
+          conn.effectiveCwd === resolvedWs
+          || conn.effectiveCwd.startsWith(resolvedWs + path.sep);
+        if (!matchesWs) continue;
       }
+      this.connections.delete(key);
+      toClose.push(conn);
     }
     await Promise.all(toClose.map((conn) => conn.transport.close().catch(() => {})));
   }
