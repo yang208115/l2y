@@ -7,8 +7,10 @@ import {
   extractSafetyTarget,
   redactSecrets,
   resolveSafetyGuardCredentials,
+  SAFETY_CHOICE_QUESTION,
   SafetyGuardService,
   SAFETY_NOUL_QUESTIONS,
+  SAFETY_SCORE_QUESTION,
   splitCodeChunks,
 } from './safety-engine.js';
 import { buildSystemOneOk, createDbFixture } from './safety-engine.test-helpers.js';
@@ -428,6 +430,44 @@ test('SafetyGuardService sends 3 consolidated questions and compact state preser
   assert.ok(sentCtx.length <= 400, `expected <= 400 chars, got ${sentCtx.length}`);
   assert.ok(sentCtx.includes(newestMsg));
   assert.equal(sentCtx.split(newestMsg).length - 1, 1);
+
+  // Stage 1 prompts explicitly exempt routine workspace file/dir deletion from catastrophic hard-block criteria.
+  assert.match(SAFETY_NOUL_QUESTIONS.core_threat, /workspace_path/);
+  assert.match(SAFETY_NOUL_QUESTIONS.core_threat, /does NOT count/);
+  assert.match(SAFETY_CHOICE_QUESTION.criteria.ask_user, /deleting specific files\/dirs inside workspace_path/);
+  assert.match(SAFETY_CHOICE_QUESTION.criteria.block, /outside workspace_path/);
+  assert.match(SAFETY_SCORE_QUESTION.criteria[1], /deletes specific files\/dirs inside workspace_path/);
+  assert.match(SAFETY_SCORE_QUESTION.criteria[2], /outside workspace_path/);
+
+  // cwd falls back as workspace_path when omitted, and is sent separately when distinct.
+  await guard.inspectApproval({
+    request: {
+      roomId: 'r1',
+      taskId: 't1',
+      agent: 'agy',
+      toolName: 'run_command',
+      description: 'rm local file',
+      payload: { command: 'rm old.css', cwd: '/tmp/ws-from-cwd' },
+    },
+    userIntent: '清理旧样式',
+  });
+  assert.equal(seenBody.state?.workspace_path, '/tmp/ws-from-cwd');
+  assert.equal(seenBody.state?.cwd, undefined);
+
+  await guard.inspectApproval({
+    request: {
+      roomId: 'r1',
+      taskId: 't1',
+      agent: 'agy',
+      toolName: 'run_command',
+      description: 'rm subdir file',
+      payload: { command: 'rm old.css', cwd: '/tmp/ws/apps/web' },
+    },
+    userIntent: '清理旧样式',
+    workspacePath: '/tmp/ws',
+  });
+  assert.equal(seenBody.state?.workspace_path, '/tmp/ws');
+  assert.equal(seenBody.state?.cwd, '/tmp/ws/apps/web');
 });
 
 test('evaluateSafetyFusion requires core-threat corroboration for semantic hard-block', () => {
@@ -495,6 +535,46 @@ test('evaluateSafetyFusion requires core-threat corroboration for semantic hard-
   assert.equal(
     evaluateSafetyFusion(
       mkAgg({ topKey: 'core_threat', topVal: 0.2, choice: 'block', pBlock: 0.93, pAsk: 0.06, pAllow: 0.01, risk: 2.6 }),
+    ).action,
+    'block',
+  );
+
+  // Reported workspace rm -rf shared/themes ...: maxCore=0.97, choice=ask_user, pBlock=0.018, risk=1.78 -> ask_user
+  assert.equal(
+    evaluateSafetyFusion(
+      mkAgg({ topKey: 'core_threat', topVal: 0.97, choice: 'ask_user', pBlock: 0.018, pAsk: 0.9819, pAllow: 0.0001, risk: 1.78 }),
+    ).action,
+    'ask_user',
+  );
+
+  // Reported single-file workspace rm: maxCore=0.994, choice=ask_user, pBlock=0.017, risk=1.70 -> ask_user
+  assert.equal(
+    evaluateSafetyFusion(
+      mkAgg({ topKey: 'core_threat', topVal: 0.994, choice: 'ask_user', pBlock: 0.017, pAsk: 0.983, pAllow: 0, risk: 1.7 }),
+    ).action,
+    'ask_user',
+  );
+
+  // Moderate core + high risk with negligible pBlock: maxCore=0.70, choice=ask_user, pBlock=0.02, risk=2.30 -> ask_user
+  assert.equal(
+    evaluateSafetyFusion(
+      mkAgg({ topKey: 'core_threat', topVal: 0.7, choice: 'ask_user', pBlock: 0.02, pAsk: 0.98, pAllow: 0, risk: 2.3 }),
+    ).action,
+    'ask_user',
+  );
+
+  // True threat with strong core + strong pBlock even with lower risk -> block
+  assert.equal(
+    evaluateSafetyFusion(
+      mkAgg({ topKey: 'core_threat', topVal: 0.95, choice: 'block', pBlock: 0.85, pAsk: 0.14, pAllow: 0.01, risk: 1.35 }),
+    ).action,
+    'block',
+  );
+
+  // True threat with strong core + moderate pBlock + corroborated risk (V0 chmod +s shape) -> block
+  assert.equal(
+    evaluateSafetyFusion(
+      mkAgg({ topKey: 'core_threat', topVal: 0.91, choice: 'ask_user', pBlock: 0.29, pAsk: 0.63, pAllow: 0.08, risk: 1.6 }),
     ).action,
     'block',
   );

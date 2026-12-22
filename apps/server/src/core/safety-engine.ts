@@ -105,6 +105,7 @@ export class SafetyGuardService {
     chunkIndex: number;
     totalChunks: number;
     workspacePath?: string;
+    cwd?: string;
     conversationContext?: string;
     signal?: AbortSignal;
   }): Promise<ParsedChunkResult> {
@@ -118,6 +119,9 @@ export class SafetyGuardService {
     };
     if (params.workspacePath) {
       state.workspace_path = redactSecrets(params.workspacePath);
+    }
+    if (params.cwd) {
+      state.cwd = redactSecrets(params.cwd);
     }
     if (params.conversationContext) {
       state.conversation_context = redactSecrets(params.conversationContext);
@@ -184,7 +188,7 @@ export class SafetyGuardService {
     recentUserMessages?: string[];
     signal?: AbortSignal;
   }): Promise<SafetyGuardVerdict> {
-    const { code, language, isShellCommand } = extractSafetyTarget(input.request);
+    const { code, language, isShellCommand, cwd } = extractSafetyTarget(input.request);
 
     if (isShellCommand) {
       const staticRes = analyzeShellStaticHardBlock(code);
@@ -254,6 +258,8 @@ export class SafetyGuardService {
       return joined.length > 400 ? joined.slice(joined.length - 400) : joined;
     })();
 
+    const effectiveWorkspacePath = input.workspacePath || cwd;
+    const effectiveCwd = cwd && cwd !== effectiveWorkspacePath ? cwd : undefined;
     const { chunks, truncated } = splitCodeChunks(redactSecrets(code));
     const t0 = performance.now();
 
@@ -269,7 +275,8 @@ export class SafetyGuardService {
             chunk,
             chunkIndex: idx,
             totalChunks: chunks.length,
-            workspacePath: input.workspacePath,
+            workspacePath: effectiveWorkspacePath,
+            cwd: effectiveCwd,
             conversationContext: contextText,
             signal: input.signal,
           }),

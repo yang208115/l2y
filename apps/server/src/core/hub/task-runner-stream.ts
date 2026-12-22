@@ -377,7 +377,7 @@ export function createTaskStreamHandlers(params: {
       const verdict = await hub.safetyGuard.inspectApproval({
         request: req,
         userIntent: task.prompt,
-        workspacePath: task.workspacePath || undefined,
+        workspacePath: task.workspacePath || activeRoom?.workspacePath || undefined,
         recentUserMessages: getRecentUserTurns(hub, task.roomId),
         signal,
       });

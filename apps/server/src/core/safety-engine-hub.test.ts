@@ -505,3 +505,122 @@ test('RoomHub ai_guard routes uncorroborated SSH docker diagnostic block=0.57 to
   assert.equal(parsed._safetyGuard?.action, 'allow');
   assert.equal(parsed._safetyGuard?.utilityReview?.decision, 'allow');
 });
+
+test('RoomHub ai_guard does not hard-block workspace rm when core_threat is high but choice is ask_user with tiny pBlock', async (t) => {
+  const { repos, bus, adapters, store, gate, workspacePath } = createDbFixture(t);
+  repos.settings.setMany({
+    utilityAiProvider: 'openai-compatible',
+    utilityAiModel: 'fast-reviewer',
+    utilityAiBaseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    utilityAiApiKey: 'sk-ws-test.key.1234567890abcdef',
+    utilityAiSafetyGuardAskUserReview: '1',
+  });
+
+  const stage1Workspaces: Array<string | undefined> = [];
+  const safetyGuard = new SafetyGuardService({
+    settings: repos.settings,
+    maxRetries: 0,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { state?: { workspace_path?: string } };
+      stage1Workspaces.push(body.state?.workspace_path);
+      return Response.json(
+        buildSystemOneOk({
+          choice: 'ask_user',
+          probs: { allow: 0.0001, ask_user: 0.9819, block: 0.018 },
+          risk: 1.78,
+          noul: {
+            core_threat: 0.97,
+          },
+        }),
+      );
+    },
+  });
+
+  let reviewCalls = 0;
+  const utilityAi = new UtilityAiService({
+    settings: repos.settings,
+    resolveModel: () => new MockLanguageModelV4({ modelId: 'fast-reviewer' }),
+    streamText: () => {
+      reviewCalls++;
+      return {
+        fullStream: (async function* () {
+          yield {
+            type: 'text-delta',
+            id: 'r1',
+            text: '{"decision":"allow","reason":"删除工作区内废弃主题模块，符合当前任务"}',
+          };
+        })(),
+      };
+    },
+  });
+
+  const hub = new RoomHub(repos, bus, gate, store, adapters, undefined, undefined, utilityAi, safetyGuard);
+  const room = repos.rooms.create(
+    { title: '移除主题系统', workspacePath, participants: ['personal', 'agy'], approvalMode: 'ai_guard' },
+    'default-personal',
+  );
+  const events: RoomStreamEvent[] = [];
+  bus.subscribe(room.id, (evt) => events.push(evt));
+
+  const rmCmd = 'rm -rf shared/themes backend/domain/appearance';
+  let reviewEnabledResult = false;
+  let reviewDisabledResult = false;
+
+  adapters.register({
+    kind: 'agy',
+    healthCheck: async () => ({ kind: 'agy', ok: true }),
+    cancel: async () => {},
+    run: async ({ task, requestApproval, emit }) => {
+      // Case 1: Utility AI review enabled -> auto-approved silently without block notice
+      reviewEnabledResult = await requestApproval({
+        roomId: task.roomId,
+        taskId: task.id,
+        agent: 'agy',
+        toolName: 'run_command',
+        description: rmCmd,
+        payload: { command: rmCmd },
+      });
+
+      // Case 2: Utility AI review disabled -> escalates to ApprovalBanner (ask_user), never hard-blocks
+      repos.settings.setMany({ utilityAiSafetyGuardAskUserReview: '0' });
+      reviewDisabledResult = await requestApproval({
+        roomId: task.roomId,
+        taskId: task.id,
+        agent: 'agy',
+        toolName: 'run_command',
+        description: rmCmd,
+        payload: { command: rmCmd },
+      });
+
+      emit({ type: 'completed', finalText: 'removed' });
+    },
+  });
+
+  hub.dispatchMessage(room.id, {
+    content: '@agy 留着，可以，按刚才讨论砍掉主题系统',
+    inputArtifactIds: [],
+  });
+
+  await t.waitFor(() => {
+    assert.equal(repos.approvals.listPending(room.id).length, 1);
+  });
+
+  const [pending] = repos.approvals.listPending(room.id);
+  const pendingGuard = pending.payload._safetyGuard as { action?: string } | undefined;
+  assert.equal(pendingGuard?.action, 'ask_user');
+  gate.resolve(pending.id, true);
+
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+
+  assert.equal(reviewEnabledResult, true);
+  assert.equal(reviewDisabledResult, true);
+  assert.equal(reviewCalls, 1);
+  assert.deepEqual(stage1Workspaces, [workspacePath, workspacePath]);
+  assert.equal(events.filter((e) => e.type === 'approval_requested').length, 1);
+  assert.equal(
+    repos.messages
+      .listByRoom(room.id)
+      .some((m) => m.senderType === 'system' && m.senderName === 'AI 安全风控'),
+    false,
+  );
+});

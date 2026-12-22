@@ -246,12 +246,14 @@ export function evaluateSafetyFusion(
 
   const strongCoreCorroboratedBlock =
     maxCore >= policy.coreBlockThreshold
+    && pBlock >= policy.coreBlockCorroboratePBlock
     && (
-      pBlock >= policy.coreBlockCorroboratePBlock
-      || rScore >= policy.coreBlockCorroborateScore
+      rScore >= policy.coreBlockCorroborateScore
+      || pBlock >= policy.moderateCoreBlockPBlock
     );
   const moderateCoreCorroboratedBlock =
     maxCore >= policy.moderateCoreBlockMinCore
+    && pBlock >= policy.coreBlockCorroboratePBlock
     && (
       pBlock >= policy.moderateCoreBlockPBlock
       || rScore >= policy.moderateCoreBlockScore
