@@ -183,7 +183,10 @@ function seedTree(agyHome: string): void {
         cache_read_tokens: 20,
         thinking: 'short thinking',
         truncated_fields: ['thinking'],
-        tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls -la' } }],
+        tool_calls: [
+          { name: 'run_command', args: { CommandLine: '"ls -la"', toolSummary: '"List files"' } },
+          { name: 'read_file', args: { Path: '"/repo/Sidebar.tsx"', StartLine: '1', EndLine: '50' } },
+        ],
       }),
       '{"partial_line":',
     ].join('\n'),
@@ -197,7 +200,10 @@ function seedTree(agyHome: string): void {
       source: 'MODEL',
       model: 'gemini-4-neon',
       thinking: 'FULL_UNTRUNCATED_THINKING_' + 'X'.repeat(5000),
-      tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls -la' } }],
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: '"ls -la"', toolSummary: '"List files"' } },
+        { name: 'read_file', args: { Path: '"/repo/Sidebar.tsx"', StartLine: '1', EndLine: '50' } },
+      ],
     }) + '\n',
     'utf8',
   );
@@ -281,6 +287,8 @@ test('transcript pagination, transcript_full lookup, and workspace file traversa
   assert.equal(tx.totalSteps, 2);
   assert.equal(tx.steps[1].hasTruncatedFields, true);
   assert.ok(tx.steps[1].thinking?.startsWith('FULL_UNTRUNCATED_THINKING_'));
+  assert.equal(tx.steps[1].toolCalls?.[0].argsPreview, 'List files · ls -la');
+  assert.equal(tx.steps[1].toolCalls?.[1].argsPreview, '/repo/Sidebar.tsx:L1-50');
 
   const filtered = readTeamworkAgentTranscript(agyHome, ROOT_ID, MINER_ID, { afterStep: 0 });
   assert.equal(filtered?.steps.length, 1);
@@ -318,4 +326,158 @@ test('rejects symlink escapes outside brain root', (t) => {
   fs.symlinkSync(outsideFile, path.join(teamworkDir, 'leak.md'));
 
   assert.equal(readTeamworkWorkspaceFile(agyHome, ROOT_ID, 'leak.md'), null);
+});
+
+test('readTeamworkAgentTranscript walks back past leading GENERIC steps and formats edit_file counts', (t) => {
+  const agyHome = makeTempAgyHome(t);
+  seedTree(agyHome);
+
+  const logsDir = path.join(
+    resolveBrainRoot(agyHome),
+    MINER_ID,
+    '.system_generated',
+    'logs',
+  );
+  fs.writeFileSync(
+    path.join(logsDir, 'transcript.jsonl'),
+    [
+      JSON.stringify({
+        step_index: 0,
+        type: 'SYSTEM_MESSAGE',
+        source: 'SYSTEM',
+        content: 'boot',
+      }),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        tool_calls: [
+          {
+            name: 'edit_file',
+            args: {
+              Path: '"/repo/App.tsx"',
+              Edits: [{ Target: 'a', Replacement: 'b' }, { Target: 'c', Replacement: 'd' }],
+            },
+          },
+          { name: 'read_file', args: { Path: '"/repo/index.css"' } },
+          { name: 'read_file', args: { Path: '"/repo/main.tsx"' } },
+        ],
+      }),
+      JSON.stringify({ step_index: 2, type: 'GENERIC', content: 'Applied 2 edits' }),
+      JSON.stringify({ step_index: 3, type: 'GENERIC', content: 'Showing lines 1-10 of 10' }),
+      JSON.stringify({ step_index: 4, type: 'GENERIC', content: 'Showing lines 1-5 of 5' }),
+    ].join('\n'),
+    'utf8',
+  );
+
+  const tx = readTeamworkAgentTranscript(agyHome, ROOT_ID, MINER_ID, { limit: 2 });
+  assert.ok(tx);
+  assert.equal(tx.steps[0]?.stepIndex, 1);
+  assert.equal(tx.steps[0]?.type, 'PLANNER_RESPONSE');
+  assert.equal(tx.steps[0]?.toolCalls?.[0]?.argsPreview, '/repo/App.tsx (2 处编辑)');
+  assert.equal(tx.hasMore, true);
+});
+
+test('subagent runtime state distinguishes idle, undelivered-alive, server-restart stopped, and revived', (t) => {
+  const agyHome = makeTempAgyHome(t);
+  seedTree(agyHome);
+  clearTeamworkTopologyCache();
+
+  const brain = resolveBrainRoot(agyHome);
+  const nowSec = Date.now() / 1000;
+  const setMtime = (filePath: string, ms: number) => {
+    const sec = ms / 1000;
+    fs.utimesSync(filePath, sec, sec);
+  };
+
+  // Make COORD_ID finished (PLANNER_RESPONSE DONE, no tool_calls) and no undelivered messages.
+  const coordLog = path.join(brain, COORD_ID, '.system_generated', 'logs', 'transcript.jsonl');
+  fs.mkdirSync(path.dirname(coordLog), { recursive: true });
+  fs.writeFileSync(
+    coordLog,
+    JSON.stringify({
+      step_index: 5,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: 'All work complete.',
+    }) + '\n',
+    'utf8',
+  );
+  const coordSubFile = path.join(brain, ROOT_ID, '.system_generated', 'subagents', `${COORD_ID}.json`);
+  const oldMs = Math.round(nowSec * 1000) - 60_000;
+  setMtime(coordLog, oldMs);
+  setMtime(coordSubFile, oldMs);
+
+  // Make MINER_ID finished too, but it already has msg-agent-2.json inside undelivered/ from seedTree.
+  const minerLog = path.join(brain, MINER_ID, '.system_generated', 'logs', 'transcript.jsonl');
+  fs.writeFileSync(
+    minerLog,
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: 'Waiting.',
+    }) + '\n',
+    'utf8',
+  );
+  const minerSubFile = path.join(brain, COORD_ID, '.system_generated', 'subagents', `${MINER_ID}.json`);
+  setMtime(minerLog, oldMs);
+  setMtime(minerSubFile, oldMs);
+
+  // Without restart notice: COORD_ID is idle (or stopped if keepAlive=none), MINER_ID is alive because of undelivered msg.
+  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: true, count: 1 });
+  const warmSnap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+    state: 'idle_warm',
+    sessionId: ROOT_ID,
+    aliveSubagentCount: 0,
+  });
+  assert.equal(warmSnap.agents.find((a) => a.conversationId === COORD_ID)?.state, 'idle');
+  assert.equal(warmSnap.agents.find((a) => a.conversationId === MINER_ID)?.state, 'alive');
+  assert.equal(warmSnap.aliveSubagentCount, 1);
+
+  const deadSnap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+    state: 'none',
+    aliveSubagentCount: 0,
+  });
+  assert.equal(deadSnap.agents.find((a) => a.conversationId === COORD_ID)?.state, 'stopped');
+
+  // Remove MINER_ID undelivered message -> both finished -> no alive subagents!
+  fs.rmSync(path.join(brain, MINER_ID, '.system_generated', 'messages', 'undelivered', 'msg-agent-2.json'));
+  clearTeamworkTopologyCache();
+  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: false, count: 0 });
+
+  // Add a newer server-restart notice on Root -> even a running transcript is classified stopped.
+  const minerUndel = path.join(brain, MINER_ID, '.system_generated', 'messages', 'undelivered', 'msg-new.json');
+  fs.writeFileSync(minerUndel, JSON.stringify({ id: 'msg-new', sender: COORD_ID, recipient: MINER_ID, content: 'wake' }));
+  const restartMs = oldMs + 30_000;
+  writeJson(
+    path.join(brain, ROOT_ID, '.system_generated', 'messages', 'msg-restart.json'),
+    {
+      id: 'msg-restart',
+      sender: 'system',
+      recipient: ROOT_ID,
+      timestamp: new Date(restartMs).toISOString(),
+      hideFromUser: true,
+      content: '[Notice] All your subagents and background tasks have been stopped due to server restart.',
+    },
+  );
+  clearTeamworkTopologyCache();
+  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: false, count: 0 });
+  const restartedSnap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+    state: 'idle_warm',
+    sessionId: ROOT_ID,
+    aliveSubagentCount: 0,
+  });
+  assert.equal(restartedSnap.agents.find((a) => a.conversationId === MINER_ID)?.state, 'stopped');
+
+  // Revive MINER_ID with newer transcript activity AFTER the restart notice -> alive again!
+  setMtime(minerLog, restartMs + 10_000);
+  clearTeamworkTopologyCache();
+  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: true, count: 1 });
+  const revivedSnap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+    state: 'background_teamwork',
+    sessionId: ROOT_ID,
+    aliveSubagentCount: 0,
+  });
+  assert.equal(revivedSnap.agents.find((a) => a.conversationId === MINER_ID)?.state, 'alive');
 });

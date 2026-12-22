@@ -6,7 +6,7 @@ export const SubagentOriginSchema = z.object({
   typeName: z.string().optional(),
 });
 
-export const TeamworkAgentStateSchema = z.enum(['alive', 'killed', 'unknown']);
+export const TeamworkAgentStateSchema = z.enum(['alive', 'idle', 'stopped', 'killed', 'unknown']);
 
 export const TeamworkAgentNodeSchema = z.object({
   conversationId: z.string().min(1),

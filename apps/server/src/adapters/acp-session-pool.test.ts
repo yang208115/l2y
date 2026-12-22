@@ -180,3 +180,42 @@ test('AcpSessionPool closes idle_warm entry after TTL', { timeout: 5000 }, async
   await new Promise((r) => setTimeout(r, 260));
   assert.equal(pool.getRoomStatus(data.ctx.task.roomId).state, 'none');
 });
+
+test('AcpSessionPool downgrades background_teamwork to idle_warm and expires once subagents finish', { timeout: 5000 }, async (t) => {
+  const data = fixture(t, 'agy');
+  const logDir = createTempDir(t, 'l2y-acp-downgrade-');
+  const wirePath = path.join(logDir, 'wire.jsonl');
+
+  let alive = true;
+  let statusChanges = 0;
+  const pool = new AcpSessionPool({
+    idleTtlMs: 80,
+    backgroundTtlMs: 5000,
+    backgroundCheckIntervalMs: 30,
+    hasAliveSubagents: () => (alive ? { alive: true, count: 2 } : { alive: false, count: 0 }),
+    onStatusChange: () => {
+      statusChanges += 1;
+    },
+  });
+  t.after(() => pool.closeAll());
+
+  const adapter = new AgyAcpAdapter({
+    sessionPool: pool,
+    spawn(_command, _args, opts) {
+      return spawn(process.execPath, ['-e', POOL_PEER, wirePath, SUB_ID], opts);
+    },
+  });
+
+  await adapter.run(data.ctx);
+  assert.equal(pool.getRoomStatus(data.ctx.task.roomId).state, 'background_teamwork');
+
+  const beforeDowngrade = statusChanges;
+  alive = false;
+
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(pool.getRoomStatus(data.ctx.task.roomId).state, 'idle_warm');
+  assert.ok(statusChanges > beforeDowngrade);
+
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(pool.getRoomStatus(data.ctx.task.roomId).state, 'none');
+});

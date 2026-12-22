@@ -6,6 +6,7 @@ import type { AdapterRunContext } from './types.js';
 export interface AcpSessionPoolOptions {
   idleTtlMs?: number;
   backgroundTtlMs?: number;
+  backgroundCheckIntervalMs?: number;
   maxSessions?: number;
   hasAliveSubagents?: (sessionId: string) => { alive: boolean; count: number };
   onStatusChange?: (roomId: string, sessionId?: string) => void;
@@ -27,6 +28,7 @@ interface PooledAcpEntry {
 
 const DEFAULT_IDLE_TTL_MS = 3 * 60_000;
 const DEFAULT_BACKGROUND_TTL_MS = 45 * 60_000;
+const DEFAULT_BACKGROUND_CHECK_INTERVAL_MS = 15_000;
 const DEFAULT_MAX_SESSIONS = 6;
 
 function makePoolKey(roomId: string, workspacePath: string): string {
@@ -36,13 +38,69 @@ function makePoolKey(roomId: string, workspacePath: string): string {
 export class AcpSessionPool {
   private readonly idleTtlMs: number;
   private readonly backgroundTtlMs: number;
+  private readonly backgroundCheckIntervalMs: number;
   private readonly maxSessions: number;
   private readonly entries = new Map<string, PooledAcpEntry>();
+  private bgSweepTimer?: NodeJS.Timeout;
 
   constructor(private readonly options: AcpSessionPoolOptions = {}) {
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
     this.backgroundTtlMs = options.backgroundTtlMs ?? DEFAULT_BACKGROUND_TTL_MS;
+    this.backgroundCheckIntervalMs = options.backgroundCheckIntervalMs ?? DEFAULT_BACKGROUND_CHECK_INTERVAL_MS;
     this.maxSessions = Math.max(1, options.maxSessions ?? DEFAULT_MAX_SESSIONS);
+  }
+
+  private reconcileBackgroundEntry(entry: PooledAcpEntry): boolean {
+    if (entry.state !== 'background_teamwork') return false;
+    if (entry.client.isClosed()) {
+      if (this.entries.get(entry.key) === entry) {
+        this.entries.delete(entry.key);
+      }
+      this.clearTimer(entry);
+      entry.bgAbortController?.abort();
+      entry.bgAbortController = undefined;
+      this.options.onStatusChange?.(entry.roomId);
+      return true;
+    }
+
+    const sessionId = entry.client.getSessionId();
+    const aliveInfo = sessionId
+      ? (this.options.hasAliveSubagents?.(sessionId) ?? { alive: false, count: 0 })
+      : { alive: false, count: 0 };
+
+    if (!aliveInfo.alive) {
+      entry.state = 'idle_warm';
+      entry.aliveSubagentCount = 0;
+      this.scheduleExpiry(entry, this.idleTtlMs);
+      this.options.onStatusChange?.(entry.roomId, sessionId || undefined);
+      return true;
+    }
+
+    if (aliveInfo.count !== entry.aliveSubagentCount) {
+      entry.aliveSubagentCount = aliveInfo.count;
+      this.options.onStatusChange?.(entry.roomId, sessionId || undefined);
+      return true;
+    }
+
+    return false;
+  }
+
+  private syncBackgroundSweep(): void {
+    const hasBg = [...this.entries.values()].some((entry) => entry.state === 'background_teamwork');
+    if (hasBg && !this.bgSweepTimer && this.backgroundCheckIntervalMs > 0) {
+      this.bgSweepTimer = setInterval(() => {
+        for (const entry of [...this.entries.values()]) {
+          if (entry.state === 'background_teamwork') {
+            this.reconcileBackgroundEntry(entry);
+          }
+        }
+        this.syncBackgroundSweep();
+      }, this.backgroundCheckIntervalMs);
+      this.bgSweepTimer.unref?.();
+    } else if (!hasBg && this.bgSweepTimer) {
+      clearInterval(this.bgSweepTimer);
+      this.bgSweepTimer = undefined;
+    }
   }
 
   private clearTimer(entry: PooledAcpEntry): void {
@@ -72,6 +130,7 @@ export class AcpSessionPool {
     this.clearTimer(entry);
     entry.bgAbortController?.abort();
     entry.bgAbortController = undefined;
+    this.syncBackgroundSweep();
     this.options.onStatusChange?.(entry.roomId, entry.client.getSessionId() || undefined);
     await entry.client.closeGracefully().catch(() => {});
   }
@@ -133,6 +192,7 @@ export class AcpSessionPool {
     entry.bgAbortController = undefined;
     entry.state = 'active_turn';
     entry.lastUsedAt = Date.now();
+    this.syncBackgroundSweep();
     this.options.onStatusChange?.(roomId, currentSid || undefined);
     return entry.client;
   }
@@ -198,6 +258,7 @@ export class AcpSessionPool {
 
     client.enterBackgroundMode(createBgContext(bgAbortController.signal), bgOptions);
     this.scheduleExpiry(entry, aliveInfo.alive ? this.backgroundTtlMs : this.idleTtlMs);
+    this.syncBackgroundSweep();
     this.options.onStatusChange?.(roomId, sessionId || undefined);
   }
 
@@ -210,6 +271,7 @@ export class AcpSessionPool {
     this.clearTimer(entry);
     entry.bgAbortController?.abort();
     entry.bgAbortController = undefined;
+    this.syncBackgroundSweep();
     this.options.onStatusChange?.(roomId);
   }
 
@@ -236,6 +298,7 @@ export class AcpSessionPool {
         this.options.onStatusChange?.(roomId, sessionId || undefined);
       }
     }
+    this.syncBackgroundSweep();
   }
 
   getRoomStatus(roomId: string): TeamworkSessionKeepAlive {
@@ -252,7 +315,15 @@ export class AcpSessionPool {
       break;
     }
     if (!best) {
+      this.syncBackgroundSweep();
       return { state: 'none', aliveSubagentCount: 0 };
+    }
+    if (best.state === 'background_teamwork') {
+      this.reconcileBackgroundEntry(best);
+      this.syncBackgroundSweep();
+      if (this.entries.get(best.key) !== best) {
+        return { state: 'none', aliveSubagentCount: 0 };
+      }
     }
     const sessionId = best.client.getSessionId() || undefined;
     const aliveInfo = sessionId
@@ -272,6 +343,10 @@ export class AcpSessionPool {
   }
 
   async closeAll(): Promise<void> {
+    if (this.bgSweepTimer) {
+      clearInterval(this.bgSweepTimer);
+      this.bgSweepTimer = undefined;
+    }
     const all = [...this.entries.values()];
     await Promise.allSettled(all.map((entry) => this.closeEntry(entry)));
   }

@@ -637,9 +637,11 @@ export function WorkbenchSidebar({
                     roomId={roomId}
                     teamwork={teamwork}
                     dark={dark}
+                    workspacePath={workspacePath}
                     selectRequest={teamworkSelectRequest}
                     onRefresh={onRefreshTeamwork}
                     onStopSession={onStopTeamworkSession}
+                    onPreviewLocalFile={onPreviewLocalFile}
                   />
                 )}
                 {descriptor?.pluginMeta?.template === 'room_task_stats' && (

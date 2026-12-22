@@ -28,19 +28,30 @@ const MAX_TRANSCRIPT_FIELD_CHARS = 4000;
 const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
 const MAX_MESSAGE_FILE_BYTES = 4 * 1024 * 1024;
 const TOPOLOGY_CACHE_TTL_MS = 1000;
+const SERVER_RESTART_NOTICE_RE = /stopped due to server restart/i;
+const STALE_NO_PROCESS_MS = 2 * 60_000;
+const RESTART_NOTICE_SKEW_MS = 500;
+const MAX_RESTART_NOTICE_BYTES = 8 * 1024;
+const TAIL_READ_BYTES = 16 * 1024;
+const TAIL_READ_RETRY_BYTES = 128 * 1024;
 
 interface CachedTopology {
   stamp: string;
   cachedAt: number;
   agents: TeamworkAgentNode[];
   byId: Map<string, TeamworkAgentNode>;
+  subagentMtimeById: Map<string, number>;
 }
 
 const topologyCache = new Map<string, CachedTopology>();
+const tailStateCache = new Map<string, { stamp: string; state: 'running' | 'idle' }>();
+const restartNoticeCache = new Map<string, { stamp: string; latestMs: number }>();
 
 export function clearTeamworkTopologyCache(rootSessionId?: string): void {
   if (!rootSessionId) {
     topologyCache.clear();
+    tailStateCache.clear();
+    restartNoticeCache.clear();
     return;
   }
   const suffix = `::${rootSessionId.toLowerCase()}`;
@@ -180,6 +191,7 @@ function buildTopologyInternal(
 
   const agents: TeamworkAgentNode[] = [];
   const byId = new Map<string, TeamworkAgentNode>();
+  const subagentMtimeById = new Map<string, number>();
   const visited = new Set<string>();
   const queue: Array<{ conversationId: string; parentId: string | null; depth: number }> = [
     { conversationId: rootSessionId, parentId: null, depth: 0 },
@@ -228,6 +240,15 @@ function buildTopologyInternal(
       if (!realFile) continue;
       const data = safeReadJsonFile(realFile, 256 * 1024);
       if (!data) continue;
+      try {
+        const stat = fs.statSync(realFile);
+        const rawChild = asNonEmptyString(data.conversationId);
+        if (rawChild && AGY_UUID_RE.test(rawChild)) {
+          subagentMtimeById.set(rawChild.toLowerCase(), Math.round(stat.mtimeMs));
+        }
+      } catch {
+        // Ignore stat error on transient file.
+      }
       const childId = asNonEmptyString(data.conversationId);
       if (!childId || !AGY_UUID_RE.test(childId)) continue;
       const childLower = childId.toLowerCase();
@@ -271,6 +292,7 @@ function buildTopologyInternal(
     cachedAt: now,
     agents,
     byId,
+    subagentMtimeById,
   };
   topologyCache.set(cacheKey, result);
   return result;
@@ -308,6 +330,194 @@ export function resolveSubagentOrigin(
   };
 }
 
+function readLastNonEmptyLine(filePath: string, fileSize: number, maxBytes: number): string | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const length = Math.min(fileSize, maxBytes);
+    const start = Math.max(0, fileSize - length);
+    const buf = Buffer.alloc(length);
+    const bytesRead = fs.readSync(fd, buf, 0, length, start);
+    if (bytesRead <= 0) return null;
+    const text = buf.subarray(0, bytesRead).toString('utf8');
+    const lines = text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const trimmed = lines[i].trim();
+      if (trimmed) return trimmed;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+}
+
+function readTranscriptTailActivity(
+  realBrainRoot: string,
+  convId: string,
+): 'running' | 'idle' | 'missing' {
+  const transcriptPath = path.join(realBrainRoot, convId, '.system_generated', 'logs', 'transcript.jsonl');
+  const realFile = safeRealFileInside(realBrainRoot, transcriptPath);
+  if (!realFile) return 'missing';
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(realFile);
+  } catch {
+    return 'missing';
+  }
+  if (!stat.isFile() || stat.size === 0) return 'missing';
+
+  const stamp = `${stat.mtimeMs}:${stat.size}`;
+  const cached = tailStateCache.get(realFile);
+  if (cached && cached.stamp === stamp) return cached.state;
+
+  let lastLine = readLastNonEmptyLine(realFile, stat.size, TAIL_READ_BYTES);
+  let parsed: Record<string, unknown> | null = null;
+  if (lastLine) {
+    try {
+      const raw: unknown = JSON.parse(lastLine);
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        parsed = raw as Record<string, unknown>;
+      }
+    } catch {
+      if (stat.size > TAIL_READ_BYTES) {
+        lastLine = readLastNonEmptyLine(realFile, stat.size, TAIL_READ_RETRY_BYTES);
+        if (lastLine) {
+          try {
+            const raw: unknown = JSON.parse(lastLine);
+            if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+              parsed = raw as Record<string, unknown>;
+            }
+          } catch {
+            parsed = null;
+          }
+        }
+      }
+    }
+  }
+
+  let state: 'running' | 'idle' = 'running';
+  if (parsed) {
+    const type = asNonEmptyString(parsed.type);
+    const status = asNonEmptyString(parsed.status)?.toUpperCase();
+    const hasToolCalls = Array.isArray(parsed.tool_calls) && parsed.tool_calls.length > 0;
+    if (type === 'PLANNER_RESPONSE' && status === 'DONE' && !hasToolCalls) {
+      state = 'idle';
+    }
+  }
+
+  if (tailStateCache.size > 256) {
+    tailStateCache.clear();
+  }
+  tailStateCache.set(realFile, { stamp, state });
+  return state;
+}
+
+function hasUndeliveredMessages(realBrainRoot: string, convId: string): boolean {
+  const undelDir = path.join(realBrainRoot, convId, '.system_generated', 'messages', 'undelivered');
+  const realDir = safeRealDir(undelDir);
+  if (!realDir || !isInsideDir(realBrainRoot, realDir)) return false;
+  try {
+    return fs.readdirSync(realDir).some((name) => name.endsWith('.json'));
+  } catch {
+    return false;
+  }
+}
+
+function findLatestServerRestartNoticeMs(realBrainRoot: string, convId: string): number {
+  const msgDir = path.join(realBrainRoot, convId, '.system_generated', 'messages');
+  const realDir = safeRealDir(msgDir);
+  if (!realDir || !isInsideDir(realBrainRoot, realDir)) return 0;
+
+  const stamp = safeDirStamp(realDir);
+  const cached = restartNoticeCache.get(realDir);
+  if (cached && cached.stamp === stamp) return cached.latestMs;
+
+  let latestMs = 0;
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(realDir).filter((name) => name.endsWith('.json') && name !== 'read.json');
+  } catch {
+    return 0;
+  }
+
+  for (const fileName of entries) {
+    const full = path.join(realDir, fileName);
+    const realFile = safeRealFileInside(realDir, full);
+    if (!realFile) continue;
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(realFile);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RESTART_NOTICE_BYTES) continue;
+    const data = safeReadJsonFile(realFile, MAX_RESTART_NOTICE_BYTES);
+    if (!data) continue;
+    const sender = asNonEmptyString(data.sender);
+    if (sender && sender !== 'system') continue;
+    const content = typeof data.content === 'string' ? data.content : '';
+    if (!SERVER_RESTART_NOTICE_RE.test(content)) continue;
+    const { timestampMs } = parseTimestampMs(data.timestamp, stat.mtimeMs);
+    if (timestampMs > latestMs) {
+      latestMs = timestampMs;
+    }
+  }
+
+  if (restartNoticeCache.size > 128) {
+    restartNoticeCache.clear();
+  }
+  restartNoticeCache.set(realDir, { stamp, latestMs });
+  return latestMs;
+}
+
+function resolveLiveNodeState(
+  realBrainRoot: string,
+  node: TeamworkAgentNode,
+  subagentMtimeMs: number | undefined,
+  latestRestartMs: number,
+  keepAliveState: TeamworkSessionKeepAlive['state'] | undefined,
+): TeamworkAgentState {
+  if (node.depth === 0) {
+    if (keepAliveState === undefined) return 'alive';
+    if (keepAliveState === 'active_turn') return 'alive';
+    if (keepAliveState === 'background_teamwork' || keepAliveState === 'idle_warm') return 'idle';
+    return 'stopped';
+  }
+
+  if (node.state === 'killed' || node.state === 'unknown') {
+    return node.state;
+  }
+
+  const freshLastActivity = readNodeLastActivity(realBrainRoot, node.conversationId);
+  if (freshLastActivity !== undefined && freshLastActivity > (node.lastActivityAt ?? 0)) {
+    node.lastActivityAt = freshLastActivity;
+  }
+
+  const activityMs = Math.max(node.lastActivityAt ?? 0, subagentMtimeMs ?? 0);
+  if (latestRestartMs > 0 && latestRestartMs > activityMs + RESTART_NOTICE_SKEW_MS) {
+    return 'stopped';
+  }
+
+  const undelivered = hasUndeliveredMessages(realBrainRoot, node.conversationId);
+  const tail = readTranscriptTailActivity(realBrainRoot, node.conversationId);
+  if (!undelivered && tail === 'idle') {
+    return keepAliveState === 'none' ? 'stopped' : 'idle';
+  }
+  if (keepAliveState === 'none' && activityMs > 0 && Date.now() - activityMs > STALE_NO_PROCESS_MS) {
+    return 'stopped';
+  }
+  return 'alive';
+}
+
 export function hasAliveSubagents(
   agyHomeDir: string,
   rootSessionId: string | undefined,
@@ -315,9 +525,34 @@ export function hasAliveSubagents(
   if (!rootSessionId || !AGY_UUID_RE.test(rootSessionId)) {
     return { alive: false, count: 0 };
   }
+  const realBrainRoot = safeRealDir(resolveBrainRoot(agyHomeDir));
   const topo = buildTopologyInternal(agyHomeDir, rootSessionId, false);
-  if (!topo) return { alive: false, count: 0 };
-  const count = topo.agents.filter((a) => a.depth > 0 && a.state === 'alive').length;
+  if (!realBrainRoot || !topo) return { alive: false, count: 0 };
+
+  const rootRestartMs = findLatestServerRestartNoticeMs(realBrainRoot, rootSessionId);
+  const parentRestartCache = new Map<string, number>();
+  let count = 0;
+  for (const agent of topo.agents) {
+    if (agent.depth === 0) continue;
+    let parentRestartMs = rootRestartMs;
+    if (agent.parentId && agent.parentId.toLowerCase() !== rootSessionId.toLowerCase()) {
+      const pKey = agent.parentId.toLowerCase();
+      if (!parentRestartCache.has(pKey)) {
+        parentRestartCache.set(pKey, findLatestServerRestartNoticeMs(realBrainRoot, agent.parentId));
+      }
+      parentRestartMs = Math.max(rootRestartMs, parentRestartCache.get(pKey) ?? 0);
+    }
+    const resolved = resolveLiveNodeState(
+      realBrainRoot,
+      { ...agent },
+      topo.subagentMtimeById.get(agent.conversationId.toLowerCase()),
+      parentRestartMs,
+      undefined,
+    );
+    if (resolved === 'alive') {
+      count += 1;
+    }
+  }
   return { alive: count > 0, count };
 }
 
@@ -581,6 +816,7 @@ export function readTeamworkSnapshot(
     return a.id.localeCompare(b.id);
   });
 
+  const restartByConvId = new Map<string, number>();
   for (const msg of allMessages) {
     if (msg.kind === 'agent_message') {
       const senderNode = byId.get(msg.sender.id.toLowerCase());
@@ -593,7 +829,28 @@ export function readTeamworkSnapshot(
     } else if (msg.kind === 'background_task') {
       const recipientNode = byId.get(msg.recipient.id.toLowerCase());
       if (recipientNode) recipientNode.messageCount += 1;
+    } else if (msg.kind === 'system_notice' && SERVER_RESTART_NOTICE_RE.test(msg.preview)) {
+      const recipientKey = msg.recipient.id.toLowerCase();
+      const prev = restartByConvId.get(recipientKey) ?? 0;
+      if (msg.timestampMs > prev) {
+        restartByConvId.set(recipientKey, msg.timestampMs);
+      }
     }
+  }
+
+  const rootRestartMs = restartByConvId.get(rootSessionId.toLowerCase()) ?? 0;
+  for (const agent of agents) {
+    const lowerId = agent.conversationId.toLowerCase();
+    const parentRestartMs = agent.parentId
+      ? Math.max(rootRestartMs, restartByConvId.get(agent.parentId.toLowerCase()) ?? 0)
+      : rootRestartMs;
+    agent.state = resolveLiveNodeState(
+      realBrainRoot,
+      agent,
+      topo.subagentMtimeById.get(lowerId),
+      parentRestartMs,
+      keepAlive.state,
+    );
   }
 
   const files = scanWorkspaceFiles(realBrainRoot, agents);
@@ -673,6 +930,116 @@ function capTranscriptText(text: string | undefined, full: boolean): string | un
   return `${text.slice(0, MAX_TRANSCRIPT_FIELD_CHARS)}\n… (已截断，共 ${text.length} 字符)`;
 }
 
+function unwrapAgyArgValue(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    || (trimmed.startsWith('{') && trimmed.endsWith('}'))
+    || (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+function truncateInline(text: string, maxChars: number): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  return compact.length > maxChars ? `${compact.slice(0, maxChars - 1)}…` : compact;
+}
+
+function formatToolCallArgsPreview(toolName: string, rawArgs: unknown): string | undefined {
+  if (rawArgs === undefined || rawArgs === null) return undefined;
+  const unwrappedTop = unwrapAgyArgValue(rawArgs);
+  if (typeof unwrappedTop === 'string') {
+    const trimmed = unwrappedTop.trim();
+    return trimmed ? truncateInline(trimmed, 220) : undefined;
+  }
+  if (!unwrappedTop || typeof unwrappedTop !== 'object' || Array.isArray(unwrappedTop)) {
+    try {
+      return truncateInline(JSON.stringify(unwrappedTop), 220);
+    } catch {
+      return undefined;
+    }
+  }
+
+  const record: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(unwrappedTop as Record<string, unknown>)) {
+    record[k] = unwrapAgyArgValue(v);
+  }
+
+  const lowerName = toolName.toLowerCase();
+  if (lowerName === 'run_command' || lowerName === 'bash' || lowerName === 'shell' || lowerName === 'exec_command') {
+    const cmd = asNonEmptyString(record.CommandLine) ?? asNonEmptyString(record.command) ?? asNonEmptyString(record.cmd);
+    const summary = asNonEmptyString(record.toolSummary);
+    if (cmd) {
+      return truncateInline(summary ? `${summary} · ${cmd}` : cmd, 200);
+    }
+  }
+
+  const filePath =
+    asNonEmptyString(record.Path)
+    ?? asNonEmptyString(record.path)
+    ?? asNonEmptyString(record.TargetFile)
+    ?? asNonEmptyString(record.file_path);
+  if (filePath) {
+    const startLine = record.StartLine ?? record.start_line;
+    const endLine = record.EndLine ?? record.end_line;
+    const lineRange =
+      startLine !== undefined || endLine !== undefined
+        ? `:L${startLine ?? ''}-${endLine ?? ''}`
+        : '';
+    const edits = Array.isArray(record.Edits)
+      ? record.Edits
+      : Array.isArray(record.ReplacementChunks)
+        ? record.ReplacementChunks
+        : undefined;
+    const editSuffix = edits && edits.length > 0 ? ` (${edits.length} 处编辑)` : '';
+    return truncateInline(`${filePath}${lineRange}${editSuffix}`, 220);
+  }
+
+  if (lowerName === 'send_message') {
+    const recipient = asNonEmptyString(record.Recipient) ?? asNonEmptyString(record.recipient) ?? '';
+    const msg = asNonEmptyString(record.Message) ?? asNonEmptyString(record.message) ?? '';
+    const firstLine = msg.split(/\r?\n/, 1)[0] ?? '';
+    const label = [recipient ? `→ ${recipient.slice(0, 8)}` : '', firstLine].filter(Boolean).join(' · ');
+    if (label) return truncateInline(label, 180);
+  }
+
+  if (lowerName === 'invoke_subagent') {
+    const role = asNonEmptyString(record.Role) ?? asNonEmptyString(record.role);
+    const typeName = asNonEmptyString(record.TypeName) ?? asNonEmptyString(record.typeName);
+    if (role || typeName) {
+      return truncateInline(role && typeName ? `${role} (${typeName})` : (role ?? typeName!), 180);
+    }
+  }
+
+  const parts: string[] = [];
+  for (const [key, val] of Object.entries(record)) {
+    if (val === undefined || val === null || val === '') continue;
+    if (typeof val === 'string') {
+      parts.push(`${key}=${truncateInline(val, 80)}`);
+    } else if (typeof val === 'number' || typeof val === 'boolean') {
+      parts.push(`${key}=${String(val)}`);
+    } else if (Array.isArray(val)) {
+      parts.push(`${key}=[${val.length}]`);
+    } else {
+      parts.push(`${key}={…}`);
+    }
+  }
+  if (parts.length > 0) return truncateInline(parts.join(', '), 220);
+
+  try {
+    return truncateInline(JSON.stringify(record), 220);
+  } catch {
+    return undefined;
+  }
+}
+
 function summarizeTranscriptToolCalls(raw: unknown): TeamworkTranscriptToolCall[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const out: TeamworkTranscriptToolCall[] = [];
@@ -681,17 +1048,7 @@ function summarizeTranscriptToolCalls(raw: unknown): TeamworkTranscriptToolCall[
     const obj = item as Record<string, unknown>;
     const name = asNonEmptyString(obj.name);
     if (!name) continue;
-    let argsPreview: string | undefined;
-    if (obj.args !== undefined) {
-      try {
-        const serialized = typeof obj.args === 'string' ? obj.args : JSON.stringify(obj.args);
-        if (serialized) {
-          argsPreview = serialized.length > 260 ? `${serialized.slice(0, 260)}…` : serialized;
-        }
-      } catch {
-        // Ignore unserializable args.
-      }
-    }
+    const argsPreview = formatToolCallArgsPreview(name, obj.args);
     out.push({ name, ...(argsPreview ? { argsPreview } : {}) });
   }
   return out.length > 0 ? out : undefined;
@@ -803,9 +1160,26 @@ export function readTeamworkAgentTranscript(
     : parsedRecords;
 
   const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 60)));
-  const hasMore = filtered.length > limit;
-  const windowRecords =
-    afterStep !== undefined ? filtered.slice(0, limit) : filtered.slice(-limit);
+  let hasMore = filtered.length > limit;
+  let windowRecords: Record<string, unknown>[];
+  if (afterStep !== undefined) {
+    windowRecords = filtered.slice(0, limit);
+  } else if (filtered.length > limit) {
+    let startIdx = Math.max(0, filtered.length - limit);
+    let backtracked = 0;
+    while (
+      startIdx > 0
+      && backtracked < 24
+      && asNonEmptyString(filtered[startIdx]?.type) === 'GENERIC'
+    ) {
+      startIdx -= 1;
+      backtracked += 1;
+    }
+    hasMore = startIdx > 0;
+    windowRecords = filtered.slice(startIdx);
+  } else {
+    windowRecords = filtered;
+  }
 
   const steps: TeamworkTranscriptStep[] = windowRecords.map((rec, idx) => {
     const stepIndex = typeof rec.step_index === 'number' ? rec.step_index : idx;

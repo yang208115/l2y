@@ -1,39 +1,43 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   TeamworkFilePreview,
-  TeamworkMessage,
   TeamworkSnapshot,
   TeamworkTranscriptResponse,
+  TeamworkTranscriptStep,
 } from '@l2y/shared';
 import {
-  CheckCheck,
-  ChevronRight,
+  ArrowDown,
   FileText,
   Loader2,
   MessageSquare,
+  PanelLeft,
   RefreshCw,
-  Search,
   Square,
   TerminalSquare,
   Users,
 } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import {
   getTeamworkAgentTranscript,
   getTeamworkFile,
-  getTeamworkMessageFull,
 } from '../../api/client.js';
-import { formatBytes, formatClockTime, formatRelativeTime } from '../../format.js';
-import { MarkdownContent } from '../MarkdownContent.js';
-
-type TeamworkSubTab = 'feed' | 'transcript' | 'files';
+import { formatBytes } from '../../format.js';
+import type { ParsedLocalFileUrl } from '../../localFileUrl.js';
+import { MarkdownContent, type LocalFilePreviewOutcome } from '../MarkdownContent.js';
+import { groupTranscriptSteps } from './teamwork-transcript.js';
+import { AgentTopologyRail, type TeamworkSubTab } from './teamwork/AgentTopologyRail.js';
+import { MessageFeed } from './teamwork/MessageFeed.js';
+import { TranscriptTimeline } from './teamwork/TranscriptTimeline.js';
 
 interface Props {
   roomId?: string;
   teamwork: TeamworkSnapshot | null;
   dark: boolean;
+  workspacePath?: string;
   selectRequest?: { agentId?: string; seq: number };
   onRefresh?: () => Promise<void>;
   onStopSession?: () => Promise<void>;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
 }
 
 function keepAliveLabel(snapshot: TeamworkSnapshot | null): { text: string; tone: string } {
@@ -44,118 +48,19 @@ function keepAliveLabel(snapshot: TeamworkSnapshot | null): { text: string; tone
   return { text: '未保活', tone: 'idle' };
 }
 
-function MessageCard({
-  roomId,
-  msg,
-  dark,
-}: {
-  roomId: string;
-  msg: TeamworkMessage;
-  dark: boolean;
-}) {
-  const [expandedText, setExpandedText] = useState<string | null>(null);
-  const [loadingFull, setLoadingFull] = useState(false);
-
-  const displayBody = expandedText ?? msg.preview;
-  const isBg = msg.kind === 'background_task';
-  const isSys = msg.kind === 'system_notice';
-
-  async function handleExpand() {
-    if (expandedText !== null) {
-      setExpandedText(null);
-      return;
-    }
-    setLoadingFull(true);
-    try {
-      const full = await getTeamworkMessageFull(roomId, msg.id);
-      setExpandedText(full.content);
-    } catch {
-      // Keep preview visible on failure.
-    } finally {
-      setLoadingFull(false);
-    }
-  }
-
-  return (
-    <article
-      className="flex flex-col gap-1.5 rounded-[9px] border border-border bg-surface px-2.5 py-2 data-[kind=background_task]:bg-subtle/60 data-[kind=system_notice]:bg-subtle/60"
-      data-kind={msg.kind}
-      data-undelivered={msg.delivered ? undefined : 'true'}
-    >
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <span className="inline-flex min-w-0 flex-wrap items-center gap-[5px]">
-          <span
-            className="rounded-full bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] px-1.5 py-px text-[11px] font-[550] text-ink-primary data-[root=true]:bg-subtle"
-            data-root={msg.sender.isRoot ? 'true' : undefined}
-          >
-            {msg.sender.label}
-          </span>
-          <span className="text-[11px] text-ink-muted" aria-hidden="true">→</span>
-          <span
-            className="rounded-full bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] px-1.5 py-px text-[11px] font-[550] text-ink-primary data-[root=true]:bg-subtle"
-            data-root={msg.recipient.isRoot ? 'true' : undefined}
-          >
-            {msg.recipient.label}
-          </span>
-        </span>
-        <span className="inline-flex items-center gap-[5px] text-[11px] text-ink-muted">
-          {isBg && <span className="rounded-[4px] bg-subtle px-[5px] text-[10.5px]">后台任务</span>}
-          {isSys && <span className="rounded-[4px] bg-subtle px-[5px] text-[10.5px]">系统</span>}
-          {!msg.delivered && <span className="rounded-[4px] bg-subtle px-[5px] text-[10.5px] text-warn">待送达</span>}
-          {msg.readByRecipient && msg.kind === 'agent_message' && (
-            <CheckCheck size={12} className="text-good" aria-label="对方已读" />
-          )}
-          <span>{formatClockTime(msg.timestampMs)}</span>
-        </span>
-      </header>
-
-      {msg.title && <div className="text-[11.5px] font-semibold text-ink-secondary">{msg.title}</div>}
-
-      <div className="text-[12px] leading-normal wrap-anywhere">
-        {isBg || isSys ? (
-          <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.45] text-ink-secondary">{displayBody}</pre>
-        ) : (
-          <MarkdownContent content={displayBody} dark={dark} />
-        )}
-      </div>
-
-      {msg.truncated && (
-        <button
-          type="button"
-          className="inline-flex cursor-pointer items-center gap-1 self-start rounded-none border-0 bg-transparent px-0 py-0.5 text-[11.5px] text-brand-ink"
-          disabled={loadingFull}
-          onClick={() => void handleExpand()}
-        >
-          {loadingFull ? (
-            <Loader2 size={12} className="spin" />
-          ) : (
-            <ChevronRight
-              size={12}
-              className="transition-transform duration-120 ease-out data-[open=true]:rotate-90"
-              data-open={expandedText !== null ? 'true' : undefined}
-            />
-          )}
-          <span>
-            {expandedText !== null
-              ? '收起全文'
-              : `查看全文（${msg.fullLength.toLocaleString()} 字符）`}
-          </span>
-        </button>
-      )}
-    </article>
-  );
-}
-
 export function TeamworkPane({
   roomId,
   teamwork,
   dark,
+  workspacePath,
   selectRequest,
   onRefresh,
   onStopSession,
+  onPreviewLocalFile,
 }: Props) {
   const [subTab, setSubTab] = useState<TeamworkSubTab>('feed');
   const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>();
+  const [showWideRail, setShowWideRail] = useState(true);
   const [showAgentMsgs, setShowAgentMsgs] = useState(true);
   const [showBgTasks, setShowBgTasks] = useState(false);
   const [showSystemNotices, setShowSystemNotices] = useState(false);
@@ -166,11 +71,17 @@ export function TeamworkPane({
   const [transcript, setTranscript] = useState<TeamworkTranscriptResponse | null>(null);
   const [transcriptLoading, setTranscriptLoading] = useState(false);
   const [transcriptError, setTranscriptError] = useState('');
+  const [fullStepOverrides, setFullStepOverrides] = useState<Record<number, TeamworkTranscriptStep>>({});
+  const [loadingFullStepIndex, setLoadingFullStepIndex] = useState<number | null>(null);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string | undefined>();
   const [filePreview, setFilePreview] = useState<TeamworkFilePreview | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState('');
+
+  const transcriptListRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const loadedTranscriptKeyRef = useRef<string>('');
 
   const [clockNow, setClockNow] = useState(Date.now);
   useEffect(() => {
@@ -186,38 +97,111 @@ export function TeamworkPane({
   useEffect(() => {
     setSelectedAgentId(undefined);
     setTranscript(null);
+    setTranscriptError('');
+    setFullStepOverrides({});
+    setLoadingFullStepIndex(null);
     setSelectedFilePath(undefined);
     setFilePreview(null);
     setQuery('');
+    loadedTranscriptKeyRef.current = '';
+    stickToBottomRef.current = true;
   }, [roomId]);
 
   const loadTranscript = useCallback(
-    async (convId: string, fullStep?: number) => {
+    async (convId: string, options?: { fullStep?: number; silent?: boolean }) => {
       if (!roomId) return;
-      setTranscriptLoading(true);
-      setTranscriptError('');
+      const fullStep = options?.fullStep;
+      if (fullStep !== undefined) {
+        setLoadingFullStepIndex(fullStep);
+      } else if (!options?.silent) {
+        setTranscriptLoading(true);
+        setTranscriptError('');
+      }
       try {
         const res = await getTeamworkAgentTranscript(roomId, convId, {
-          limit: 80,
+          limit: 120,
           ...(fullStep !== undefined ? { fullStep } : {}),
         });
-        setTranscript(res);
+        if (fullStep !== undefined) {
+          const fullRecord = res.steps.find((step) => step.stepIndex === fullStep);
+          if (fullRecord) {
+            setFullStepOverrides((prev) => ({
+              ...prev,
+              [fullStep]: fullRecord,
+            }));
+          }
+          setTranscript((prev) => prev ?? res);
+        } else {
+          setTranscript(res);
+        }
       } catch (err) {
-        setTranscriptError(err instanceof Error ? err.message : '读取成员轨迹失败');
+        if (!options?.silent && fullStep === undefined) {
+          setTranscriptError(err instanceof Error ? err.message : '读取成员轨迹失败');
+        }
       } finally {
-        setTranscriptLoading(false);
+        if (fullStep !== undefined) {
+          setLoadingFullStepIndex((prev) => (prev === fullStep ? null : prev));
+        } else if (!options?.silent) {
+          setTranscriptLoading(false);
+        }
       }
     },
     [roomId],
   );
 
+  // Load selected agent transcript (and silently refresh when teamwork.revision updates).
+  const activeTranscriptAgentId = selectedAgentId ?? teamwork?.agents[0]?.conversationId;
   useEffect(() => {
-    if (subTab !== 'transcript' || !roomId) return;
-    const targetId = selectedAgentId ?? teamwork?.agents[0]?.conversationId;
-    if (!targetId) return;
-    if (selectedAgentId !== targetId) setSelectedAgentId(targetId);
-    void loadTranscript(targetId);
-  }, [subTab, roomId, selectedAgentId, teamwork?.agents, loadTranscript]);
+    if (subTab !== 'transcript' || !roomId || !activeTranscriptAgentId) return;
+    if (selectedAgentId !== activeTranscriptAgentId) {
+      setSelectedAgentId(activeTranscriptAgentId);
+      return;
+    }
+    const key = `${roomId}:${activeTranscriptAgentId}`;
+    const isSwitch = loadedTranscriptKeyRef.current !== key;
+    if (isSwitch) {
+      loadedTranscriptKeyRef.current = key;
+      stickToBottomRef.current = true;
+      setTranscript(null);
+      setFullStepOverrides({});
+      setLoadingFullStepIndex(null);
+      void loadTranscript(activeTranscriptAgentId);
+    } else {
+      void loadTranscript(activeTranscriptAgentId, { silent: true });
+    }
+  }, [subTab, roomId, activeTranscriptAgentId, selectedAgentId, teamwork?.revision, loadTranscript]);
+
+  const mergedTranscriptSteps = useMemo(() => {
+    const rawSteps = transcript?.steps ?? [];
+    if (Object.keys(fullStepOverrides).length === 0) return rawSteps;
+    return rawSteps.map((step) => fullStepOverrides[step.stepIndex] ?? step);
+  }, [transcript?.steps, fullStepOverrides]);
+
+  const groupedTranscript = useMemo(
+    () => groupTranscriptSteps(mergedTranscriptSteps, teamwork?.agents ?? []),
+    [mergedTranscriptSteps, teamwork?.agents],
+  );
+
+  const transcriptStats = useMemo(() => {
+    let turns = 0;
+    let tools = 0;
+    for (const item of groupedTranscript) {
+      if (item.kind === 'agent_turn') {
+        turns += 1;
+        tools += item.toolCalls.length;
+      }
+    }
+    return { turns, tools };
+  }, [groupedTranscript]);
+
+  // Keep transcript scrolled to the latest activity on agent load or while following bottom.
+  useEffect(() => {
+    if (subTab !== 'transcript' || !transcript) return;
+    if (!stickToBottomRef.current) return;
+    const el = transcriptListRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [subTab, transcript?.conversationId, transcript?.totalSteps]);
 
   const loadFile = useCallback(
     async (relPath: string) => {
@@ -244,6 +228,11 @@ export function TeamworkPane({
       void loadFile(teamwork.files[0].relativePath);
     }
   }, [subTab, teamwork?.files, selectedFilePath, loadFile]);
+
+  const knownAgentIds = useMemo(
+    () => new Set((teamwork?.agents ?? []).map((a) => a.conversationId.toLowerCase())),
+    [teamwork?.agents],
+  );
 
   const filteredMessages = useMemo(() => {
     const all = teamwork?.messages ?? [];
@@ -276,20 +265,32 @@ export function TeamworkPane({
   const agents = teamwork?.agents ?? [];
   const files = teamwork?.files ?? [];
   const aliveCount = teamwork?.aliveSubagentCount ?? 0;
+  const idleCount = agents.filter((a) => a.depth > 0 && a.state === 'idle').length;
   const subagentTotal = Math.max(0, agents.length - 1);
+  const statusSummaryText =
+    idleCount > 0
+      ? `${aliveCount}/${subagentTotal} 运行中 · ${idleCount} 待命`
+      : `${aliveCount}/${subagentTotal} 运行中`;
   const keepAlive = keepAliveLabel(teamwork);
   const canStopSession = Boolean(
     onStopSession
     && (teamwork?.keepAlive.state === 'background_teamwork' || teamwork?.keepAlive.state === 'idle_warm'),
   );
+  const stopButtonLabel =
+    teamwork?.keepAlive.state === 'background_teamwork' ? '停止后台团队' : '释放热连接';
+
+  const activeAgentRole =
+    transcript?.role
+    || agents.find((a) => a.conversationId === activeTranscriptAgentId)?.role
+    || '选择成员';
 
   async function handleRefresh() {
     if (!onRefresh || refreshing) return;
     setRefreshing(true);
     try {
       await onRefresh();
-      if (subTab === 'transcript' && selectedAgentId) {
-        await loadTranscript(selectedAgentId);
+      if (subTab === 'transcript' && activeTranscriptAgentId) {
+        await loadTranscript(activeTranscriptAgentId);
       } else if (subTab === 'files' && selectedFilePath) {
         await loadFile(selectedFilePath);
       }
@@ -310,10 +311,10 @@ export function TeamworkPane({
 
   if (!roomId || !teamwork || (!teamwork.hasTeamwork && teamwork.keepAlive.state === 'none')) {
     return (
-      <div className="flex h-full min-h-0 flex-col text-[12.5px]">
-        <div className="m-auto flex max-w-[280px] flex-col items-center gap-2 p-6 text-center text-ink-muted">
-          <Users size={24} className="opacity-50" />
-          <div className="text-[13.5px] font-semibold text-ink-primary">暂无 AGY Teamwork 活动</div>
+      <div className="flex h-full min-h-0 flex-col bg-[var(--wb-bg)] text-[12.5px]">
+        <div className="m-auto flex max-w-[300px] flex-col items-center gap-2 p-6 text-center text-[var(--wb-muted)]">
+          <Users size={24} className="opacity-50" aria-hidden="true" />
+          <div className="text-[13.5px] font-semibold text-[var(--wb-ink)]">暂无 AGY Teamwork 活动</div>
           <p className="m-0 text-[12px] leading-[1.55]">
             当当前会话使用 <code>/teamwork</code> 启动多智能体协作时，子智能体拓扑、内部消息交流流与共享产物会自动出现在这里。
           </p>
@@ -322,28 +323,48 @@ export function TeamworkPane({
     );
   }
 
+  const subTabButtonClass =
+    'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-2.5 text-[11.5px] font-medium whitespace-nowrap text-[var(--wb-muted)] transition-[background-color,color,box-shadow] duration-150 hover:text-[var(--wb-ink)] aria-selected:bg-[var(--wb-surface)] aria-selected:text-[var(--wb-ink)] aria-selected:shadow-[0_1px_2px_rgba(0,0,0,0.08)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+
   return (
-    <div className="flex h-full min-h-0 flex-col text-[12.5px]">
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+    <div className="flex h-full min-h-0 flex-col bg-[var(--wb-bg)] text-[12.5px]">
+      <header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_55%,var(--wb-bg))] px-3">
         <div className="flex min-w-0 items-center gap-2">
           <span
-            className="group inline-flex items-center gap-[5px] rounded-full bg-subtle px-2 py-0.5 text-[11px] font-semibold text-ink-secondary"
-            data-tone={keepAlive.tone}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--wb-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--wb-ink-secondary)]"
           >
             <span
-              className="size-1.5 rounded-full bg-ink-muted group-data-[tone=active]:bg-good group-data-[tone=active]:shadow-[0_0_0_3px_color-mix(in_srgb,var(--good)_22%,transparent)] group-data-[tone=live]:bg-good group-data-[tone=live]:shadow-[0_0_0_3px_color-mix(in_srgb,var(--good)_22%,transparent)] group-data-[tone=warm]:bg-warn"
+              className={cn(
+                'size-1.5 rounded-full bg-[var(--wb-muted)]',
+                (keepAlive.tone === 'active' || keepAlive.tone === 'live') &&
+                  'bg-good shadow-[0_0_0_3px_color-mix(in_srgb,var(--good)_22%,transparent)]',
+                keepAlive.tone === 'warm' && 'bg-warn',
+              )}
               aria-hidden="true"
             />
             <span>{keepAlive.text}</span>
           </span>
-          <span className="whitespace-nowrap text-[11.5px] text-ink-muted">
-            {aliveCount}/{subagentTotal} 成员活跃
+          <span className="truncate whitespace-nowrap text-[11.5px] tabular-nums text-[var(--wb-muted)]">
+            {statusSummaryText}
           </span>
         </div>
-        <div className="flex min-w-0 items-center gap-2">
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {agents.length > 0 && (
+            <button
+              type="button"
+              className="wb-icon-btn hidden @[720px]/workbench:inline-flex"
+              aria-pressed={showWideRail}
+              title={showWideRail ? '隐藏成员侧栏' : '显示成员侧栏'}
+              aria-label={showWideRail ? '隐藏成员侧栏' : '显示成员侧栏'}
+              onClick={() => setShowWideRail((prev) => !prev)}
+            >
+              <PanelLeft size={14} />
+            </button>
+          )}
           <button
             type="button"
-            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] border border-border bg-transparent p-0 text-ink-secondary hover:bg-hover"
+            className="wb-icon-btn"
             disabled={refreshing}
             title="刷新 Teamwork 数据"
             aria-label="刷新 Teamwork 数据"
@@ -354,277 +375,255 @@ export function TeamworkPane({
           {canStopSession && (
             <button
               type="button"
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-[color-mix(in_srgb,var(--danger)_36%,transparent)] bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-2 text-[11.5px] font-medium whitespace-nowrap text-danger hover:bg-[color-mix(in_srgb,var(--danger)_18%,transparent)]"
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border border-[color-mix(in_srgb,var(--danger)_36%,transparent)] bg-danger-soft px-2 text-[11.5px] font-medium whitespace-nowrap text-danger hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               disabled={stopping}
               title="关闭后台保活的 AGY ACP 会话进程"
               onClick={() => void handleStop()}
             >
               {stopping ? <Loader2 size={12} className="spin" /> : <Square size={11} />}
-              <span>停止后台团队</span>
+              <span>{stopButtonLabel}</span>
             </button>
           )}
         </div>
-      </div>
+      </header>
 
-      {agents.length > 0 && (
-        <div className="flex max-h-[168px] flex-col border-b border-border" role="region" aria-label="Teamwork 成员拓扑">
-          <div className="flex items-center justify-between px-3 pt-[5px] pb-[3px] text-[11px] font-semibold tracking-[0.03em] text-ink-muted uppercase">
-            <span>成员拓扑</span>
-            {selectedAgentId && (
+      <div className="flex min-h-0 flex-1 flex-col @[720px]/workbench:flex-row">
+        <AgentTopologyRail
+          agents={agents}
+          selectedAgentId={selectedAgentId}
+          activeTranscriptAgentId={activeTranscriptAgentId}
+          subTab={subTab}
+          clockNow={clockNow}
+          showWideRail={showWideRail}
+          onSelectAgent={(convId) =>
+            setSelectedAgentId((prev) =>
+              subTab === 'transcript'
+                ? convId
+                : prev === convId
+                  ? undefined
+                  : convId,
+            )
+          }
+          onClearFilter={() => setSelectedAgentId(undefined)}
+        />
+
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--wb-bg)]">
+          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[var(--wb-bg)] px-3.5">
+            <div
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-[8px] bg-[var(--wb-elevated)] p-0.5"
+              role="tablist"
+              aria-label="Teamwork 内容视图"
+            >
               <button
                 type="button"
-                className="cursor-pointer rounded-none border-0 bg-transparent p-0 text-[11px] text-brand-ink"
-                onClick={() => setSelectedAgentId(undefined)}
+                role="tab"
+                aria-selected={subTab === 'feed'}
+                className={subTabButtonClass}
+                onClick={() => setSubTab('feed')}
               >
-                全部成员
+                <MessageSquare size={12.5} aria-hidden="true" />
+                <span>交流流</span>
+                <span className="text-[10.5px] tabular-nums text-[var(--wb-muted)]">
+                  {filteredMessages.length}
+                </span>
               </button>
-            )}
-          </div>
-          <div className="flex flex-col gap-px overflow-y-auto px-1.5 pt-0.5 pb-1.5">
-            {agents.map((node) => {
-              const selected = selectedAgentId === node.conversationId;
-              return (
-                <button
-                  key={node.conversationId}
-                  type="button"
-                  className="flex w-full cursor-pointer items-center justify-start gap-1.5 rounded-[6px] border-0 bg-transparent px-2 py-1 text-left text-[12px] text-ink-secondary hover:bg-hover data-[selected=true]:bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] data-[selected=true]:font-[550] data-[selected=true]:text-ink-primary"
-                  data-selected={selected ? 'true' : undefined}
-                  style={{ paddingLeft: `${8 + Math.min(node.depth, 5) * 14}px` }}
-                  title={`${node.typeName ? `${node.typeName} · ` : ''}${node.conversationId}`}
-                  onClick={() =>
-                    setSelectedAgentId((prev) =>
-                      prev === node.conversationId ? undefined : node.conversationId,
-                    )
-                  }
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab === 'transcript'}
+                className={subTabButtonClass}
+                onClick={() => setSubTab('transcript')}
+              >
+                <TerminalSquare size={12.5} aria-hidden="true" />
+                <span>成员轨迹</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab === 'files'}
+                className={subTabButtonClass}
+                onClick={() => setSubTab('files')}
+              >
+                <FileText size={12.5} aria-hidden="true" />
+                <span>共享文档</span>
+                <span className="text-[10.5px] tabular-nums text-[var(--wb-muted)]">
+                  {files.length}
+                </span>
+              </button>
+            </div>
+
+            {subTab === 'transcript' && (
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className="hidden min-w-0 truncate text-[12px] font-medium text-[var(--wb-ink)] @[520px]/workbench:inline"
+                  title={activeAgentRole}
                 >
-                  <span className="size-1.5 shrink-0 rounded-full bg-ink-muted data-[state=alive]:bg-good data-[state=killed]:bg-[#9ca3af]" data-state={node.state} aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{node.role}</span>
-                  {node.messageCount > 0 && (
-                    <span className="rounded-full bg-subtle px-[5px] text-[10.5px] text-ink-secondary">{node.messageCount}</span>
-                  )}
-                  {node.lastActivityAt && (
-                    <span className="whitespace-nowrap text-[10.5px] text-ink-muted">
-                      {formatRelativeTime(node.lastActivityAt, clockNow)}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      <div className="flex items-center gap-1 border-b border-border px-2.5 py-1.5" role="tablist" aria-label="Teamwork 内容视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'feed'}
-          className="inline-flex cursor-pointer items-center gap-[5px] rounded-[7px] border-0 bg-transparent px-[9px] py-1 text-[12px] font-medium text-ink-muted aria-selected:bg-subtle aria-selected:text-ink-primary"
-          onClick={() => setSubTab('feed')}
-        >
-          <MessageSquare size={12.5} />
-          <span>交流流</span>
-          <span className="text-[10.5px] text-ink-muted">{filteredMessages.length}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'transcript'}
-          className="inline-flex cursor-pointer items-center gap-[5px] rounded-[7px] border-0 bg-transparent px-[9px] py-1 text-[12px] font-medium text-ink-muted aria-selected:bg-subtle aria-selected:text-ink-primary"
-          onClick={() => setSubTab('transcript')}
-        >
-          <TerminalSquare size={12.5} />
-          <span>成员轨迹</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'files'}
-          className="inline-flex cursor-pointer items-center gap-[5px] rounded-[7px] border-0 bg-transparent px-[9px] py-1 text-[12px] font-medium text-ink-muted aria-selected:bg-subtle aria-selected:text-ink-primary"
-          onClick={() => setSubTab('files')}
-        >
-          <FileText size={12.5} />
-          <span>共享文档</span>
-          <span className="text-[10.5px] text-ink-muted">{files.length}</span>
-        </button>
-      </div>
-
-      {subTab === 'feed' && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex flex-col gap-1.5 border-b border-border px-2.5 py-2">
-            <div className="flex flex-wrap items-center gap-[5px]">
-              <button
-                type="button"
-                className="cursor-pointer rounded-full border border-border bg-transparent px-2 py-0.5 text-[11px] text-ink-muted aria-pressed:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] aria-pressed:bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] aria-pressed:text-brand-ink"
-                aria-pressed={showAgentMsgs}
-                onClick={() => setShowAgentMsgs((v) => !v)}
-              >
-                核心交流
-              </button>
-              <button
-                type="button"
-                className="cursor-pointer rounded-full border border-border bg-transparent px-2 py-0.5 text-[11px] text-ink-muted aria-pressed:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] aria-pressed:bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] aria-pressed:text-brand-ink"
-                aria-pressed={showBgTasks}
-                onClick={() => setShowBgTasks((v) => !v)}
-              >
-                后台任务
-              </button>
-              <button
-                type="button"
-                className="cursor-pointer rounded-full border border-border bg-transparent px-2 py-0.5 text-[11px] text-ink-muted aria-pressed:border-[color-mix(in_srgb,var(--accent)_40%,transparent)] aria-pressed:bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] aria-pressed:text-brand-ink"
-                aria-pressed={showSystemNotices}
-                onClick={() => setShowSystemNotices((v) => !v)}
-              >
-                系统通知
-              </button>
-            </div>
-            <label className="flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-canvas px-2">
-              <Search size={12.5} className="shrink-0 opacity-60" aria-hidden="true" />
-              <input
-                type="search"
-                className="min-w-0 flex-1 border-0 bg-transparent text-[12px] text-ink-primary outline-none"
-                value={query}
-                placeholder="搜索角色或内容..."
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-          </div>
-
-          <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
-            {filteredMessages.length === 0 ? (
-              <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">当前筛选条件下暂无消息记录。</div>
-            ) : (
-              filteredMessages.map((msg) => (
-                <MessageCard key={msg.id} roomId={roomId} msg={msg} dark={dark} />
-              ))
+                  {activeAgentRole}
+                </span>
+                {transcript && transcriptStats.turns > 0 && (
+                  <span className="hidden shrink-0 rounded-full bg-[var(--wb-elevated)] px-2 py-0.5 text-[10.5px] tabular-nums text-[var(--wb-muted)] @[420px]/workbench:inline-flex">
+                    {transcriptStats.turns} 轮
+                    {transcriptStats.tools > 0 ? ` · ${transcriptStats.tools} 工具` : ''}
+                  </span>
+                )}
+                {groupedTranscript.length > 0 && (
+                  <button
+                    type="button"
+                    className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-[var(--wb-border)] bg-[var(--wb-surface)] px-2 text-[11px] font-medium text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)]/70 hover:text-[var(--wb-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    title="滚动到最新进展"
+                    onClick={() => {
+                      stickToBottomRef.current = true;
+                      const el = transcriptListRef.current;
+                      if (el) el.scrollTop = el.scrollHeight;
+                    }}
+                  >
+                    <ArrowDown size={11.5} aria-hidden="true" />
+                    <span>最新</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
-        </div>
-      )}
 
-      {subTab === 'transcript' && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-1.5 text-[12px]">
-            <span className="truncate font-medium">
-              {transcript?.role || agents.find((a) => a.conversationId === selectedAgentId)?.role || '选择成员'}
-            </span>
-            {selectedAgentId && (
-              <button
-                type="button"
-                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] border border-border bg-transparent p-0 text-ink-secondary hover:bg-hover"
-                disabled={transcriptLoading}
-                onClick={() => void loadTranscript(selectedAgentId)}
-                title="重新加载轨迹"
-              >
-                <RefreshCw size={12.5} className={transcriptLoading ? 'spin' : undefined} />
-              </button>
-            )}
-          </div>
-          {transcriptError && <div className="px-3 py-2 text-[12px] text-danger">{transcriptError}</div>}
-          {transcriptLoading && !transcript && (
-            <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">
-              <Loader2 size={14} className="spin" />
-              <span>正在读取轨迹...</span>
-            </div>
+          {subTab === 'feed' && (
+            <MessageFeed
+              roomId={roomId}
+              messages={filteredMessages}
+              dark={dark}
+              knownAgentIds={knownAgentIds}
+              workspacePath={workspacePath}
+              showAgentMsgs={showAgentMsgs}
+              showBgTasks={showBgTasks}
+              showSystemNotices={showSystemNotices}
+              query={query}
+              onToggleAgentMsgs={() => setShowAgentMsgs((v) => !v)}
+              onToggleBgTasks={() => setShowBgTasks((v) => !v)}
+              onToggleSystemNotices={() => setShowSystemNotices((v) => !v)}
+              onQueryChange={setQuery}
+              onSelectAgent={(convId) => setSelectedAgentId(convId)}
+              onPreviewLocalFile={onPreviewLocalFile}
+            />
           )}
-          <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
-            {(transcript?.steps ?? []).map((step) => (
-              <div key={step.stepIndex} className="flex flex-col gap-[5px] rounded-lg border border-border bg-surface px-[9px] py-[7px]" data-type={step.type}>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
-                  <span className="font-mono">#{step.stepIndex}</span>
-                  <span className="font-semibold text-ink-secondary">{step.type}</span>
-                  {step.model && <span>{step.model}</span>}
-                  {(step.inputTokens || step.outputTokens) ? (
-                    <span>
-                      {step.inputTokens ?? 0}↑ / {step.outputTokens ?? 0}↓
-                    </span>
-                  ) : null}
-                  {step.exitCode !== undefined && (
-                    <span className="data-[err=true]:text-danger" data-err={step.exitCode !== 0 ? 'true' : undefined}>
-                      exit {step.exitCode}
-                    </span>
-                  )}
+
+          {subTab === 'transcript' && (
+            <div className="flex min-h-0 flex-1 flex-col">
+              {transcriptError && (
+                <div role="alert" className="mx-4 mt-3 rounded-[8px] bg-danger-soft px-3 py-2 text-[12px] text-danger">
+                  {transcriptError}
                 </div>
-                {step.thinking && (
-                  <details>
-                    <summary className="cursor-pointer text-[11px] text-ink-muted">思考内容</summary>
-                    <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.45] text-ink-secondary">{step.thinking}</pre>
-                  </details>
-                )}
-                {step.toolCalls && step.toolCalls.length > 0 && (
-                  <div className="flex flex-col gap-[3px]">
-                    {step.toolCalls.map((tc, i) => (
-                      <div key={`${tc.name}-${i}`} className="flex min-w-0 items-center gap-1.5 rounded-[5px] bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary" title={tc.argsPreview}>
-                        <code>{tc.name}</code>
-                        {tc.argsPreview && <span className="truncate">{tc.argsPreview}</span>}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {step.content && <pre className="m-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.45] text-ink-secondary">{step.content}</pre>}
-                {step.hasTruncatedFields && selectedAgentId && (
-                  <button
-                    type="button"
-                    className="inline-flex cursor-pointer items-center gap-1 self-start rounded-none border-0 bg-transparent px-0 py-0.5 text-[11.5px] text-brand-ink"
-                    onClick={() => void loadTranscript(selectedAgentId, step.stepIndex)}
-                  >
-                    从 transcript_full.jsonl 加载完整字段
-                  </button>
-                )}
-              </div>
-            ))}
-            {!transcriptLoading && transcript && transcript.steps.length === 0 && (
-              <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">该成员暂无可展示的轨迹记录。</div>
-            )}
-          </div>
-        </div>
-      )}
+              )}
+              {transcriptLoading && !transcript && (
+                <div className="flex items-center justify-center gap-1.5 px-4 py-10 text-[12px] text-[var(--wb-muted)]">
+                  <Loader2 size={14} className="spin" aria-hidden="true" />
+                  <span>正在读取轨迹...</span>
+                </div>
+              )}
 
-      {subTab === 'files' && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {files.length === 0 ? (
-            <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">暂无 Teamwork 共享产物文档。</div>
-          ) : (
-            <>
-              <div className="flex max-h-[150px] flex-col gap-0.5 overflow-y-auto border-b border-border px-1.5 py-1">
-                {files.map((file) => (
-                  <button
-                    key={`${file.ownerConversationId}:${file.relativePath}`}
-                    type="button"
-                    className="flex w-full cursor-pointer items-center justify-start gap-1.5 rounded-[6px] border-0 bg-transparent px-2 py-1 text-left text-[12px] text-ink-secondary hover:bg-hover data-[selected=true]:bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] data-[selected=true]:text-ink-primary"
-                    data-selected={selectedFilePath === file.relativePath ? 'true' : undefined}
-                    onClick={() => void loadFile(file.relativePath)}
-                  >
-                    <FileText size={12.5} className="shrink-0 opacity-70" />
-                    <span className="truncate">{file.relativePath}</span>
-                    <span className="ml-auto whitespace-nowrap text-[10.5px] text-ink-muted">{formatBytes(file.byteSize)}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="flex min-h-0 flex-1 flex-col">
-                {fileLoading && (
-                  <div className="flex items-center justify-center gap-1.5 px-3 py-5 text-[12px] text-ink-muted">
-                    <Loader2 size={14} className="spin" />
-                    <span>加载文档中...</span>
+              <div
+                ref={transcriptListRef}
+                className="flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+                onScroll={({ currentTarget: el }) => {
+                  stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+                }}
+              >
+                {transcript?.hasMore && (
+                  <div className="pt-3 text-center text-[11px] tabular-nums text-[var(--wb-muted)]">
+                    已显示最近 {transcript.steps.length} / {transcript.totalSteps} 条原始步骤
                   </div>
                 )}
-                {fileError && <div className="px-3 py-2 text-[12px] text-danger">{fileError}</div>}
-                {!fileLoading && filePreview && (
-                  <>
-                    <div className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-1.5 text-[11.5px] text-ink-muted">
-                      <code className="truncate">{filePreview.relativePath}</code>
-                      <span>{formatBytes(filePreview.byteSize)}</span>
-                    </div>
-                    <div className="flex-1 overflow-y-auto px-3 py-2.5">
-                      <MarkdownContent content={filePreview.content} dark={dark} />
-                    </div>
-                  </>
+                {groupedTranscript.length > 0 && (
+                  <TranscriptTimeline
+                    items={groupedTranscript}
+                    dark={dark}
+                    workspacePath={workspacePath}
+                    loadingFullStepIndex={loadingFullStepIndex}
+                    onLoadFullStep={
+                      activeTranscriptAgentId
+                        ? (stepIndex) => void loadTranscript(activeTranscriptAgentId, { fullStep: stepIndex })
+                        : undefined
+                    }
+                    onPreviewLocalFile={onPreviewLocalFile}
+                  />
+                )}
+                {!transcriptLoading && transcript && groupedTranscript.length === 0 && (
+                  <div className="flex items-center justify-center gap-1.5 px-4 py-10 text-[12px] text-[var(--wb-muted)]">
+                    该成员暂无可展示的轨迹记录。
+                  </div>
                 )}
               </div>
-            </>
+            </div>
           )}
-        </div>
-      )}
+
+          {subTab === 'files' && (
+            <div className="flex min-h-0 flex-1 flex-col @[900px]/workbench:flex-row">
+              {files.length === 0 ? (
+                <div className="m-auto flex items-center justify-center gap-1.5 px-4 py-10 text-[12px] text-[var(--wb-muted)]">
+                  暂无 Teamwork 共享产物文档。
+                </div>
+              ) : (
+                <>
+                  <div className="flex max-h-[150px] shrink-0 flex-col gap-0.5 overflow-y-auto border-b border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-chrome)_38%,var(--wb-bg))] p-1.5 @[900px]/workbench:max-h-none @[900px]/workbench:w-[220px] @[900px]/workbench:border-e @[900px]/workbench:border-b-0">
+                    {files.map((file) => {
+                      const selected = selectedFilePath === file.relativePath;
+                      return (
+                        <button
+                          key={`${file.ownerConversationId}:${file.relativePath}`}
+                          type="button"
+                          className={cn(
+                            'flex w-full cursor-pointer items-center justify-start gap-1.5 rounded-[7px] border-0 px-2 py-1.5 text-left text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
+                            selected
+                              ? 'bg-[var(--wb-surface)] font-medium text-[var(--wb-ink)] shadow-xs ring-1 ring-[var(--wb-border-strong)]'
+                              : 'bg-transparent text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)]/70 hover:text-[var(--wb-ink)]',
+                          )}
+                          aria-pressed={selected}
+                          onClick={() => void loadFile(file.relativePath)}
+                        >
+                          <FileText size={12.5} className="shrink-0 opacity-70" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 truncate">{file.relativePath}</span>
+                          <span className="shrink-0 whitespace-nowrap text-[10.5px] tabular-nums text-[var(--wb-muted)]">
+                            {formatBytes(file.byteSize)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                    {fileLoading && (
+                      <div className="flex items-center justify-center gap-1.5 px-4 py-10 text-[12px] text-[var(--wb-muted)]">
+                        <Loader2 size={14} className="spin" aria-hidden="true" />
+                        <span>加载文档中...</span>
+                      </div>
+                    )}
+                    {fileError && (
+                      <div role="alert" className="mx-4 mt-3 rounded-[8px] bg-danger-soft px-3 py-2 text-[12px] text-danger">
+                        {fileError}
+                      </div>
+                    )}
+                    {!fileLoading && filePreview && (
+                      <>
+                        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] px-3.5 py-1.5 text-[11.5px] text-[var(--wb-muted)]">
+                          <code className="truncate">{filePreview.relativePath}</code>
+                          <span className="shrink-0 tabular-nums">{formatBytes(filePreview.byteSize)}</span>
+                        </div>
+                        <div className="flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+                          <div className="mx-auto w-full max-w-[820px] px-4 py-4">
+                            <MarkdownContent
+                              content={filePreview.content}
+                              dark={dark}
+                              workspacePath={workspacePath}
+                              onPreviewLocalFile={onPreviewLocalFile}
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }
