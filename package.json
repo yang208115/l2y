@@ -1,6 +1,7 @@
 {
   "name": "l2y",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "packageManager": "pnpm@11.5.2",
   "scripts": {
     "dev": "pnpm --parallel --filter @l2y/server --filter @l2y/web dev",
