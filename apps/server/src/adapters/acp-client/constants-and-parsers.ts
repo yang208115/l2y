@@ -12,7 +12,7 @@ import type {
 import { firstString, object, type JsonObject } from '../process.js';
 
 export const DEFAULT_ACP_PROGRESS_PROMPT =
-  'During multi-step tasks, communicate brief visible progress updates alongside your tool calls: before your first substantial tool action write one concise sentence explaining what you are about to inspect or do, and after meaningful findings, status checks, or phase transitions write one or two concise sentences stating what you observed (such as key log milestones) and what comes next. When update_steps is available, keep the checklist updated during long-running commands or builds. Match the user\'s language, keep updates brief without narrating every trivial call, and continue executing immediately after each update.';
+  'During multi-step tasks, communicate brief visible progress updates alongside your tool calls: before your first substantial tool action write one concise sentence explaining what you are about to inspect or do, and after meaningful findings, status checks, or phase transitions write one or two concise sentences stating what you observed (such as key log milestones) and what comes next. When update_steps is available, keep the checklist updated during long-running commands or builds, and finish the final update_steps call before writing your final reply (not in the same turn as your final answer). Match the user\'s language, keep updates brief without narrating every trivial call, continue executing immediately after each update, and ensure your final turn contains the complete user-facing answer directly—never end a turn on a meta-note saying you are about to reply.';
 
 export interface AcpOptions {
   mode?: string;

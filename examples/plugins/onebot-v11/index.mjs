@@ -328,7 +328,23 @@ export default {
             durationMs: result.memoryRouting.latencyMs,
           });
         }
-        const replyText = result.text.trim() || '（本轮未生成文本回复）';
+        const replyText = result.text.trim();
+        if (!replyText) {
+          recordActivity({
+            kind: 'agent_reply',
+            sessionKey,
+            targetType,
+            targetId,
+            senderName,
+            summary:
+              toolNames.length > 0
+                ? `已执行动作（${toolNames.join(', ')}），未发送文本回复`
+                : '本轮无文本回复（已静默跳过发送）',
+            durationMs: Date.now() - started,
+            toolNames,
+          });
+          return;
+        }
         await sendReply({
           isGroup,
           groupId,

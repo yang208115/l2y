@@ -71,7 +71,33 @@ export function partitionTurnSegments(
     return { processSegments: [], visibleSegments: indexed };
   }
 
-  const candidateProcess = indexed.slice(0, lastTextIdx);
+  const lastTextSeg = indexed[lastTextIdx].segment;
+  let visibleStartIdx = lastTextIdx;
+  let visibleTextLen = getCleanText(lastTextSeg.type === 'text' ? lastTextSeg.content : '').length;
+
+  for (let i = lastTextIdx - 1; i >= 0; i--) {
+    const seg = indexed[i].segment;
+    if (seg.type !== 'text') break;
+    const cleaned = getCleanText(seg.content);
+    if (!cleaned) continue;
+    const isShortTail = visibleTextLen < 400;
+    const isSubstantialPreceding =
+      cleaned.length >= 120
+      && (cleaned.length >= visibleTextLen * 2 || cleaned.length >= 400);
+    if (isShortTail && isSubstantialPreceding) {
+      visibleStartIdx = i;
+      visibleTextLen += cleaned.length;
+    } else {
+      break;
+    }
+  }
+
+  if (visibleStartIdx <= 0) {
+    return { processSegments: [], visibleSegments: indexed };
+  }
+
+  const candidateProcess = indexed.slice(0, visibleStartIdx);
+  const visibleSegments = indexed.slice(visibleStartIdx);
   let reportCount = 0;
   let toolCallCount = 0;
   let reasoningCount = 0;
@@ -113,12 +139,15 @@ export function partitionTurnSegments(
     return { processSegments: [], visibleSegments: indexed };
   }
 
-  const finalSegment = indexed[lastTextIdx].segment;
-  const finalText = finalSegment.type === 'text' ? getCleanText(finalSegment.content) : undefined;
+  const finalTextParts = visibleSegments
+    .filter(({ segment }) => segment.type === 'text')
+    .map(({ segment }) => (segment.type === 'text' ? getCleanText(segment.content) : ''))
+    .filter((text) => text.length > 0);
+  const finalText = finalTextParts.length > 0 ? finalTextParts.join('\n\n') : undefined;
 
   return {
     processSegments: candidateProcess,
-    visibleSegments: indexed.slice(lastTextIdx),
+    visibleSegments,
     processSummary: {
       reportCount,
       toolCallCount,

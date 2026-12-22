@@ -399,3 +399,93 @@ test('OneBot v11 forward_ws connects with Bearer header and upgrade digest inval
   assert.equal(restarted.runtimeState?.status, 'running');
   assert.equal(restarted.runtimeState?.meta.v, 2);
 });
+
+test('OneBot v11 skips sending fallback message when agent returns empty text', async (t) => {
+  const h = createRuntimeHarness(t, {
+    onTurn: async (call, _prompt, idx) => {
+      if (idx === 0) {
+        await call.tools.qq_poke.execute!(
+          { user_id: '30001' },
+          { toolCallId: 'p-empty', messages: [], context: undefined },
+        );
+        return '';
+      }
+      return '   ';
+    },
+  });
+  const actionLog: Array<{ action: string; params: Record<string, unknown> }> = [];
+
+  const mockWss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => mockWss.once('listening', resolve));
+  const mockPort = (mockWss.address() as AddressInfo).port;
+  t.after(() => mockWss.close());
+
+  const clientConnected = new Promise<WebSocket>((resolve) => {
+    mockWss.once('connection', (ws) => {
+      attachMockOneBotResponder(ws, actionLog);
+      resolve(ws);
+    });
+  });
+
+  const preview = h.pluginService.preview({ sourceDir: ONEBOT_PLUGIN_DIR });
+  await h.pluginService.installOrUpdate({
+    sourceDir: ONEBOT_PLUGIN_DIR,
+    expectedDigest: preview.digest,
+  });
+  await h.pluginService.configureRuntime('onebot-v11', {
+    enabled: true,
+    config: {
+      mode: 'forward_ws',
+      wsUrl: `ws://127.0.0.1:${mockPort}`,
+      capturePokeEvents: true,
+      enablePlatformActions: true,
+      processingFeedback: true,
+      triggerMode: 'at_or_private',
+    },
+  });
+
+  const serverSideWs = await clientConnected;
+  await waitForAction(actionLog, (a) => a.action === 'get_login_info');
+
+  // 1. Poke triggers qq_poke tool with empty text -> poke sent, no fallback text message sent.
+  serverSideWs.send(
+    JSON.stringify({
+      post_type: 'notice',
+      notice_type: 'notify',
+      sub_type: 'poke',
+      self_id: 10001,
+      group_id: 20001,
+      sender_id: 30001,
+      target_id: 10001,
+    }),
+  );
+  await waitForAction(actionLog, (a) => a.action === 'send_poke');
+
+  // 2. @ message returns whitespace-only text -> processing emoji removed, no fallback text message sent.
+  serverSideWs.send(
+    JSON.stringify({
+      post_type: 'message',
+      message_type: 'group',
+      self_id: 10001,
+      group_id: 20001,
+      user_id: 30001,
+      message_id: 77,
+      message: [
+        { type: 'at', data: { qq: '10001' } },
+        { type: 'text', data: { text: ' 测试空回复' } },
+      ],
+    }),
+  );
+  await waitForAction(
+    actionLog,
+    (a) => a.action === 'set_msg_emoji_like' && a.params.message_id === '77' && a.params.set === false,
+  );
+
+  assert.equal(h.capturedCalls.length, 2);
+  assert.equal(actionLog.some((a) => a.action === 'send_group_msg'), false);
+  assert.equal(actionLog.some((a) => a.action === 'send_private_msg'), false);
+
+  const closePromise = waitForWsClose(serverSideWs);
+  await h.pluginService.configureRuntime('onebot-v11', { enabled: false });
+  await closePromise;
+});

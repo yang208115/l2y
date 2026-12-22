@@ -464,4 +464,77 @@ test('partitionTurnSegments collapses completed execution process and preserves 
   assert.equal(cleanedRes.processSummary?.reportCount, 1);
   assert.equal(cleanedRes.processSummary?.toolCallCount, 1);
   assert.equal(cleanedRes.finalText, '最终结果在这里');
+
+  // 8. Substantial final report followed by a short closing tail (e.g. post-update_steps wrap-up) stays visible.
+  const fullFinalReport = `主人~修好啦！${'根因与改动明细。'.repeat(60)}`;
+  const shortClosingTail = '全部步骤已完成并标记为 done 喵，主人重启服务端后就可以实测啦！';
+  const waitProgress = '测试 13/13 全绿，类型检查也过了，正在完成 build 和 diff 统计，等后台通知完成。';
+  const wrapUpShape: MessageSegment[] = [
+    { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'run_command', status: 'completed' }] },
+    { type: 'text', content: waitProgress },
+    { type: 'text', content: fullFinalReport },
+    { type: 'text', content: shortClosingTail },
+  ];
+  const wrapUpRes = partitionTurnSegments(wrapUpShape, { collapseProcess: true });
+  assert.deepEqual(
+    wrapUpRes.processSegments.map((entry) => entry.index),
+    [0, 1],
+  );
+  assert.deepEqual(
+    wrapUpRes.visibleSegments.map((entry) => entry.index),
+    [2, 3],
+  );
+  assert.equal(wrapUpRes.finalText, `${fullFinalReport}\n\n${shortClosingTail}`);
+
+  // 9. Medium final report (~180 chars) followed by a tiny closing tail (~25 chars) after collapsible trace keeps both visible.
+  const mediumReport = `已完成全部检查并修正了两处边界条件，${'详细验证均通过。'.repeat(20)}`;
+  const tinyTail = '全部步骤均已标记完成喵，主人随时可以查收~';
+  const mediumWrapShape: MessageSegment[] = [
+    { type: 'reasoning', content: 'Inspect files', durationMs: 500 },
+    { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'edit_file', status: 'completed' }] },
+    { type: 'reasoning', content: 'Verify result', durationMs: 400 },
+    { type: 'text', content: mediumReport },
+    { type: 'text', content: tinyTail },
+  ];
+  const mediumWrapRes = partitionTurnSegments(mediumWrapShape, { collapseProcess: true });
+  assert.deepEqual(
+    mediumWrapRes.processSegments.map((entry) => entry.index),
+    [0, 1, 2],
+  );
+  assert.deepEqual(
+    mediumWrapRes.visibleSegments.map((entry) => entry.index),
+    [3, 4],
+  );
+  assert.equal(mediumWrapRes.finalText, `${mediumReport}\n\n${tinyTail}`);
+
+  // 10. Short progress update (~150 chars) followed by a long final report (~1200 chars) still collapses the progress update.
+  const shortProgress = `正在运行验证并检查剩余改动，${'进度正常。'.repeat(28)}`;
+  const longFinalReport = `全部验证通过！${'完整总结内容。'.repeat(180)}`;
+  const progressBeforeLongShape: MessageSegment[] = [
+    { type: 'tools', calls: [{ toolCallId: 't1', toolName: 'run_command', status: 'completed' }] },
+    { type: 'text', content: shortProgress },
+    { type: 'text', content: longFinalReport },
+  ];
+  const progressBeforeLongRes = partitionTurnSegments(progressBeforeLongShape, { collapseProcess: true });
+  assert.deepEqual(
+    progressBeforeLongRes.processSegments.map((entry) => entry.index),
+    [0, 1],
+  );
+  assert.deepEqual(
+    progressBeforeLongRes.visibleSegments.map((entry) => entry.index),
+    [2],
+  );
+  assert.equal(progressBeforeLongRes.finalText, longFinalReport);
+
+  // 11. Consecutive substantial + tiny text segments with no preceding trace remain uncollapsed.
+  const noTraceShape: MessageSegment[] = [
+    { type: 'text', content: '完整正文内容。'.repeat(75) },
+    { type: 'text', content: '收尾一句喵~'.repeat(5) },
+  ];
+  const noTraceRes = partitionTurnSegments(noTraceShape, { collapseProcess: true });
+  assert.equal(noTraceRes.processSegments.length, 0);
+  assert.deepEqual(
+    noTraceRes.visibleSegments.map((entry) => entry.index),
+    [0, 1],
+  );
 });
