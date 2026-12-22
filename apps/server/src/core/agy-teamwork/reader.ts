@@ -43,6 +43,7 @@ interface CachedTopology {
   subagentMtimeById: Map<string, number>;
 }
 
+const MAX_TOPOLOGY_CACHE_ENTRIES = 64;
 const topologyCache = new Map<string, CachedTopology>();
 const tailStateCache = new Map<string, { stamp: string; state: 'running' | 'idle' }>();
 const restartNoticeCache = new Map<string, { stamp: string; latestMs: number }>();
@@ -55,11 +56,28 @@ export function clearTeamworkTopologyCache(rootSessionId?: string): void {
     return;
   }
   const suffix = `::${rootSessionId.toLowerCase()}`;
-  for (const key of topologyCache.keys()) {
+  const convIds = new Set<string>([rootSessionId.toLowerCase()]);
+  for (const [key, entry] of topologyCache.entries()) {
     if (key.endsWith(suffix)) {
+      for (const agent of entry.agents) {
+        convIds.add(agent.conversationId.toLowerCase());
+      }
       topologyCache.delete(key);
     }
   }
+  const evictRelated = (cache: Map<string, unknown>): void => {
+    for (const key of cache.keys()) {
+      const normalized = key.replace(/\\/g, '/').toLowerCase();
+      for (const id of convIds) {
+        if (normalized.includes(`/${id}/`)) {
+          cache.delete(key);
+          break;
+        }
+      }
+    }
+  };
+  evictRelated(tailStateCache);
+  evictRelated(restartNoticeCache);
 }
 
 export function resolveBrainRoot(agyHomeDir: string): string {
@@ -294,6 +312,12 @@ function buildTopologyInternal(
     byId,
     subagentMtimeById,
   };
+  if (!topologyCache.has(cacheKey) && topologyCache.size >= MAX_TOPOLOGY_CACHE_ENTRIES) {
+    const oldestKey = topologyCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      topologyCache.delete(oldestKey);
+    }
+  }
   topologyCache.set(cacheKey, result);
   return result;
 }

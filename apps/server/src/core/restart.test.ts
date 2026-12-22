@@ -29,6 +29,31 @@ test('restart preflight accepts the instance header only from allowed web origin
   assert.equal((await preflight('https://example.org')).headers.get('access-control-allow-origin'), null);
 });
 
+test('localCors follows L2Y_WEB_PORT for loopback origins', async () => {
+  const prev = process.env.L2Y_WEB_PORT;
+  process.env.L2Y_WEB_PORT = '5179';
+  try {
+    const app = new Hono().use('*', localCors);
+    const preflight = (origin: string) => app.request('/api/server/restart', {
+      method: 'OPTIONS',
+      headers: {
+        origin,
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'x-l2y-instance',
+      },
+    });
+    assert.equal((await preflight('http://127.0.0.1:5179')).headers.get('access-control-allow-origin'), 'http://127.0.0.1:5179');
+    assert.equal((await preflight('http://localhost:5179')).headers.get('access-control-allow-origin'), 'http://localhost:5179');
+    assert.equal((await preflight('http://127.0.0.1:5173')).headers.get('access-control-allow-origin'), null);
+  } finally {
+    if (prev === undefined) {
+      delete process.env.L2Y_WEB_PORT;
+    } else {
+      process.env.L2Y_WEB_PORT = prev;
+    }
+  }
+});
+
 test('web restart requires a local origin, local binding and launcher', () => {
   const server = new ServerRestart('localhost', true, () => false);
   for (const origin of ['', 'null', 'https://example.org', 'http://localhost.example.org']) {

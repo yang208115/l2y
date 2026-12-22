@@ -1,6 +1,8 @@
 # l2y MVP Architecture Design
 
 > Local-first personal agent & multi-agent Web chatroom (`TypeScript + pnpm + Node 22 + Zod`).
+>
+> **状态说明**：本文记录的是早期 MVP 架构设计；现行代码已演进并新增 `codex app-server`、三层个人记忆包、`SafetyGuard` + `Utility AI` 复审、声明式工作区插件与托管运行时插件、AGY Teamwork 实时监控以及 `/s/*` 房间分享能力。
 
 ## 1. Design Principles
 

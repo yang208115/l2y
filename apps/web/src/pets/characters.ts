@@ -43,7 +43,7 @@ export const CHARACTER_SPRITES = {
 } satisfies Record<string, CharacterSprite>;
 
 let sheet: HTMLImageElement | undefined;
-// Only the latest frame per canvas should be painted when the PNG finishes decoding.
+// Only the latest frame per canvas should be painted when the sprite sheet finishes decoding.
 const pending = new Map<CanvasRenderingContext2D, number>();
 
 function paintTile(ctx: CanvasRenderingContext2D, image: HTMLImageElement, tile: number) {
@@ -74,7 +74,7 @@ export function drawCharacter(ctx: CanvasRenderingContext2D, tile: number): void
     sheet = undefined;
     console.error('无法载入像素伙伴图集');
   };
-  image.src = new URL('./characters.png', import.meta.url).href;
+  image.src = new URL('./characters.webp', import.meta.url).href;
 }
 
 export function validateCharacterSprites(): string[] {

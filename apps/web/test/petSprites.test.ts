@@ -34,15 +34,28 @@ test('builtin pet sprites stay valid with shiori registered first and defaulted'
   );
 });
 
-test('characters.png matches expected 896x2304 sprite sheet dimensions', () => {
-  const pngPath = fileURLToPath(new URL('../src/pets/characters.png', import.meta.url));
-  const buf = readFileSync(pngPath);
-  const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  assert.ok(buf.length >= 24, 'characters.png is too small to contain a PNG header');
-  assert.deepEqual(buf.subarray(0, 8), pngSignature);
-  assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR');
-  const width = buf.readUInt32BE(16);
-  const height = buf.readUInt32BE(20);
+test('characters.webp matches expected 896x2304 sprite sheet dimensions', () => {
+  const webpPath = fileURLToPath(new URL('../src/pets/characters.webp', import.meta.url));
+  const buf = readFileSync(webpPath);
+  assert.ok(buf.length >= 30, 'characters.webp is too small to contain a WebP header');
+  assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP');
+  const chunk = buf.subarray(12, 16).toString('ascii');
+  let width = 0;
+  let height = 0;
+  if (chunk === 'VP8X') {
+    width = 1 + (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16));
+    height = 1 + (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16));
+  } else if (chunk === 'VP8L') {
+    const bits = buf.readUInt32LE(21);
+    width = (bits & 0x3fff) + 1;
+    height = ((bits >> 14) & 0x3fff) + 1;
+  } else if (chunk === 'VP8 ') {
+    width = buf.readUInt16LE(26) & 0x3fff;
+    height = buf.readUInt16LE(28) & 0x3fff;
+  } else {
+    assert.fail(`Unsupported WebP chunk type: ${chunk}`);
+  }
   assert.equal(width, 896);
   assert.equal(height, 2304);
 });

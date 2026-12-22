@@ -481,3 +481,69 @@ test('subagent runtime state distinguishes idle, undelivered-alive, server-resta
   });
   assert.equal(revivedSnap.agents.find((a) => a.conversationId === MINER_ID)?.state, 'alive');
 });
+
+test('clearTeamworkTopologyCache(rootSessionId) evicts related subagent tail cache only', (t) => {
+  const agyHome = makeTempAgyHome(t);
+  const brain = resolveBrainRoot(agyHome);
+  const OTHER_ROOT_ID = '55555555-5555-4555-8555-555555555555';
+  const OTHER_SUB_ID = '66666666-6666-4666-8666-666666666666';
+  const fixedTime = new Date(Date.now() - 60_000);
+
+  const seedRootWithSub = (rootId: string, subId: string) => {
+    writeJson(
+      path.join(brain, rootId, '.system_generated', 'subagents', `${subId}.json`),
+      {
+        conversationId: subId,
+        spawnStepIndex: 1,
+        state: 'SUBAGENT_STATE_ALIVE',
+        subagentDescriptor: { typeName: 'worker', role: 'Worker' },
+      },
+    );
+    const logPath = path.join(brain, subId, '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    return logPath;
+  };
+
+  const runningLine = '{"type":"PLANNER_RESPONSE","status":"RUNNING","pad":"xx"}\n';
+  const idleLine = '{"type":"PLANNER_RESPONSE","status":"DONE","pad":"xxxxx"}\n';
+  assert.equal(Buffer.byteLength(runningLine), Buffer.byteLength(idleLine));
+
+  const targetLog = seedRootWithSub(ROOT_ID, COORD_ID);
+  const otherLog = seedRootWithSub(OTHER_ROOT_ID, OTHER_SUB_ID);
+  fs.writeFileSync(targetLog, runningLine, 'utf8');
+  fs.writeFileSync(otherLog, runningLine, 'utf8');
+  fs.utimesSync(targetLog, fixedTime, fixedTime);
+  fs.utimesSync(otherLog, fixedTime, fixedTime);
+
+  const warm = (sessionId: string) => ({
+    state: 'idle_warm' as const,
+    sessionId,
+    aliveSubagentCount: 0,
+  });
+
+  assert.equal(
+    readTeamworkSnapshot(agyHome, 'room-a', ROOT_ID, warm(ROOT_ID)).agents.find((a) => a.conversationId === COORD_ID)?.state,
+    'alive',
+  );
+  assert.equal(
+    readTeamworkSnapshot(agyHome, 'room-b', OTHER_ROOT_ID, warm(OTHER_ROOT_ID)).agents.find((a) => a.conversationId === OTHER_SUB_ID)?.state,
+    'alive',
+  );
+
+  // Rewrite with identical byte length and mtime so only cache eviction exposes the change.
+  fs.writeFileSync(targetLog, idleLine, 'utf8');
+  fs.writeFileSync(otherLog, idleLine, 'utf8');
+  fs.utimesSync(targetLog, fixedTime, fixedTime);
+  fs.utimesSync(otherLog, fixedTime, fixedTime);
+
+  clearTeamworkTopologyCache(ROOT_ID);
+
+  assert.equal(
+    readTeamworkSnapshot(agyHome, 'room-a', ROOT_ID, warm(ROOT_ID)).agents.find((a) => a.conversationId === COORD_ID)?.state,
+    'idle',
+  );
+  assert.equal(
+    readTeamworkSnapshot(agyHome, 'room-b', OTHER_ROOT_ID, warm(OTHER_ROOT_ID)).agents.find((a) => a.conversationId === OTHER_SUB_ID)?.state,
+    'alive',
+  );
+});

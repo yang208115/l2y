@@ -10,7 +10,8 @@
   <a href="#核心能力">核心能力</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#仓库结构">仓库结构</a> ·
-  <a href="#文档索引">文档索引</a>
+  <a href="#文档索引">文档索引</a> ·
+  <a href="./README.en.md">English</a>
 </p>
 
 `l2y` 是一个本地优先的个人 AI Agent 工作台与多智能体协作聊天室。服务端以 `RoomHub`（Hub-and-Spoke）为调度中枢，在同一房间内统筹个人助手（`@personal`）、本地 CLI 协作者（`@codex`、`@agy`）、自定义子智能体、MCP 与插件系统；所有会话、记忆、产物与配置均持久化在本地 `.l2y/`（SQLite WAL + 文件产物）。
