@@ -112,7 +112,7 @@ const acpSessionPool: AcpSessionPool = new AcpSessionPool({
 const teamworkMonitor = new AgyTeamworkMonitor({
   repos,
   bus,
-  getKeepAliveStatus: (roomId) => acpSessionPool.getRoomStatus(roomId),
+  getKeepAliveStatus: (roomId) => acpSessionPool.resolveRoomStatus(roomId),
 });
 const onBackgroundApproval = createBackgroundApprovalHandler({
   repos,

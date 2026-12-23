@@ -214,12 +214,12 @@ function seedTree(agyHome: string): void {
   fs.writeFileSync(specFile, '# Specification\n\nAll good.', 'utf8');
 }
 
-test('readTeamworkTopology traverses tree, handles cycles, and resolves roles', (t) => {
+test('readTeamworkTopology traverses tree, handles cycles, and resolves roles', async (t) => {
   const agyHome = makeTempAgyHome(t);
   seedTree(agyHome);
 
-  assert.deepEqual(readTeamworkTopology(agyHome, 'not-a-uuid'), []);
-  const nodes = readTeamworkTopology(agyHome, ROOT_ID);
+  assert.deepEqual(await readTeamworkTopology(agyHome, 'not-a-uuid'), []);
+  const nodes = await readTeamworkTopology(agyHome, ROOT_ID);
   assert.equal(nodes.length, 4);
   assert.deepEqual(
     nodes.map((n) => ({ id: n.conversationId, depth: n.depth, role: n.role, state: n.state })),
@@ -230,19 +230,19 @@ test('readTeamworkTopology traverses tree, handles cycles, and resolves roles', 
       { id: KILL_ID, depth: 2, role: 'Task Interviewer', state: 'killed' },
     ],
   );
-  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: true, count: 2 });
-  assert.deepEqual(resolveSubagentOrigin(agyHome, ROOT_ID, MINER_ID), {
+  assert.deepEqual(await hasAliveSubagents(agyHome, ROOT_ID), { alive: true, count: 2 });
+  assert.deepEqual(await resolveSubagentOrigin(agyHome, ROOT_ID, MINER_ID), {
     conversationId: MINER_ID,
     role: 'Spec Miner',
     typeName: 'teamwork_spec_miner',
   });
 });
 
-test('readTeamworkSnapshot classifies, deduplicates, filters user, and reads full content', (t) => {
+test('readTeamworkSnapshot classifies, deduplicates, filters user, and reads full content', async (t) => {
   const agyHome = makeTempAgyHome(t);
   seedTree(agyHome);
 
-  const snap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+  const snap = await readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
     state: 'background_teamwork',
     sessionId: ROOT_ID,
     aliveSubagentCount: 0,
@@ -272,17 +272,17 @@ test('readTeamworkSnapshot classifies, deduplicates, filters user, and reads ful
   assert.equal(snap.files.length, 1);
   assert.equal(snap.files[0].relativePath, 'SPEC.md');
 
-  const full = readTeamworkMessageFull(agyHome, ROOT_ID, 'msg-agent-1');
+  const full = await readTeamworkMessageFull(agyHome, ROOT_ID, 'msg-agent-1');
   assert.equal(full?.content.length, 2500);
   assert.equal(full?.title, 'Start Refactor');
-  assert.equal(readTeamworkMessageFull(agyHome, ROOT_ID, '../secret'), null);
+  assert.equal(await readTeamworkMessageFull(agyHome, ROOT_ID, '../secret'), null);
 });
 
-test('transcript pagination, transcript_full lookup, and workspace file traversal protection', (t) => {
+test('transcript pagination, transcript_full lookup, and workspace file traversal protection', async (t) => {
   const agyHome = makeTempAgyHome(t);
   seedTree(agyHome);
 
-  const tx = readTeamworkAgentTranscript(agyHome, ROOT_ID, MINER_ID, { fullStepIndex: 1 });
+  const tx = await readTeamworkAgentTranscript(agyHome, ROOT_ID, MINER_ID, { fullStepIndex: 1 });
   assert.ok(tx);
   assert.equal(tx.totalSteps, 2);
   assert.equal(tx.steps[1].hasTruncatedFields, true);
@@ -290,17 +290,17 @@ test('transcript pagination, transcript_full lookup, and workspace file traversa
   assert.equal(tx.steps[1].toolCalls?.[0].argsPreview, 'List files · ls -la');
   assert.equal(tx.steps[1].toolCalls?.[1].argsPreview, '/repo/Sidebar.tsx:L1-50');
 
-  const filtered = readTeamworkAgentTranscript(agyHome, ROOT_ID, MINER_ID, { afterStep: 0 });
+  const filtered = await readTeamworkAgentTranscript(agyHome, ROOT_ID, MINER_ID, { afterStep: 0 });
   assert.equal(filtered?.steps.length, 1);
   assert.equal(filtered?.steps[0].stepIndex, 1);
 
-  assert.equal(readTeamworkWorkspaceFile(agyHome, ROOT_ID, '../escape.md'), null);
-  assert.equal(readTeamworkWorkspaceFile(agyHome, ROOT_ID, '/etc/passwd'), null);
-  const spec = readTeamworkWorkspaceFile(agyHome, ROOT_ID, 'SPEC.md');
+  assert.equal(await readTeamworkWorkspaceFile(agyHome, ROOT_ID, '../escape.md'), null);
+  assert.equal(await readTeamworkWorkspaceFile(agyHome, ROOT_ID, '/etc/passwd'), null);
+  const spec = await readTeamworkWorkspaceFile(agyHome, ROOT_ID, 'SPEC.md');
   assert.ok(spec?.content.includes('# Specification'));
 });
 
-test('rejects symlink escapes outside brain root', (t) => {
+test('rejects symlink escapes outside brain root', async (t) => {
   const agyHome = makeTempAgyHome(t);
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-outside-'));
   t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
@@ -325,10 +325,10 @@ test('rejects symlink escapes outside brain root', (t) => {
   );
   fs.symlinkSync(outsideFile, path.join(teamworkDir, 'leak.md'));
 
-  assert.equal(readTeamworkWorkspaceFile(agyHome, ROOT_ID, 'leak.md'), null);
+  assert.equal(await readTeamworkWorkspaceFile(agyHome, ROOT_ID, 'leak.md'), null);
 });
 
-test('readTeamworkAgentTranscript walks back past leading GENERIC steps and formats edit_file counts', (t) => {
+test('readTeamworkAgentTranscript walks back past leading GENERIC steps and formats edit_file counts', async (t) => {
   const agyHome = makeTempAgyHome(t);
   seedTree(agyHome);
 
@@ -370,7 +370,7 @@ test('readTeamworkAgentTranscript walks back past leading GENERIC steps and form
     'utf8',
   );
 
-  const tx = readTeamworkAgentTranscript(agyHome, ROOT_ID, MINER_ID, { limit: 2 });
+  const tx = await readTeamworkAgentTranscript(agyHome, ROOT_ID, MINER_ID, { limit: 2 });
   assert.ok(tx);
   assert.equal(tx.steps[0]?.stepIndex, 1);
   assert.equal(tx.steps[0]?.type, 'PLANNER_RESPONSE');
@@ -378,7 +378,7 @@ test('readTeamworkAgentTranscript walks back past leading GENERIC steps and form
   assert.equal(tx.hasMore, true);
 });
 
-test('subagent runtime state distinguishes idle, undelivered-alive, server-restart stopped, and revived', (t) => {
+test('subagent runtime state distinguishes idle, undelivered-alive, server-restart stopped, and revived', async (t) => {
   const agyHome = makeTempAgyHome(t);
   seedTree(agyHome);
   clearTeamworkTopologyCache();
@@ -425,8 +425,8 @@ test('subagent runtime state distinguishes idle, undelivered-alive, server-resta
   setMtime(minerSubFile, oldMs);
 
   // Without restart notice: COORD_ID is idle (or stopped if keepAlive=none), MINER_ID is alive because of undelivered msg.
-  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: true, count: 1 });
-  const warmSnap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+  assert.deepEqual(await hasAliveSubagents(agyHome, ROOT_ID), { alive: true, count: 1 });
+  const warmSnap = await readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
     state: 'idle_warm',
     sessionId: ROOT_ID,
     aliveSubagentCount: 0,
@@ -435,7 +435,7 @@ test('subagent runtime state distinguishes idle, undelivered-alive, server-resta
   assert.equal(warmSnap.agents.find((a) => a.conversationId === MINER_ID)?.state, 'alive');
   assert.equal(warmSnap.aliveSubagentCount, 1);
 
-  const deadSnap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+  const deadSnap = await readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
     state: 'none',
     aliveSubagentCount: 0,
   });
@@ -444,7 +444,7 @@ test('subagent runtime state distinguishes idle, undelivered-alive, server-resta
   // Remove MINER_ID undelivered message -> both finished -> no alive subagents!
   fs.rmSync(path.join(brain, MINER_ID, '.system_generated', 'messages', 'undelivered', 'msg-agent-2.json'));
   clearTeamworkTopologyCache();
-  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: false, count: 0 });
+  assert.deepEqual(await hasAliveSubagents(agyHome, ROOT_ID), { alive: false, count: 0 });
 
   // Add a newer server-restart notice on Root -> even a running transcript is classified stopped.
   const minerUndel = path.join(brain, MINER_ID, '.system_generated', 'messages', 'undelivered', 'msg-new.json');
@@ -462,8 +462,8 @@ test('subagent runtime state distinguishes idle, undelivered-alive, server-resta
     },
   );
   clearTeamworkTopologyCache();
-  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: false, count: 0 });
-  const restartedSnap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+  assert.deepEqual(await hasAliveSubagents(agyHome, ROOT_ID), { alive: false, count: 0 });
+  const restartedSnap = await readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
     state: 'idle_warm',
     sessionId: ROOT_ID,
     aliveSubagentCount: 0,
@@ -473,8 +473,8 @@ test('subagent runtime state distinguishes idle, undelivered-alive, server-resta
   // Revive MINER_ID with newer transcript activity AFTER the restart notice -> alive again!
   setMtime(minerLog, restartMs + 10_000);
   clearTeamworkTopologyCache();
-  assert.deepEqual(hasAliveSubagents(agyHome, ROOT_ID), { alive: true, count: 1 });
-  const revivedSnap = readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
+  assert.deepEqual(await hasAliveSubagents(agyHome, ROOT_ID), { alive: true, count: 1 });
+  const revivedSnap = await readTeamworkSnapshot(agyHome, 'room-1', ROOT_ID, {
     state: 'background_teamwork',
     sessionId: ROOT_ID,
     aliveSubagentCount: 0,
@@ -482,7 +482,7 @@ test('subagent runtime state distinguishes idle, undelivered-alive, server-resta
   assert.equal(revivedSnap.agents.find((a) => a.conversationId === MINER_ID)?.state, 'alive');
 });
 
-test('clearTeamworkTopologyCache(rootSessionId) evicts related subagent tail cache only', (t) => {
+test('clearTeamworkTopologyCache(rootSessionId) evicts related subagent tail cache only', async (t) => {
   const agyHome = makeTempAgyHome(t);
   const brain = resolveBrainRoot(agyHome);
   const OTHER_ROOT_ID = '55555555-5555-4555-8555-555555555555';
@@ -522,11 +522,11 @@ test('clearTeamworkTopologyCache(rootSessionId) evicts related subagent tail cac
   });
 
   assert.equal(
-    readTeamworkSnapshot(agyHome, 'room-a', ROOT_ID, warm(ROOT_ID)).agents.find((a) => a.conversationId === COORD_ID)?.state,
+    (await readTeamworkSnapshot(agyHome, 'room-a', ROOT_ID, warm(ROOT_ID))).agents.find((a) => a.conversationId === COORD_ID)?.state,
     'alive',
   );
   assert.equal(
-    readTeamworkSnapshot(agyHome, 'room-b', OTHER_ROOT_ID, warm(OTHER_ROOT_ID)).agents.find((a) => a.conversationId === OTHER_SUB_ID)?.state,
+    (await readTeamworkSnapshot(agyHome, 'room-b', OTHER_ROOT_ID, warm(OTHER_ROOT_ID))).agents.find((a) => a.conversationId === OTHER_SUB_ID)?.state,
     'alive',
   );
 
@@ -539,11 +539,79 @@ test('clearTeamworkTopologyCache(rootSessionId) evicts related subagent tail cac
   clearTeamworkTopologyCache(ROOT_ID);
 
   assert.equal(
-    readTeamworkSnapshot(agyHome, 'room-a', ROOT_ID, warm(ROOT_ID)).agents.find((a) => a.conversationId === COORD_ID)?.state,
+    (await readTeamworkSnapshot(agyHome, 'room-a', ROOT_ID, warm(ROOT_ID))).agents.find((a) => a.conversationId === COORD_ID)?.state,
     'idle',
   );
   assert.equal(
-    readTeamworkSnapshot(agyHome, 'room-b', OTHER_ROOT_ID, warm(OTHER_ROOT_ID)).agents.find((a) => a.conversationId === OTHER_SUB_ID)?.state,
+    (await readTeamworkSnapshot(agyHome, 'room-b', OTHER_ROOT_ID, warm(OTHER_ROOT_ID))).agents.find((a) => a.conversationId === OTHER_SUB_ID)?.state,
     'alive',
   );
+});
+
+test('concurrent forceFresh rediscovers new subagents and missing roots never poison cache', async (t) => {
+  const agyHome = makeTempAgyHome(t);
+  const brain = resolveBrainRoot(agyHome);
+
+  // Missing root must return empty without poisoning cache once created.
+  assert.deepEqual(await readTeamworkTopology(agyHome, ROOT_ID), []);
+  writeJson(
+    path.join(brain, ROOT_ID, '.system_generated', 'subagents', `${COORD_ID}.json`),
+    {
+      conversationId: COORD_ID,
+      state: 'SUBAGENT_STATE_ALIVE',
+      subagentDescriptor: { typeName: 'teamwork', role: 'Coordinator' },
+    },
+  );
+  const createdNodes = await readTeamworkTopology(agyHome, ROOT_ID);
+  assert.equal(createdNodes.length, 2);
+
+  // Launch concurrent read + forceFresh after adding a new subagent, and ensure fresh read sees it.
+  const firstRead = readTeamworkTopology(agyHome, ROOT_ID);
+  writeJson(
+    path.join(brain, ROOT_ID, '.system_generated', 'subagents', `${MINER_ID}.json`),
+    {
+      conversationId: MINER_ID,
+      state: 'SUBAGENT_STATE_ALIVE',
+      subagentDescriptor: { typeName: 'teamwork_spec_miner', role: 'Spec Miner' },
+    },
+  );
+  const [freshOrigin, initialNodes] = await Promise.all([
+    resolveSubagentOrigin(agyHome, ROOT_ID, MINER_ID),
+    firstRead,
+  ]);
+  assert.ok(initialNodes.length >= 2);
+  assert.deepEqual(freshOrigin, {
+    conversationId: MINER_ID,
+    role: 'Spec Miner',
+    typeName: 'teamwork_spec_miner',
+  });
+
+  // Clearing cache while a read is in flight must not bleed stale data into post-clear reads.
+  const inFlight = readTeamworkTopology(agyHome, ROOT_ID);
+  clearTeamworkTopologyCache(ROOT_ID);
+  const postClear = await readTeamworkTopology(agyHome, ROOT_ID);
+  await inFlight;
+  assert.equal(postClear.length, 3);
+});
+
+test('readTeamworkWorkspaceFile handles 0-byte files without error', async (t) => {
+  const agyHome = makeTempAgyHome(t);
+  seedTree(agyHome);
+  const emptyFile = path.join(
+    resolveBrainRoot(agyHome),
+    COORD_ID,
+    'scratch',
+    '.agents',
+    'teamwork',
+    'EMPTY.md',
+  );
+  fs.writeFileSync(emptyFile, '', 'utf8');
+
+  const preview = await readTeamworkWorkspaceFile(agyHome, ROOT_ID, 'EMPTY.md');
+  assert.deepEqual(preview, {
+    relativePath: 'EMPTY.md',
+    content: '',
+    byteSize: 0,
+    truncated: false,
+  });
 });

@@ -85,6 +85,7 @@ export class AcpClient {
   private lastStopReason?: string;
   private promptFatalError?: Error;
   private commandsPromise: Promise<void>;
+  private updateQueueTail?: Promise<void>;
 
   constructor(
     private ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
@@ -110,6 +111,7 @@ export class AcpClient {
       emittedQuestions: new Set(),
       emittedPlanExits: new Map(),
       finishedTools: new Set(),
+      turnEpoch: 0,
       sessionId: '',
       lastTextMessageId: '',
       reply: '',
@@ -130,10 +132,21 @@ export class AcpClient {
       getSessionId: () => this.state.sessionId,
       onRawMessage: options.onRawMessage,
       onPermissionRequest: (id, params) => {
-        void handleAcpPermissionRequest(this.state, id, params);
+        this.state.permissions.add(id);
+        const epoch = this.state.turnEpoch;
+        const waitPrior = this.updateQueueTail;
+        void handleAcpPermissionRequest(this.state, id, params, { expectedEpoch: epoch, waitPrior });
       },
-      onSessionUpdate: (update) => handleAcpSessionUpdate(this.state, update),
-      onPromptResult: (result) => settleAcpPromptUsage(this.state, result),
+      onSessionUpdate: (update) => {
+        const epoch = this.state.turnEpoch;
+        this.enqueueSessionUpdate(() => handleAcpSessionUpdate(this.state, update, epoch));
+      },
+      onPromptResult: (result) => {
+        const epoch = this.state.turnEpoch;
+        return this.runAfterSessionUpdates(() => {
+          if (this.state.turnEpoch === epoch) settleAcpPromptUsage(this.state, result);
+        });
+      },
       onFatalError: (failure) => {
         this.promptFatalError ??= failure;
         void this.close(failure);
@@ -149,6 +162,49 @@ export class AcpClient {
       if (this.pending.size) fail(new Error('Unexpected EOF on agy acp stdout'));
     });
     this.child.once('close', (code, signal) => fail(new Error(`agy acp exited (${signal ?? code})`)));
+  }
+
+  private enqueueSessionUpdate(fn: () => void | Promise<void>): void {
+    const handleFailure = (error: unknown): void => {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.promptFatalError ??= failure;
+      void this.close(failure);
+    };
+    if (!this.updateQueueTail) {
+      const result = fn();
+      if (result && typeof result.then === 'function') {
+        let tracked!: Promise<void>;
+        tracked = result.catch(handleFailure).finally(() => {
+          if (this.updateQueueTail === tracked) this.updateQueueTail = undefined;
+        });
+        this.updateQueueTail = tracked;
+      }
+      return;
+    }
+    let tracked!: Promise<void>;
+    tracked = this.updateQueueTail
+      .then(() => fn())
+      .catch(handleFailure)
+      .finally(() => {
+        if (this.updateQueueTail === tracked) this.updateQueueTail = undefined;
+      });
+    this.updateQueueTail = tracked;
+  }
+
+  private runAfterSessionUpdates(fn: () => void): void | Promise<void> {
+    if (!this.updateQueueTail) {
+      fn();
+      return;
+    }
+    const runPromise = this.updateQueueTail.then(() => {
+      fn();
+    });
+    let tracked!: Promise<void>;
+    tracked = runPromise.catch(() => {}).finally(() => {
+      if (this.updateQueueTail === tracked) this.updateQueueTail = undefined;
+    });
+    this.updateQueueTail = tracked;
+    return runPromise;
   }
 
   private call(method: string, params: JsonObject): Promise<JsonObject> {
@@ -397,6 +453,7 @@ export class AcpClient {
     ctx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
     options: AcpOptions,
   ): void {
+    this.state.turnEpoch += 1;
     this.ctx = ctx;
     this.options = options;
     this.state.ctx = ctx;
@@ -428,6 +485,7 @@ export class AcpClient {
     bgCtx: Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
     bgOptions: AcpOptions,
   ): void {
+    this.state.turnEpoch += 1;
     this.ctx = bgCtx;
     this.options = bgOptions;
     this.state.ctx = bgCtx;
@@ -647,6 +705,7 @@ export class AcpClient {
 
   close(error = new Error('ACP connection closed')): Promise<void> {
     if (this.closing) return this.closing;
+    this.state.turnEpoch += 1;
     this.state.commandsResolve?.();
     for (const id of this.state.permissions) replyAcpPermission(this.state, id);
     rejectAllPendingAcpCalls(this.pending, error);

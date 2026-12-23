@@ -27,7 +27,10 @@ export interface AcpOptions {
     message: JsonObject,
     meta: { sessionId?: string; method?: string; sessionUpdate?: string },
   ) => void;
-  resolveSubagent?: (rootSessionId: string, subagentConversationId: string) => SubagentOrigin | undefined;
+  resolveSubagent?: (
+    rootSessionId: string,
+    subagentConversationId: string,
+  ) => SubagentOrigin | undefined | Promise<SubagentOrigin | undefined>;
   onSubagentActivity?: (rootSessionId: string, subagentConversationId: string) => void;
   spawn?: (command: string, args: string[], options: { cwd: string; stdio: 'pipe' }) => ChildProcessWithoutNullStreams;
 }

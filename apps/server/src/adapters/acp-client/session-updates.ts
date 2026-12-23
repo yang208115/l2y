@@ -29,6 +29,7 @@ export interface AcpSessionState {
   readonly emittedQuestions: Set<string>;
   readonly emittedPlanExits: Map<string, string>;
   readonly finishedTools: Set<string>;
+  turnEpoch: number;
   backgroundMode?: boolean;
   sessionId: string;
   lastTextMessageId: string;
@@ -98,17 +99,37 @@ function handleExitPlanMode(
   return true;
 }
 
-function resolveCallSubagent(state: AcpSessionState, toolCallId: string): SubagentOrigin | undefined {
-  const parsed = parseSubagentToolCallId(toolCallId);
-  if (!parsed) return undefined;
-  state.options.onSubagentActivity?.(state.sessionId, parsed.subagentConversationId);
-  return (
-    state.options.resolveSubagent?.(state.sessionId, parsed.subagentConversationId)
-    ?? { conversationId: parsed.subagentConversationId }
-  );
+function isThenable<T>(value: unknown): value is Promise<T> {
+  return typeof value === 'object' && value !== null && typeof (value as Promise<T>).then === 'function';
 }
 
-export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObject): void {
+function resolveCallSubagent(
+  state: AcpSessionState,
+  toolCallId: string,
+  sessionId = state.sessionId,
+): SubagentOrigin | Promise<SubagentOrigin> | undefined {
+  const parsed = parseSubagentToolCallId(toolCallId);
+  if (!parsed) return undefined;
+  state.options.onSubagentActivity?.(sessionId, parsed.subagentConversationId);
+  const fallback: SubagentOrigin = { conversationId: parsed.subagentConversationId };
+  let resolved: SubagentOrigin | undefined | Promise<SubagentOrigin | undefined>;
+  try {
+    resolved = state.options.resolveSubagent?.(sessionId, parsed.subagentConversationId);
+  } catch {
+    return fallback;
+  }
+  if (isThenable<SubagentOrigin | undefined>(resolved)) {
+    return resolved.then((value) => value ?? fallback).catch(() => fallback);
+  }
+  return resolved ?? fallback;
+}
+
+export function handleAcpSessionUpdate(
+  state: AcpSessionState,
+  update: JsonObject,
+  expectedEpoch = state.turnEpoch,
+): void | Promise<void> {
+  if (state.turnEpoch !== expectedEpoch) return;
   const toolCallId = firstString(update.toolCallId);
   const toolName = firstString(update.name, state.tools.get(toolCallId), update.title, update.kind, 'tool');
   if (state.backgroundMode) {
@@ -123,7 +144,10 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
       (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
       && toolCallId
     ) {
-      resolveCallSubagent(state, toolCallId);
+      const maybePromise = resolveCallSubagent(state, toolCallId, state.sessionId);
+      if (isThenable<SubagentOrigin>(maybePromise)) {
+        void maybePromise.catch(() => {});
+      }
     }
     return;
   }
@@ -212,46 +236,54 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
       }
       if (handleExitPlanMode(state, update, toolCallId, toolName, rawName)) break;
       if (toolCallId && state.finishedTools.has(toolCallId)) break;
-      const subagent = resolveCallSubagent(state, toolCallId);
-      const status = firstString(update.status);
-      const isTerminal = ['completed', 'failed', 'finished'].includes(status);
-      if (toolCallId && !isTerminal) {
-        state.tools.set(toolCallId, toolName);
-      }
-      state.ctx.emit({
-        type: 'tool_start',
-        toolCallId,
-        toolName,
-        input: update.rawInput ?? update.args ?? {},
-        ...(subagent ? { subagent } : {}),
-      });
-      if (isTerminal) {
-        if (toolCallId) {
-          state.tools.delete(toolCallId);
-          state.finishedTools.add(toolCallId);
+      const finish = (subagent: SubagentOrigin | undefined): void => {
+        if (state.turnEpoch !== expectedEpoch) return;
+        if (toolCallId && state.finishedTools.has(toolCallId)) return;
+        const status = firstString(update.status);
+        const isTerminal = ['completed', 'failed', 'finished'].includes(status);
+        if (toolCallId && !isTerminal) {
+          state.tools.set(toolCallId, toolName);
         }
-        const extracted = extractToolOutput(update);
         state.ctx.emit({
-          type: 'tool_end',
+          type: 'tool_start',
           toolCallId,
           toolName,
-          isError: status === 'failed',
-          outputSummary: truncateToolOutput(extracted || firstString(update.title, status)),
+          input: update.rawInput ?? update.args ?? {},
           ...(subagent ? { subagent } : {}),
         });
-      } else {
-        const liveOutput = extractToolOutput(update);
-        if (liveOutput) {
+        if (isTerminal) {
+          if (toolCallId) {
+            state.tools.delete(toolCallId);
+            state.finishedTools.add(toolCallId);
+          }
+          const extracted = extractToolOutput(update);
           state.ctx.emit({
-            type: 'tool_output',
+            type: 'tool_end',
             toolCallId,
             toolName,
-            output: truncateToolOutput(liveOutput),
-            mode: 'replace',
+            isError: status === 'failed',
+            outputSummary: truncateToolOutput(extracted || firstString(update.title, status)),
             ...(subagent ? { subagent } : {}),
           });
+        } else {
+          const liveOutput = extractToolOutput(update);
+          if (liveOutput) {
+            state.ctx.emit({
+              type: 'tool_output',
+              toolCallId,
+              toolName,
+              output: truncateToolOutput(liveOutput),
+              mode: 'replace',
+              ...(subagent ? { subagent } : {}),
+            });
+          }
         }
+      };
+      const subagentOrPromise = resolveCallSubagent(state, toolCallId, state.sessionId);
+      if (isThenable<SubagentOrigin>(subagentOrPromise)) {
+        return subagentOrPromise.then(finish);
       }
+      finish(subagentOrPromise);
       break;
     }
     case 'tool_call_update': {
@@ -276,35 +308,43 @@ export function handleAcpSessionUpdate(state: AcpSessionState, update: JsonObjec
       }
       if (handleExitPlanMode(state, update, toolCallId, toolName, rawName)) break;
       if (toolCallId && state.finishedTools.has(toolCallId)) break;
-      const subagent = resolveCallSubagent(state, toolCallId);
-      const status = firstString(update.status);
-      if (!['completed', 'failed', 'finished'].includes(status)) {
-        const liveOutput = extractToolOutput(update);
-        if (liveOutput) {
-          state.ctx.emit({
-            type: 'tool_output',
-            toolCallId,
-            toolName,
-            output: truncateToolOutput(liveOutput),
-            mode: 'replace',
-            ...(subagent ? { subagent } : {}),
-          });
+      const finish = (subagent: SubagentOrigin | undefined): void => {
+        if (state.turnEpoch !== expectedEpoch) return;
+        if (toolCallId && state.finishedTools.has(toolCallId)) return;
+        const status = firstString(update.status);
+        if (!['completed', 'failed', 'finished'].includes(status)) {
+          const liveOutput = extractToolOutput(update);
+          if (liveOutput) {
+            state.ctx.emit({
+              type: 'tool_output',
+              toolCallId,
+              toolName,
+              output: truncateToolOutput(liveOutput),
+              mode: 'replace',
+              ...(subagent ? { subagent } : {}),
+            });
+          }
+          return;
         }
-        return;
+        if (toolCallId) {
+          state.tools.delete(toolCallId);
+          state.finishedTools.add(toolCallId);
+        }
+        const extracted = extractToolOutput(update);
+        state.ctx.emit({
+          type: 'tool_end',
+          toolCallId,
+          toolName,
+          isError: status === 'failed',
+          outputSummary: truncateToolOutput(extracted || firstString(update.title, status)),
+          ...(subagent ? { subagent } : {}),
+        });
+      };
+      const subagentOrPromise = resolveCallSubagent(state, toolCallId, state.sessionId);
+      if (isThenable<SubagentOrigin>(subagentOrPromise)) {
+        return subagentOrPromise.then(finish);
       }
-      if (toolCallId) {
-        state.tools.delete(toolCallId);
-        state.finishedTools.add(toolCallId);
-      }
-      const extracted = extractToolOutput(update);
-      state.ctx.emit({
-        type: 'tool_end',
-        toolCallId,
-        toolName,
-        isError: status === 'failed',
-        outputSummary: truncateToolOutput(extracted || firstString(update.title, status)),
-        ...(subagent ? { subagent } : {}),
-      });
+      finish(subagentOrPromise);
     }
   }
 }
@@ -319,35 +359,63 @@ export async function handleAcpPermissionRequest(
   state: AcpSessionState,
   id: RpcId,
   params: JsonObject,
+  options?: { expectedEpoch?: number; waitPrior?: Promise<void> },
 ): Promise<void> {
-  const { task, signal } = state.ctx;
+  state.permissions.add(id);
+  const expectedEpoch = options?.expectedEpoch ?? state.turnEpoch;
+  const { task, signal, requestApproval } = state.ctx;
+  const expectedSessionId = state.sessionId;
+  const mode = state.mode;
   const tool = object(params.toolCall);
   const args = object(tool.args ?? tool.rawInput);
   const location = Array.isArray(tool.locations) ? object(tool.locations[0]).path : undefined;
-  const options = Array.isArray(params.options) ? params.options.map(object) : [];
+  const toolOptions = Array.isArray(params.options) ? params.options.map(object) : [];
   const toolName = firstString(tool.name, tool.kind, tool.title, 'tool');
   const toolCallId = firstString(tool.toolCallId);
-  const subagent = toolCallId ? resolveCallSubagent(state, toolCallId) : undefined;
-  state.permissions.add(id);
   let selected = '';
   try {
-    if (!signal.aborted && state.sessionId && (!params.sessionId || params.sessionId === state.sessionId)) {
-      const approved = await state.ctx.requestApproval({
-        roomId: task.roomId, taskId: task.id, agent: 'agy', toolName,
-        description: firstString(args.CommandLine, args.command, args.cmd, args.Path, args.path,
-          args.TargetFile, args.file_path, location, tool.title, toolName),
-        payload: {
-          toolCall: tool,
-          options,
-          mode: state.mode,
-          ...(subagent ? { _subagent: subagent } : {}),
-        },
-      });
-      if (!signal.aborted) {
-        selected = optionId(options, approved);
-        if (!approved) {
-          state.deniedPermissionTools.push(toolName);
-          state.receivedTextAfterDeny = false;
+    if (options?.waitPrior) {
+      await options.waitPrior;
+    }
+    if (state.permissions.has(id) && state.turnEpoch === expectedEpoch && !signal.aborted) {
+      const subagent = toolCallId ? await resolveCallSubagent(state, toolCallId, expectedSessionId) : undefined;
+      if (
+        state.permissions.has(id)
+        && state.turnEpoch === expectedEpoch
+        && !signal.aborted
+        && expectedSessionId
+        && (!params.sessionId || params.sessionId === expectedSessionId)
+      ) {
+        const approved = await requestApproval({
+          roomId: task.roomId,
+          taskId: task.id,
+          agent: 'agy',
+          toolName,
+          description: firstString(
+            args.CommandLine,
+            args.command,
+            args.cmd,
+            args.Path,
+            args.path,
+            args.TargetFile,
+            args.file_path,
+            location,
+            tool.title,
+            toolName,
+          ),
+          payload: {
+            toolCall: tool,
+            options: toolOptions,
+            mode,
+            ...(subagent ? { _subagent: subagent } : {}),
+          },
+        });
+        if (!signal.aborted && state.turnEpoch === expectedEpoch) {
+          selected = optionId(toolOptions, approved);
+          if (!approved) {
+            state.deniedPermissionTools.push(toolName);
+            state.receivedTextAfterDeny = false;
+          }
         }
       }
     }

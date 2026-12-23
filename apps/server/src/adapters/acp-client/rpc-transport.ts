@@ -24,7 +24,7 @@ export interface AcpRpcTransportHost {
   ) => void;
   onPermissionRequest: (id: RpcId, params: JsonObject) => void;
   onSessionUpdate: (update: JsonObject) => void;
-  onPromptResult: (result: JsonObject) => void;
+  onPromptResult: (result: JsonObject) => void | Promise<void>;
   onFatalError: (error: Error) => void;
 }
 
@@ -112,7 +112,18 @@ export function dispatchAcpMessage(host: AcpRpcTransportHost, message: JsonObjec
     const result = object(message.result);
     if (call.method === 'session/prompt') {
       try {
-        host.onPromptResult(result);
+        const settled = host.onPromptResult(result);
+        if (settled && typeof (settled as Promise<void>).then === 'function') {
+          void settled.then(
+            () => call.resolve(result),
+            (error) => {
+              const failure = error instanceof Error ? error : new Error(String(error));
+              host.onFatalError(failure);
+              call.reject(failure);
+            },
+          );
+          return;
+        }
       } catch (error) {
         // This call is no longer pending. A local failure is fatal even before steer acknowledgement.
         const failure = error instanceof Error ? error : new Error(String(error));

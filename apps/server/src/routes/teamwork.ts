@@ -27,27 +27,27 @@ export function createTeamworkRoutes(options: TeamworkRoutesOptions): Hono {
     await next();
   });
 
-  app.get('/:id/teamwork', (c) => {
+  app.get('/:id/teamwork', async (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
-    return c.json({ teamwork: monitor.getSnapshot(room.id) });
+    return c.json({ teamwork: await monitor.getSnapshot(room.id) });
   });
 
-  app.get('/:id/teamwork/messages/:msgId', (c) => {
+  app.get('/:id/teamwork/messages/:msgId', async (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
-    const message = monitor.getMessageFull(room.id, c.req.param('msgId'));
+    const message = await monitor.getMessageFull(room.id, c.req.param('msgId'));
     if (!message) return c.json({ error: 'Teamwork message not found' }, 404);
     return c.json({ message });
   });
 
-  app.get('/:id/teamwork/agents/:convId/transcript', (c) => {
+  app.get('/:id/teamwork/agents/:convId/transcript', async (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
     const afterStep = parseOptionalInt(c.req.query('afterStep'));
     const limit = parseOptionalInt(c.req.query('limit'));
     const fullStepIndex = parseOptionalInt(c.req.query('fullStep'));
-    const transcript = monitor.getAgentTranscript(room.id, c.req.param('convId'), {
+    const transcript = await monitor.getAgentTranscript(room.id, c.req.param('convId'), {
       afterStep,
       limit,
       fullStepIndex,
@@ -56,12 +56,12 @@ export function createTeamworkRoutes(options: TeamworkRoutesOptions): Hono {
     return c.json({ transcript });
   });
 
-  app.get('/:id/teamwork/files', (c) => {
+  app.get('/:id/teamwork/files', async (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
     const relPath = c.req.query('path')?.trim() ?? '';
     if (!relPath) return c.json({ error: 'Query parameter "path" is required' }, 400);
-    const file = monitor.getWorkspaceFile(room.id, relPath);
+    const file = await monitor.getWorkspaceFile(room.id, relPath);
     if (!file) return c.json({ error: 'Teamwork file not found' }, 404);
     return c.json({ file });
   });
@@ -70,7 +70,7 @@ export function createTeamworkRoutes(options: TeamworkRoutesOptions): Hono {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
     await agyAdapter.closeRoomSession(room.id);
-    return c.json({ ok: true, teamwork: monitor.getSnapshot(room.id) });
+    return c.json({ ok: true, teamwork: await monitor.getSnapshot(room.id) });
   });
 
   return app;

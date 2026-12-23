@@ -8,7 +8,9 @@ export interface AcpSessionPoolOptions {
   backgroundTtlMs?: number;
   backgroundCheckIntervalMs?: number;
   maxSessions?: number;
-  hasAliveSubagents?: (sessionId: string) => { alive: boolean; count: number };
+  hasAliveSubagents?: (
+    sessionId: string,
+  ) => { alive: boolean; count: number } | Promise<{ alive: boolean; count: number }>;
   onStatusChange?: (roomId: string, sessionId?: string) => void;
 }
 
@@ -22,6 +24,8 @@ interface PooledAcpEntry {
   lastUsedAt: number;
   expiresAt?: number;
   aliveSubagentCount: number;
+  epoch: number;
+  reconciling?: Promise<boolean>;
   timer?: NodeJS.Timeout;
   bgAbortController?: AbortController;
 }
@@ -35,6 +39,10 @@ function makePoolKey(roomId: string, workspacePath: string): string {
   return `${roomId}\0${workspacePath}`;
 }
 
+function isThenable<T>(value: unknown): value is Promise<T> {
+  return typeof value === 'object' && value !== null && typeof (value as Promise<T>).then === 'function';
+}
+
 export class AcpSessionPool {
   private readonly idleTtlMs: number;
   private readonly backgroundTtlMs: number;
@@ -42,6 +50,7 @@ export class AcpSessionPool {
   private readonly maxSessions: number;
   private readonly entries = new Map<string, PooledAcpEntry>();
   private bgSweepTimer?: NodeJS.Timeout;
+  private sweepInFlight = false;
 
   constructor(private readonly options: AcpSessionPoolOptions = {}) {
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
@@ -50,51 +59,115 @@ export class AcpSessionPool {
     this.maxSessions = Math.max(1, options.maxSessions ?? DEFAULT_MAX_SESSIONS);
   }
 
-  private reconcileBackgroundEntry(entry: PooledAcpEntry): boolean {
-    if (entry.state !== 'background_teamwork') return false;
+  private checkAliveSubagents(
+    sessionId: string | undefined,
+    fallbackCount = 0,
+  ): { alive: boolean; count: number } | Promise<{ alive: boolean; count: number }> {
+    if (!sessionId) return { alive: false, count: 0 };
+    if (!this.options.hasAliveSubagents) return { alive: false, count: fallbackCount };
+    try {
+      const result = this.options.hasAliveSubagents(sessionId);
+      if (isThenable<{ alive: boolean; count: number }>(result)) {
+        return result.catch(() => ({ alive: false, count: fallbackCount }));
+      }
+      return result;
+    } catch {
+      return { alive: false, count: fallbackCount };
+    }
+  }
+
+  private reconcileBackgroundEntry(entry: PooledAcpEntry, allowUpgrade = false): Promise<boolean> {
+    if (entry.state === 'active_turn') return Promise.resolve(false);
+    if (!allowUpgrade && entry.state !== 'background_teamwork') return Promise.resolve(false);
+    if (entry.reconciling) return entry.reconciling;
+
     if (entry.client.isClosed()) {
+      entry.epoch += 1;
       if (this.entries.get(entry.key) === entry) {
         this.entries.delete(entry.key);
       }
       this.clearTimer(entry);
       entry.bgAbortController?.abort();
       entry.bgAbortController = undefined;
+      this.syncBackgroundSweep();
       this.options.onStatusChange?.(entry.roomId);
-      return true;
+      return Promise.resolve(true);
     }
 
+    const startEpoch = entry.epoch;
+    const startState = entry.state;
     const sessionId = entry.client.getSessionId();
-    const aliveInfo = sessionId
-      ? (this.options.hasAliveSubagents?.(sessionId) ?? { alive: false, count: 0 })
-      : { alive: false, count: 0 };
 
-    if (!aliveInfo.alive) {
-      entry.state = 'idle_warm';
-      entry.aliveSubagentCount = 0;
-      this.scheduleExpiry(entry, this.idleTtlMs);
-      this.options.onStatusChange?.(entry.roomId, sessionId || undefined);
-      return true;
+    const apply = (aliveInfo: { alive: boolean; count: number }): boolean => {
+      if (
+        this.entries.get(entry.key) !== entry
+        || entry.epoch !== startEpoch
+        || entry.state !== startState
+        || entry.client.isClosed()
+      ) {
+        return false;
+      }
+
+      if (!aliveInfo.alive && entry.state === 'background_teamwork') {
+        entry.state = 'idle_warm';
+        entry.aliveSubagentCount = 0;
+        this.scheduleExpiry(entry, this.idleTtlMs);
+        this.syncBackgroundSweep();
+        this.options.onStatusChange?.(entry.roomId, sessionId || undefined);
+        return true;
+      }
+
+      if (allowUpgrade && aliveInfo.alive && entry.state === 'idle_warm') {
+        entry.state = 'background_teamwork';
+        entry.aliveSubagentCount = aliveInfo.count;
+        this.scheduleExpiry(entry, this.backgroundTtlMs);
+        this.syncBackgroundSweep();
+        this.options.onStatusChange?.(entry.roomId, sessionId || undefined);
+        return true;
+      }
+
+      if (aliveInfo.alive && aliveInfo.count !== entry.aliveSubagentCount) {
+        entry.aliveSubagentCount = aliveInfo.count;
+        this.options.onStatusChange?.(entry.roomId, sessionId || undefined);
+        return true;
+      }
+
+      return false;
+    };
+
+    const aliveRes = this.checkAliveSubagents(sessionId);
+    if (!isThenable<{ alive: boolean; count: number }>(aliveRes)) {
+      return Promise.resolve(apply(aliveRes));
     }
 
-    if (aliveInfo.count !== entry.aliveSubagentCount) {
-      entry.aliveSubagentCount = aliveInfo.count;
-      this.options.onStatusChange?.(entry.roomId, sessionId || undefined);
-      return true;
-    }
-
-    return false;
+    let task!: Promise<boolean>;
+    task = aliveRes.then(apply).finally(() => {
+      if (entry.reconciling === task) {
+        entry.reconciling = undefined;
+      }
+    });
+    entry.reconciling = task;
+    return task;
   }
 
   private syncBackgroundSweep(): void {
     const hasBg = [...this.entries.values()].some((entry) => entry.state === 'background_teamwork');
     if (hasBg && !this.bgSweepTimer && this.backgroundCheckIntervalMs > 0) {
       this.bgSweepTimer = setInterval(() => {
-        for (const entry of [...this.entries.values()]) {
-          if (entry.state === 'background_teamwork') {
-            this.reconcileBackgroundEntry(entry);
+        if (this.sweepInFlight) return;
+        this.sweepInFlight = true;
+        void (async () => {
+          try {
+            for (const entry of [...this.entries.values()]) {
+              if (entry.state === 'background_teamwork') {
+                await this.reconcileBackgroundEntry(entry);
+              }
+            }
+          } finally {
+            this.sweepInFlight = false;
+            this.syncBackgroundSweep();
           }
-        }
-        this.syncBackgroundSweep();
+        })();
       }, this.backgroundCheckIntervalMs);
       this.bgSweepTimer.unref?.();
     } else if (!hasBg && this.bgSweepTimer) {
@@ -124,6 +197,7 @@ export class AcpSessionPool {
   }
 
   private async closeEntry(entry: PooledAcpEntry): Promise<void> {
+    entry.epoch += 1;
     if (this.entries.get(entry.key) === entry) {
       this.entries.delete(entry.key);
     }
@@ -173,9 +247,12 @@ export class AcpSessionPool {
 
     if (entry.client.isClosed() || entry.client.isInTurn()) {
       if (entry.client.isClosed()) {
+        entry.epoch += 1;
         this.entries.delete(key);
         this.clearTimer(entry);
         entry.bgAbortController?.abort();
+        entry.bgAbortController = undefined;
+        this.syncBackgroundSweep();
         this.options.onStatusChange?.(roomId);
       }
       return undefined;
@@ -187,6 +264,7 @@ export class AcpSessionPool {
       return undefined;
     }
 
+    entry.epoch += 1;
     this.clearTimer(entry);
     entry.bgAbortController?.abort();
     entry.bgAbortController = undefined;
@@ -218,45 +296,64 @@ export class AcpSessionPool {
       lastTaskId: taskId,
       lastUsedAt: Date.now(),
       aliveSubagentCount: 0,
+      epoch: 0,
     };
     this.entries.set(key, entry);
     this.options.onStatusChange?.(roomId, client.getSessionId() || undefined);
   }
 
-  releaseAfterTurn(
+  async releaseAfterTurn(
     roomId: string,
     workspacePath: string,
     client: AcpClient,
     taskId: string,
     createBgContext: (signal: AbortSignal) => Pick<AdapterRunContext, 'task' | 'emit' | 'requestApproval' | 'signal' | 'telemetry'>,
     bgOptions: AcpOptions,
-  ): void {
+  ): Promise<void> {
     const key = makePoolKey(roomId, workspacePath);
     const entry = this.entries.get(key);
     if (!entry || entry.client !== client) return;
 
     if (client.isClosed()) {
+      entry.epoch += 1;
       this.entries.delete(key);
       this.clearTimer(entry);
       entry.bgAbortController?.abort();
+      entry.bgAbortController = undefined;
+      this.syncBackgroundSweep();
       this.options.onStatusChange?.(roomId);
       return;
     }
 
-    const sessionId = client.getSessionId();
-    const aliveInfo = sessionId
-      ? (this.options.hasAliveSubagents?.(sessionId) ?? { alive: false, count: 0 })
-      : { alive: false, count: 0 };
-
+    const releaseEpoch = ++entry.epoch;
     const bgAbortController = new AbortController();
     entry.bgAbortController?.abort();
     entry.bgAbortController = bgAbortController;
     entry.lastTaskId = taskId;
     entry.lastUsedAt = Date.now();
+    this.clearTimer(entry);
+    entry.state = 'idle_warm';
+
+    // Switch to background context immediately before awaiting so late permissions never hit the ended turn.
+    client.enterBackgroundMode(createBgContext(bgAbortController.signal), bgOptions);
+
+    const sessionId = client.getSessionId();
+    const aliveRes = this.checkAliveSubagents(sessionId);
+    const aliveInfo = isThenable<{ alive: boolean; count: number }>(aliveRes)
+      ? await aliveRes
+      : aliveRes;
+
+    if (
+      this.entries.get(key) !== entry
+      || entry.client !== client
+      || entry.epoch !== releaseEpoch
+      || client.isClosed()
+    ) {
+      return;
+    }
+
     entry.aliveSubagentCount = aliveInfo.count;
     entry.state = aliveInfo.alive ? 'background_teamwork' : 'idle_warm';
-
-    client.enterBackgroundMode(createBgContext(bgAbortController.signal), bgOptions);
     this.scheduleExpiry(entry, aliveInfo.alive ? this.backgroundTtlMs : this.idleTtlMs);
     this.syncBackgroundSweep();
     this.options.onStatusChange?.(roomId, sessionId || undefined);
@@ -267,6 +364,7 @@ export class AcpSessionPool {
     const entry = this.entries.get(key);
     if (!entry) return;
     if (client && entry.client !== client) return;
+    entry.epoch += 1;
     this.entries.delete(key);
     this.clearTimer(entry);
     entry.bgAbortController?.abort();
@@ -276,64 +374,101 @@ export class AcpSessionPool {
   }
 
   touch(roomId: string): void {
-    for (const entry of this.entries.values()) {
+    for (const entry of [...this.entries.values()]) {
       if (entry.roomId !== roomId || entry.state === 'active_turn') continue;
       if (entry.client.isClosed()) {
+        entry.epoch += 1;
         this.entries.delete(entry.key);
         this.clearTimer(entry);
         entry.bgAbortController?.abort();
+        entry.bgAbortController = undefined;
         continue;
       }
       entry.lastUsedAt = Date.now();
-      const sessionId = entry.client.getSessionId();
-      const aliveInfo = sessionId
-        ? (this.options.hasAliveSubagents?.(sessionId) ?? { alive: false, count: 0 })
-        : { alive: false, count: 0 };
-      const nextState = aliveInfo.alive ? 'background_teamwork' : 'idle_warm';
-      const stateChanged = nextState !== entry.state || aliveInfo.count !== entry.aliveSubagentCount;
-      entry.state = nextState;
-      entry.aliveSubagentCount = aliveInfo.count;
-      this.scheduleExpiry(entry, aliveInfo.alive ? this.backgroundTtlMs : this.idleTtlMs);
-      if (stateChanged) {
-        this.options.onStatusChange?.(roomId, sessionId || undefined);
-      }
+      this.scheduleExpiry(
+        entry,
+        entry.state === 'background_teamwork' ? this.backgroundTtlMs : this.idleTtlMs,
+      );
+      void this.reconcileBackgroundEntry(entry, true);
     }
     this.syncBackgroundSweep();
   }
 
-  getRoomStatus(roomId: string): TeamworkSessionKeepAlive {
+  private findLiveEntry(roomId: string): PooledAcpEntry | undefined {
     let best: PooledAcpEntry | undefined;
-    for (const entry of this.entries.values()) {
+    for (const entry of [...this.entries.values()]) {
       if (entry.roomId !== roomId) continue;
       if (entry.client.isClosed()) {
+        entry.epoch += 1;
         this.entries.delete(entry.key);
         this.clearTimer(entry);
         entry.bgAbortController?.abort();
+        entry.bgAbortController = undefined;
         continue;
       }
       best = entry;
       break;
     }
+    return best;
+  }
+
+  getRoomStatus(roomId: string): TeamworkSessionKeepAlive {
+    const best = this.findLiveEntry(roomId);
+    if (!best) {
+      this.syncBackgroundSweep();
+      return { state: 'none', aliveSubagentCount: 0 };
+    }
+    this.syncBackgroundSweep();
+    const sessionId = best.client.getSessionId() || undefined;
+    return {
+      state: best.state,
+      ...(sessionId ? { sessionId } : {}),
+      ...(best.expiresAt !== undefined ? { expiresAt: best.expiresAt } : {}),
+      aliveSubagentCount: best.aliveSubagentCount,
+    };
+  }
+
+  async resolveRoomStatus(roomId: string): Promise<TeamworkSessionKeepAlive> {
+    const best = this.findLiveEntry(roomId);
     if (!best) {
       this.syncBackgroundSweep();
       return { state: 'none', aliveSubagentCount: 0 };
     }
     if (best.state === 'background_teamwork') {
-      this.reconcileBackgroundEntry(best);
+      await this.reconcileBackgroundEntry(best);
       this.syncBackgroundSweep();
-      if (this.entries.get(best.key) !== best) {
+      if (this.entries.get(best.key) !== best || best.client.isClosed()) {
         return { state: 'none', aliveSubagentCount: 0 };
       }
+      const sessionId = best.client.getSessionId() || undefined;
+      return {
+        state: best.state,
+        ...(sessionId ? { sessionId } : {}),
+        ...(best.expiresAt !== undefined ? { expiresAt: best.expiresAt } : {}),
+        aliveSubagentCount: best.aliveSubagentCount,
+      };
     }
+
     const sessionId = best.client.getSessionId() || undefined;
-    const aliveInfo = sessionId
-      ? (this.options.hasAliveSubagents?.(sessionId) ?? { alive: false, count: best.aliveSubagentCount })
-      : { alive: false, count: 0 };
+    let aliveSubagentCount = best.aliveSubagentCount;
+    if (sessionId) {
+      const aliveRes = this.checkAliveSubagents(sessionId, best.aliveSubagentCount);
+      const aliveInfo = isThenable<{ alive: boolean; count: number }>(aliveRes)
+        ? await aliveRes
+        : aliveRes;
+      if (this.entries.get(best.key) !== best || best.client.isClosed()) {
+        return { state: 'none', aliveSubagentCount: 0 };
+      }
+      aliveSubagentCount = aliveInfo.count;
+    } else {
+      aliveSubagentCount = 0;
+    }
+    this.syncBackgroundSweep();
     return {
       state: best.state,
       ...(sessionId ? { sessionId } : {}),
       ...(best.expiresAt !== undefined ? { expiresAt: best.expiresAt } : {}),
-      aliveSubagentCount: aliveInfo.count,
+      aliveSubagentCount,
     };
   }
 

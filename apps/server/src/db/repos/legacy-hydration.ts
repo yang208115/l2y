@@ -165,27 +165,38 @@ export function hydrateLegacyToolCallDetails(
 /**
  * Hydrate historical Agy messages whose subagent tool calls lack resolved `subagent` role metadata.
  */
-export function hydrateSubagentToolCallOrigins(
+export async function hydrateSubagentToolCallOrigins(
   messages: ChatMessage[],
-  resolveOrigin: (subagentConversationId: string) => SubagentOrigin | undefined,
-): ChatMessage[] {
-  const needsHydration = messages.some(
-    (msg) =>
-      msg.senderType === 'agy'
-      && (
-        msg.toolCalls?.some(
-          (call) => parseSubagentToolCallId(call.toolCallId) !== null && !call.subagent?.role,
-        )
-        || msg.segments?.some(
-          (seg) =>
-            seg.type === 'tools'
-            && seg.calls.some(
-              (call) => parseSubagentToolCallId(call.toolCallId) !== null && !call.subagent?.role,
-            ),
-        )
-      ),
+  resolveOrigin: (
+    subagentConversationId: string,
+  ) => SubagentOrigin | undefined | Promise<SubagentOrigin | undefined>,
+): Promise<ChatMessage[]> {
+  const uniqueSubIds = new Map<string, string>();
+  const collectCall = (
+    call: NonNullable<ChatMessage['toolCalls']>[number] | StreamingToolCall,
+  ): void => {
+    const parsed = parseSubagentToolCallId(call.toolCallId);
+    if (!parsed || call.subagent?.role) return;
+    const key = parsed.subagentConversationId.toLowerCase();
+    if (!uniqueSubIds.has(key)) {
+      uniqueSubIds.set(key, parsed.subagentConversationId);
+    }
+  };
+  for (const msg of messages) {
+    if (msg.senderType !== 'agy') continue;
+    msg.toolCalls?.forEach(collectCall);
+    for (const seg of msg.segments ?? []) {
+      if (seg.type === 'tools') seg.calls.forEach(collectCall);
+    }
+  }
+  if (uniqueSubIds.size === 0) return messages;
+
+  const resolvedMap = new Map<string, SubagentOrigin | undefined>();
+  await Promise.all(
+    [...uniqueSubIds.entries()].map(async ([key, subId]) => {
+      resolvedMap.set(key, await resolveOrigin(subId));
+    }),
   );
-  if (!needsHydration) return messages;
 
   const hydrateCall = <
     T extends NonNullable<ChatMessage['toolCalls']>[number] | StreamingToolCall,
@@ -194,7 +205,7 @@ export function hydrateSubagentToolCallOrigins(
   ): T => {
     const parsed = parseSubagentToolCallId(call.toolCallId);
     if (!parsed || call.subagent?.role) return call;
-    const origin = resolveOrigin(parsed.subagentConversationId);
+    const origin = resolvedMap.get(parsed.subagentConversationId.toLowerCase());
     if (!origin) return call;
     if (
       call.subagent

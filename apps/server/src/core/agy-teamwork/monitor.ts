@@ -24,7 +24,9 @@ export interface AgyTeamworkMonitorOptions {
   bus: RoomEventBus;
   agyHomeDir?: string;
   pollIntervalMs?: number;
-  getKeepAliveStatus?: (roomId: string) => TeamworkSessionKeepAlive;
+  getKeepAliveStatus?: (
+    roomId: string,
+  ) => TeamworkSessionKeepAlive | Promise<TeamworkSessionKeepAlive>;
 }
 
 interface RoomWatchState {
@@ -33,6 +35,11 @@ interface RoomWatchState {
   debounceTimer?: NodeJS.Timeout;
   lastRevision?: string;
   lastHadData: boolean;
+  initialized: boolean;
+  emitOnInit: boolean;
+  inFlight: boolean;
+  pendingPoll: boolean;
+  generation: number;
 }
 
 const DEFAULT_KEEP_ALIVE: TeamworkSessionKeepAlive = {
@@ -57,11 +64,24 @@ export class AgyTeamworkMonitor {
   }
 
   setActiveSession(roomId: string, sessionId: string | undefined): void {
+    const prev = this.activeSessions.get(roomId);
     if (!sessionId) {
       this.activeSessions.delete(roomId);
-      return;
+    } else {
+      this.activeSessions.set(roomId, sessionId);
     }
-    this.activeSessions.set(roomId, sessionId);
+    if (prev !== sessionId) {
+      if (prev) clearTeamworkTopologyCache(prev);
+      if (sessionId) clearTeamworkTopologyCache(sessionId);
+      const state = this.watchers.get(roomId);
+      if (state) {
+        state.generation += 1;
+        state.emitOnInit = true;
+        if (state.inFlight) {
+          state.pendingPoll = true;
+        }
+      }
+    }
   }
 
   resolveRootSessionId(roomId: string): string | undefined {
@@ -88,79 +108,140 @@ export class AgyTeamworkMonitor {
     return undefined;
   }
 
-  resolveSubagent(rootSessionId: string | undefined, subagentConversationId: string): SubagentOrigin {
+  async resolveSubagent(
+    rootSessionId: string | undefined,
+    subagentConversationId: string,
+  ): Promise<SubagentOrigin> {
     return resolveSubagentOrigin(this.agyHomeDir, rootSessionId, subagentConversationId);
   }
 
-  hasAliveSubagents(rootSessionId: string | undefined): { alive: boolean; count: number } {
+  async hasAliveSubagents(
+    rootSessionId: string | undefined,
+  ): Promise<{ alive: boolean; count: number }> {
     return hasAliveSubagents(this.agyHomeDir, rootSessionId);
   }
 
-  getSnapshot(roomId: string): TeamworkSnapshot {
+  async getSnapshot(roomId: string): Promise<TeamworkSnapshot> {
+    const keepAlive = (await this.options.getKeepAliveStatus?.(roomId)) ?? DEFAULT_KEEP_ALIVE;
     const rootSessionId = this.resolveRootSessionId(roomId);
-    const keepAlive = this.options.getKeepAliveStatus?.(roomId) ?? DEFAULT_KEEP_ALIVE;
     return readTeamworkSnapshot(this.agyHomeDir, roomId, rootSessionId, keepAlive);
   }
 
-  getMessageFull(roomId: string, messageId: string) {
+  async getMessageFull(roomId: string, messageId: string) {
     const rootSessionId = this.resolveRootSessionId(roomId);
     return readTeamworkMessageFull(this.agyHomeDir, rootSessionId, messageId);
   }
 
-  getAgentTranscript(
+  async getAgentTranscript(
     roomId: string,
     convId: string,
     options?: { afterStep?: number; limit?: number; fullStepIndex?: number },
-  ): TeamworkTranscriptResponse | null {
+  ): Promise<TeamworkTranscriptResponse | null> {
     const rootSessionId = this.resolveRootSessionId(roomId);
     return readTeamworkAgentTranscript(this.agyHomeDir, rootSessionId, convId, options);
   }
 
-  getWorkspaceFile(roomId: string, relativePath: string): TeamworkFilePreview | null {
+  async getWorkspaceFile(roomId: string, relativePath: string): Promise<TeamworkFilePreview | null> {
     const rootSessionId = this.resolveRootSessionId(roomId);
     return readTeamworkWorkspaceFile(this.agyHomeDir, rootSessionId, relativePath);
   }
 
-  private pollRoom(roomId: string): void {
+  private async pollRoom(roomId: string): Promise<void> {
     if (this.closed) return;
     const state = this.watchers.get(roomId);
     if (!state || state.refCount <= 0) return;
 
-    const snapshot = this.getSnapshot(roomId);
-    const hasData = snapshot.hasTeamwork || snapshot.keepAlive.state !== 'none';
-    if (snapshot.revision === state.lastRevision) return;
-    if (!hasData && !state.lastHadData) {
-      state.lastRevision = snapshot.revision;
+    if (state.inFlight) {
+      state.pendingPoll = true;
       return;
     }
 
-    state.lastRevision = snapshot.revision;
-    state.lastHadData = hasData;
-    this.options.bus.emit(roomId, {
-      type: 'teamwork_updated',
-      roomId,
-      snapshot,
-    });
+    state.inFlight = true;
+    state.pendingPoll = false;
+    const startGen = state.generation;
+    const startSessionId = this.resolveRootSessionId(roomId);
+
+    try {
+      const snapshot = await this.getSnapshot(roomId);
+      if (this.closed || this.watchers.get(roomId) !== state || state.refCount <= 0) {
+        return;
+      }
+      if (state.generation !== startGen || this.resolveRootSessionId(roomId) !== startSessionId) {
+        state.pendingPoll = true;
+        return;
+      }
+
+      const hasData = snapshot.hasTeamwork || snapshot.keepAlive.state !== 'none';
+      if (!state.initialized) {
+        state.initialized = true;
+        state.lastRevision = snapshot.revision;
+        state.lastHadData = hasData;
+        const shouldEmit = state.emitOnInit && hasData;
+        state.emitOnInit = false;
+        if (shouldEmit) {
+          this.options.bus.emit(roomId, {
+            type: 'teamwork_updated',
+            roomId,
+            snapshot,
+          });
+        }
+        return;
+      }
+
+      state.emitOnInit = false;
+      if (snapshot.revision === state.lastRevision) return;
+      if (!hasData && !state.lastHadData) {
+        state.lastRevision = snapshot.revision;
+        return;
+      }
+
+      state.lastRevision = snapshot.revision;
+      state.lastHadData = hasData;
+      this.options.bus.emit(roomId, {
+        type: 'teamwork_updated',
+        roomId,
+        snapshot,
+      });
+    } catch {
+      // Ignore transient filesystem errors during background polling.
+    } finally {
+      state.inFlight = false;
+      if (!this.closed && this.watchers.get(roomId) === state && state.refCount > 0 && state.pendingPoll) {
+        state.pendingPoll = false;
+        queueMicrotask(() => {
+          void this.pollRoom(roomId);
+        });
+      }
+    }
   }
 
-  acquireWatch(roomId: string): () => void {
+  acquireWatch(roomId: string, initialSnapshot?: TeamworkSnapshot): () => void {
     if (this.closed) return () => {};
     let state = this.watchers.get(roomId);
     if (!state) {
-      const initial = this.getSnapshot(roomId);
       state = {
         refCount: 0,
-        lastRevision: initial.revision,
-        lastHadData: initial.hasTeamwork || initial.keepAlive.state !== 'none',
+        lastRevision: initialSnapshot?.revision,
+        lastHadData: Boolean(
+          initialSnapshot && (initialSnapshot.hasTeamwork || initialSnapshot.keepAlive.state !== 'none'),
+        ),
+        initialized: Boolean(initialSnapshot),
+        emitOnInit: false,
+        inFlight: false,
+        pendingPoll: false,
+        generation: 0,
       };
       this.watchers.set(roomId, state);
     }
     state.refCount += 1;
     if (!state.timer) {
       state.timer = setInterval(() => {
-        this.pollRoom(roomId);
+        void this.pollRoom(roomId);
       }, this.pollIntervalMs);
       state.timer.unref?.();
+    }
+    if (!state.initialized) {
+      void this.pollRoom(roomId);
     }
 
     let released = false;
@@ -180,16 +261,28 @@ export class AgyTeamworkMonitor {
 
   notifyActivity(roomId: string, sessionId?: string): void {
     if (this.closed) return;
-    if (sessionId) {
-      this.activeSessions.set(roomId, sessionId);
-      clearTeamworkTopologyCache(sessionId);
-    }
     const state = this.watchers.get(roomId);
+    if (sessionId) {
+      const prev = this.activeSessions.get(roomId);
+      this.activeSessions.set(roomId, sessionId);
+      if (prev && prev !== sessionId) {
+        clearTeamworkTopologyCache(prev);
+      }
+      clearTeamworkTopologyCache(sessionId);
+      if (state && prev !== sessionId) {
+        state.generation += 1;
+      }
+    }
     if (!state || state.refCount <= 0) return;
+    state.emitOnInit = true;
+    if (state.inFlight) {
+      state.pendingPoll = true;
+      return;
+    }
     if (state.debounceTimer) return;
     state.debounceTimer = setTimeout(() => {
       state.debounceTimer = undefined;
-      this.pollRoom(roomId);
+      void this.pollRoom(roomId);
     }, 150);
     state.debounceTimer.unref?.();
   }

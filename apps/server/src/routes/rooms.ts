@@ -178,7 +178,7 @@ export function createRoomRoutes(
     return c.json({ ok: true });
   });
 
-  app.get('/:id/messages', (c) => {
+  app.get('/:id/messages', async (c) => {
     const room = repos.rooms.getById(c.req.param('id'));
     if (!room) return c.json({ error: 'Room not found' }, 404);
     const hydratedBase = hydrateLegacyToolCallDetails(
@@ -189,16 +189,13 @@ export function createRoomRoutes(
       () => repos.acpMessages.findToolInputDetailsByRoom(room.id),
     );
     const teamworkMonitor = options?.teamworkMonitor;
-    const messages = teamworkMonitor
-      ? (() => {
-          const rootSessionId = teamworkMonitor.resolveRootSessionId(room.id);
-          return rootSessionId
-            ? hydrateSubagentToolCallOrigins(hydratedBase, (subId) =>
-                teamworkMonitor.resolveSubagent(rootSessionId, subId),
-              )
-            : hydratedBase;
-        })()
-      : hydratedBase;
+    const rootSessionId = teamworkMonitor?.resolveRootSessionId(room.id);
+    const messages =
+      teamworkMonitor && rootSessionId
+        ? await hydrateSubagentToolCallOrigins(hydratedBase, (subId) =>
+            teamworkMonitor.resolveSubagent(rootSessionId, subId),
+          )
+        : hydratedBase;
     return c.json({ messages });
   });
 
@@ -556,20 +553,51 @@ export function createRoomRoutes(
     if (!room) return c.json({ error: 'Room not found' }, 404);
 
     return streamSSE(c, async (stream) => {
-      let closed = false;
+      let closed = stream.aborted;
+      let heartbeat: NodeJS.Timeout | undefined;
+      let unsubscribe: (() => void) | undefined;
+      let stopTeamworkWatch: (() => void) | undefined;
+      let resolveDone: (() => void) | undefined;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      const cleanup = (): void => {
+        if (closed) {
+          resolveDone?.();
+          return;
+        }
+        closed = true;
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = undefined;
+        }
+        unsubscribe?.();
+        unsubscribe = undefined;
+        stopTeamworkWatch?.();
+        stopTeamworkWatch = undefined;
+        resolveDone?.();
+      };
+
+      // Register abort listener before any await because Hono StreamingApi does not replay abort.
+      stream.onAbort(cleanup);
+
       const sendEvent = (eventName: string, payload: unknown): void => {
-        if (closed) return;
+        if (closed || stream.aborted) return;
         void stream
           .writeSSE({
             event: eventName,
             data: JSON.stringify(payload),
           })
-          .catch(() => {
-            closed = true;
-          });
+          .catch(cleanup);
       };
 
-      const initialTeamwork = options?.teamworkMonitor?.getSnapshot(roomId);
+      const initialTeamwork = await options?.teamworkMonitor?.getSnapshot(roomId).catch(() => undefined);
+      if (closed || stream.aborted) {
+        cleanup();
+        return;
+      }
+
+      const currentRoom = repos.rooms.getById(roomId) ?? room;
       const includeTeamwork = Boolean(
         initialTeamwork && (initialTeamwork.hasTeamwork || initialTeamwork.keepAlive.state !== 'none'),
       );
@@ -585,29 +613,20 @@ export function createRoomRoutes(
         ...(includeTeamwork ? { teamwork: initialTeamwork } : {}),
       });
 
-      sendEvent('room_event', { type: 'room_updated', room });
+      sendEvent('room_event', { type: 'room_updated', room: currentRoom });
 
-      const unsubscribe = bus.subscribe(roomId, (event) => {
+      unsubscribe = bus.subscribe(roomId, (event) => {
         sendEvent('room_event', event);
       });
-      const stopTeamworkWatch = options?.teamworkMonitor?.acquireWatch(roomId);
+      stopTeamworkWatch = options?.teamworkMonitor?.acquireWatch(roomId, initialTeamwork);
 
-      const heartbeat = setInterval(() => {
-        if (closed) return;
-        void stream.writeSSE({ event: 'ping', data: '{}' }).catch(() => {
-          closed = true;
-        });
+      heartbeat = setInterval(() => {
+        if (closed || stream.aborted) return;
+        void stream.writeSSE({ event: 'ping', data: '{}' }).catch(cleanup);
       }, 20000);
+      heartbeat.unref?.();
 
-      await new Promise<void>((resolve) => {
-        stream.onAbort(() => {
-          closed = true;
-          clearInterval(heartbeat);
-          unsubscribe();
-          stopTeamworkWatch?.();
-          resolve();
-        });
-      });
+      await done;
     });
   });
 

@@ -369,7 +369,7 @@ export class AgyAcpAdapter implements AgentAdapter {
       if (pool) {
         if (!signal.aborted && !client.isClosed()) {
           const lastSessionId = client.getSessionId() || boundSessionId || task.externalSessionId;
-          pool.releaseAfterTurn(
+          await pool.releaseAfterTurn(
             task.roomId,
             targetCwd,
             client,
