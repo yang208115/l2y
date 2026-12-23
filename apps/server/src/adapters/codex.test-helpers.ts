@@ -70,10 +70,21 @@ lines.on('line', (line) => {
     if (msg.method === 'model/list') {
       if (mode === 'no-models') return send({ id: msg.id, error: { message: 'unsupported' } });
       if (msg.params.cursor === 'next') {
-        return send({ id: msg.id, result: { data: [{ id: 'fast' }, { id: 'other', hidden: true }] } });
+        return send({ id: msg.id, result: { data: [
+          { id: 'fast', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+          { id: 'other', hidden: true },
+        ] } });
       }
       return send({ id: msg.id, result: {
-        data: [{ id: 'alias', model: 'smart', displayName: 'Smart', isDefault: true }],
+        data: [{
+          id: 'alias', model: 'smart', displayName: 'Smart', isDefault: true,
+          defaultReasoningEffort: 'medium',
+          supportedReasoningEfforts: [
+            { reasoningEffort: 'low', description: 'Fast' }, { reasoningEffort: 'medium' },
+            { reasoningEffort: 'high' }, { reasoningEffort: 'persistent' },
+            { reasoningEffort: 'high' }, {}, { reasoningEffort: 'invalid value' },
+          ],
+        }],
         nextCursor: 'next',
       } });
     }
@@ -118,7 +129,7 @@ lines.on('line', (line) => {
       return send({ id: 3, result: { sourceTurnId: 'turn-latest-1', responseId: 'r1', text: 'Sample answer!' } });
     }
   } else if (mode === 'app-turn') {
-    if (msg.id === 2 && msg.method === 'thread/start') {
+    if (msg.id === 2 && (msg.method === 'thread/start' || msg.method === 'thread/resume')) {
       return send({ id: 2, result: { thread: { id: 'thr-app-1' }, model: 'gpt-6.3-astra', modelProvider: 'openai' } });
     }
     if (msg.id === 3 && msg.method === 'turn/start') {

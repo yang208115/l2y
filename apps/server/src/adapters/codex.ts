@@ -113,6 +113,22 @@ export class CodexAdapter implements AgentAdapter {
     return this.settings?.get(`codexModel:${path.resolve(cwd)}`);
   }
 
+  private selectedEffort(cwd: string): string | undefined {
+    return this.settings?.get(`codexReasoningEffort:${path.resolve(cwd)}`);
+  }
+
+  private withSelection(cwd: string, caps: CodexCapabilities): CodexCapabilities {
+    const selectedModel = this.selectedModel(cwd);
+    const selectedReasoningEffort = this.selectedEffort(cwd);
+    const activeModel = caps.models.find((item) => item.value === (selectedModel ?? caps.model));
+    return {
+      ...caps,
+      selectedModel,
+      selectedReasoningEffort,
+      reasoningEffort: selectedReasoningEffort ?? caps.reasoningEffort ?? activeModel?.defaultReasoningEffort,
+    };
+  }
+
   resolveActiveModel(workspacePath?: string): { model?: string; provider?: string } | undefined {
     const targetCwd = this.resolveProbeCwd(workspacePath);
     const cached = this.cachedCapabilities.get(targetCwd);
@@ -121,20 +137,33 @@ export class CodexAdapter implements AgentAdapter {
     return { model, provider: 'openai' };
   }
 
-  async updateConfig({ model }: UpdateCodexConfigInput, cwd: string): Promise<CodexCapabilities | undefined> {
+  async updateConfig({ model, reasoningEffort }: UpdateCodexConfigInput, cwd: string): Promise<CodexCapabilities | undefined> {
     if (!this.settings) throw new Error('Codex settings unavailable');
     const targetCwd = path.resolve(cwd);
     if (!fs.statSync(targetCwd, { throwIfNoEntry: false })?.isDirectory()) return undefined;
-    const caps = await this.getCapabilities({ cwd: targetCwd });
-    if (model !== null && !caps.models.some((item) => item.value === model)) return undefined;
-    this.settings.setMany({ [`codexModel:${targetCwd}`]: model ?? '' });
-    return { ...caps, selectedModel: model ?? undefined };
+    const caps = await this.loadCapabilities(targetCwd);
+    const selectedModel = model === undefined ? this.selectedModel(targetCwd) : model;
+    const nextModel = caps.models.find((item) => item.value === (selectedModel ?? caps.model));
+    if (model && !nextModel) return undefined;
+    const supported = nextModel?.supportedReasoningEfforts;
+    if (reasoningEffort && !supported?.includes(reasoningEffort)) return undefined;
+
+    const updates: Record<string, string> = {};
+    if (model !== undefined) updates[`codexModel:${targetCwd}`] = model ?? '';
+    const currentEffort = this.selectedEffort(targetCwd);
+    if (reasoningEffort !== undefined) {
+      updates[`codexReasoningEffort:${targetCwd}`] = reasoningEffort ?? '';
+    } else if (model !== undefined && currentEffort && !supported?.includes(currentEffort)) {
+      updates[`codexReasoningEffort:${targetCwd}`] = '';
+    }
+    this.settings.setMany(updates);
+    return this.withSelection(targetCwd, caps);
   }
 
   async getCapabilities(options: { cwd?: string; refresh?: boolean } = {}): Promise<CodexCapabilities> {
     const targetCwd = this.resolveProbeCwd(options.cwd);
     const caps = await this.loadCapabilities(targetCwd, options.refresh);
-    return { ...caps, selectedModel: this.selectedModel(targetCwd) };
+    return this.withSelection(targetCwd, caps);
   }
 
   private async loadCapabilities(targetCwd: string, refresh = false): Promise<CodexCapabilities> {
@@ -279,6 +308,7 @@ export class CodexAdapter implements AgentAdapter {
       }
       await compactCodexThread(task.workspacePath, task.externalSessionId, {
         model: this.selectedModel(task.workspacePath),
+        reasoningEffort: this.selectedEffort(task.workspacePath),
         spawn: this.spawnAppServer,
         signal: ctx.signal,
       });
@@ -358,11 +388,10 @@ export class CodexAdapter implements AgentAdapter {
         })
       : '';
 
+    const model = this.selectedModel(task.workspacePath);
+    const reasoningEffort = this.selectedEffort(task.workspacePath);
+    if (model) ctx.telemetry?.setModel(model, 'openai');
     if (resolved.mode === 'exec' && this.transport === 'app-server') {
-      const model = this.selectedModel(task.workspacePath);
-      if (model) {
-        ctx.telemetry?.setModel(model, 'openai');
-      }
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         L2Y_TASK_ID: task.id,
@@ -374,6 +403,7 @@ export class CodexAdapter implements AgentAdapter {
         ctx,
         prompt,
         model,
+        reasoningEffort,
         sandboxMode: resolved.sandboxMode ?? this.defaultSandboxMode,
         env,
         spawnAppServer: this.spawnAppServer,
@@ -416,11 +446,7 @@ export class CodexAdapter implements AgentAdapter {
             task.externalSessionId,
             resolved.sandboxMode ?? this.defaultSandboxMode,
           );
-      const model = this.selectedModel(task.workspacePath);
-      if (model) {
-        args.splice(1, 0, '--model', model);
-        ctx.telemetry?.setModel(model, 'openai');
-      }
+      applyCodexExecConfig(args, model, reasoningEffort);
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         L2Y_TASK_ID: task.id,
@@ -472,12 +498,14 @@ export class CodexAdapter implements AgentAdapter {
     }
 
     const model = this.selectedModel(ctx.workspacePath);
+    const reasoningEffort = this.selectedEffort(ctx.workspacePath);
     if (ctx.externalSessionId) {
       let streamedFromSample = false;
       try {
         const res = await sampleCodexThread({
           cwd: ctx.workspacePath,
           model,
+          reasoningEffort,
           threadId: ctx.externalSessionId,
           prompt: buildNativeSideQuestionPrompt(ctx.question, ctx.liveDraftText, ctx.priorTurns),
           onDelta: (delta) => {
@@ -546,7 +574,7 @@ export class CodexAdapter implements AgentAdapter {
         ctx.priorTurns,
       );
       const args = buildCodexEphemeralBtwArgs(ctx.workspacePath, output, prompt, inGitRepo);
-      if (model) args.splice(1, 0, '--model', model);
+      applyCodexExecConfig(args, model, reasoningEffort);
       // Intentionally omit L2Y_* hook variables so ephemeral /btw never triggers Web tool approvals.
       const env = { ...process.env };
       delete env.L2Y_TASK_ID;
@@ -625,6 +653,11 @@ async function isGitWorkspace(cwd: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function applyCodexExecConfig(args: string[], model?: string, reasoningEffort?: string): void {
+  if (reasoningEffort) args.splice(1, 0, '-c', `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`);
+  if (model) args.splice(1, 0, '--model', model);
 }
 
 export function buildCodexExecArgs(

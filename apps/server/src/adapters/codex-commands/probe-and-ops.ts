@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import type { AgentSlashCommand, CodexCapabilities } from '@l2y/shared';
+import { CodexReasoningEffortSchema, type AgentSlashCommand, type CodexCapabilities } from '@l2y/shared';
 import { firstString, object, readJsonLines, stderrTail, terminate, type JsonObject } from '../process.js';
 import { stripLeadingAgentMention } from '../prompt-builder.js';
 import {
@@ -104,7 +104,20 @@ export async function probeCodexAppServer(
                 const value = firstString(row.model, row.id).trim();
                 if (!value || value.startsWith('-') || row.hidden === true) continue;
                 if (row.isDefault === true) defaultModel = value;
-                models.set(value, { value, name: firstString(row.displayName, value).trim() });
+                const efforts = new Set<string>();
+                if (Array.isArray(row.supportedReasoningEfforts)) {
+                  for (const option of row.supportedReasoningEfforts) {
+                    const effort = CodexReasoningEffortSchema.safeParse(object(option).reasoningEffort ?? option);
+                    if (effort.success) efforts.add(effort.data);
+                  }
+                }
+                const defaultEffort = CodexReasoningEffortSchema.safeParse(row.defaultReasoningEffort);
+                models.set(value, {
+                  value,
+                  name: firstString(row.displayName, value).trim(),
+                  ...(efforts.size ? { supportedReasoningEfforts: [...efforts] } : {}),
+                  ...(defaultEffort.success ? { defaultReasoningEffort: defaultEffort.data } : {}),
+                });
               }
               const cursor = firstString(result.nextCursor);
               if (cursor && !cursors.has(cursor)) {
@@ -310,10 +323,25 @@ export function buildCodexReviewArgs(
   return args;
 }
 
+interface CodexThreadOptions {
+  spawn?: CodexAppServerSpawner;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  model?: string;
+  reasoningEffort?: string;
+}
+
+function resumeParams(cwd: string, threadId: string, options: CodexThreadOptions) {
+  return {
+    threadId, cwd, model: options.model,
+    config: options.reasoningEffort ? { model_reasoning_effort: options.reasoningEffort } : undefined,
+  };
+}
+
 export async function compactCodexThread(
   cwd: string,
   threadId: string,
-  options: { spawn?: CodexAppServerSpawner; signal?: AbortSignal; timeoutMs?: number; model?: string } = {},
+  options: CodexThreadOptions = {},
 ): Promise<{ compacted: boolean }> {
   const timeoutMs = options.timeoutMs ?? 60_000;
   const child = (options.spawn ?? spawn)('codex', ['app-server'], { cwd, stdio: 'pipe' });
@@ -370,7 +398,7 @@ export async function compactCodexThread(
               return;
             }
             send({ method: 'initialized', params: {} });
-            send({ id: 2, method: 'thread/resume', params: { threadId, cwd, model: options.model } });
+            send({ id: 2, method: 'thread/resume', params: resumeParams(cwd, threadId, options) });
             return;
           }
           if (msg.id === 2) {
@@ -448,15 +476,11 @@ export function buildCodexEphemeralBtwArgs(
   return [...args, prompt];
 }
 
-export async function sampleCodexThread(options: {
+export async function sampleCodexThread(options: CodexThreadOptions & {
   cwd: string;
-  model?: string;
   threadId: string;
   prompt: string;
   onDelta: (delta: string) => void;
-  spawn?: CodexAppServerSpawner;
-  signal?: AbortSignal;
-  timeoutMs?: number;
 }): Promise<{ text: string; usedSample: boolean }> {
   const timeoutMs = options.timeoutMs ?? 60_000;
   const child = (options.spawn ?? spawn)('codex', ['app-server'], {
@@ -524,7 +548,7 @@ export async function sampleCodexThread(options: {
               return;
             }
             send({ method: 'initialized', params: {} });
-            send({ id: 2, method: 'thread/resume', params: { threadId: options.threadId, cwd: options.cwd, model: options.model } });
+            send({ id: 2, method: 'thread/resume', params: resumeParams(options.cwd, options.threadId, options) });
             return;
           }
           if (msg.id === 2) {

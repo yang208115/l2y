@@ -76,7 +76,7 @@ export function MessageComposer({
   onUpdateAgyConfig,
   onLoadAgyUsage,
   onLoadCodexCapabilities,
-  onSelectCodexModel,
+  onUpdateCodexConfig,
   restoreDraft,
 }: MessageComposerProps) {
   const formRef = useRef<HTMLFormElement>(null);
@@ -539,7 +539,7 @@ export function MessageComposer({
             onLoadAgyUsage={onLoadAgyUsage}
             codexCaps={codexCaps}
             codexLoading={codexLoading}
-            onSelectCodexModel={onSelectCodexModel}
+            onUpdateCodexConfig={onUpdateCodexConfig}
             onLoadCodexCapabilities={onLoadCodexCapabilities}
             room={room}
             workspacePath={workspacePath}

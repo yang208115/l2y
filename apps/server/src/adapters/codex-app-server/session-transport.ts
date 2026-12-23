@@ -22,6 +22,7 @@ export interface CodexAppServerSessionOptions {
   ctx: AdapterRunContext;
   prompt: string;
   model?: string;
+  reasoningEffort?: string;
   sandboxMode: CodexSandboxMode;
   env: NodeJS.ProcessEnv;
   spawnAppServer?: CodexAppServerSpawner;
@@ -328,7 +329,7 @@ function handleAppServerNotification(
 }
 
 export function handleAppServerMessage(state: CodexSessionRuntimeState, msg: JsonObject): void {
-  const { ctx, prompt, model, sandboxMode } = state.options;
+  const { ctx, prompt, model, reasoningEffort, sandboxMode } = state.options;
   const hasMethod = typeof msg.method === 'string';
   const hasId = msg.id !== undefined && msg.id !== null;
 
@@ -409,6 +410,7 @@ export function handleAppServerMessage(state: CodexSessionRuntimeState, msg: Jso
           input: [{ type: 'text', text: prompt }],
           cwd: ctx.task.workspacePath,
           ...(model ? { model } : {}),
+          ...(reasoningEffort ? { effort: reasoningEffort } : {}),
           approvalPolicy: 'never',
           sandboxPolicy: toCodexAppServerSandboxPolicy(sandboxMode, ctx.task.workspacePath),
         },

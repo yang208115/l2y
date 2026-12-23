@@ -427,9 +427,9 @@ export function createAgentRoutes(
     if (!codex) return c.json({ error: 'Codex adapter not registered' }, 404);
     const cwd = c.req.query('cwd')?.trim();
     const input = UpdateCodexConfigInputSchema.safeParse(await c.req.json().catch(() => null));
-    if (!cwd || !input.success) return c.json({ error: '请指定工作区和 Codex 模型' }, 400);
+    if (!cwd || !input.success) return c.json({ error: '请指定工作区和 Codex 模型或思考强度' }, 400);
     const caps = await codex.updateConfig(input.data, cwd);
-    if (!caps) return c.json({ error: '工作区或模型不可用，请刷新模型列表' }, 400);
+    if (!caps) return c.json({ error: '工作区、模型或思考强度不可用，请刷新模型列表' }, 400);
     return c.json(caps);
   });
 

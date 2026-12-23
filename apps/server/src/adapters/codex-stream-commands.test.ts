@@ -291,7 +291,13 @@ test('probeCodexCapabilities combines built-ins, custom prompts, and app-server 
   });
   assert.equal(caps.available, true);
   assert.equal(caps.model, 'gpt-6.3-astra');
-  assert.deepEqual(caps.models, [{ value: 'smart', name: 'Smart' }, { value: 'fast', name: 'fast' }]);
+  assert.deepEqual(caps.models, [
+    {
+      value: 'smart', name: 'Smart', defaultReasoningEffort: 'medium',
+      supportedReasoningEfforts: ['low', 'medium', 'high', 'persistent'],
+    },
+    { value: 'fast', name: 'fast', supportedReasoningEfforts: ['low'] },
+  ]);
   assert.equal(caps.reasoningEffort, 'high');
   assert.ok(caps.commands.some((c) => c.name === 'btw' && c.category === 'builtin'));
   assert.ok(caps.commands.some((c) => c.name === 'review' && c.category === 'builtin'));
@@ -317,6 +323,20 @@ test('Codex model list failure preserves skills and CLI config', async (t) => {
   assert.equal(caps.modelsError, 'unsupported');
   assert.equal(caps.model, 'gpt-6.3-astra');
   assert.ok(caps.commands.some((cmd) => cmd.name === 'frontend-design'));
+});
+
+test('Codex allows resetting a saved effort when the model catalog is unavailable', async (t) => {
+  const { repos, workspacePath } = createRoomFixture(t);
+  repos.settings.setMany({ [`codexReasoningEffort:${workspacePath}`]: 'low' });
+  const adapter = new CodexAdapter({
+    settings: repos.settings,
+    spawnAppServer: (_, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'no-models'], opts),
+  });
+  assert.equal((await adapter.getCapabilities({ cwd: workspacePath })).selectedReasoningEffort, 'low');
+  assert.equal(await adapter.updateConfig({ reasoningEffort: 'medium' }, workspacePath), undefined);
+  const reset = await adapter.updateConfig({ reasoningEffort: null }, workspacePath);
+  assert.equal(reset?.selectedReasoningEffort, undefined);
+  assert.equal(reset?.reasoningEffort, 'high');
 });
 
 test('Codex picker keeps the catalog default when skills and config are unavailable', async (t) => {
@@ -363,6 +383,53 @@ test('Codex model selection persists by workspace and applies to exec and resume
   assert.equal((await adapter.getCapabilities({ cwd: workspacePath })).selectedModel, undefined);
   await adapter.run(ctx);
   assert.ok(!seen[3].includes('--model'));
+});
+
+test('Codex effort patches are independent, validated against the target model and scoped to the workspace', async (t) => {
+  const { repos, adapters } = createRoomFixture(t);
+  const { workspacePath, ctx } = fixture(t, 'codex');
+  const other = fixture(t, 'codex');
+  const seen: string[][] = [];
+  const adapter = new CodexAdapter({
+    settings: repos.settings,
+    spawnAppServer: (_, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'models-only'], opts),
+    spawn: (_, args, opts) => {
+      seen.push(args);
+      return spawn(process.execPath, ['-e', "require('fs').writeFileSync(process.argv[1], 'ok')", args[args.indexOf('-o') + 1]], opts);
+    },
+  });
+  const app = createAgentRoutes(adapters, undefined, repos.settings, undefined, undefined, adapter);
+  const patch = (input: object) => app.request('/codex/config?cwd=' + encodeURIComponent(workspacePath), {
+    method: 'PATCH', body: JSON.stringify(input),
+  });
+  const caps = () => adapter.getCapabilities({ cwd: workspacePath });
+  assert.equal((await caps()).reasoningEffort, 'medium');
+  assert.equal((await patch({})).status, 400);
+  assert.equal((await patch({ reasoningEffort: '' })).status, 400);
+  assert.equal((await patch({ reasoningEffort: 'unknown' })).status, 400);
+  assert.equal((await patch({ reasoningEffort: 'persistent' })).status, 200);
+  assert.equal((await patch({ model: 'fast', reasoningEffort: 'high' })).status, 400);
+  assert.equal((await caps()).selectedModel, undefined);
+  assert.equal((await caps()).selectedReasoningEffort, 'persistent');
+  await adapter.run(ctx);
+  ctx.task.externalSessionId = 'thread1';
+  await adapter.run(ctx);
+  await adapter.run(other.ctx);
+  for (const args of seen.slice(0, 2)) {
+    assert.deepEqual(args.slice(0, 3), ['exec', '-c', 'model_reasoning_effort="persistent"']);
+  }
+  assert.ok(!seen[2].includes('-c'));
+  assert.equal((await patch({ model: 'fast' })).status, 200);
+  assert.equal((await caps()).selectedReasoningEffort, undefined);
+  assert.equal((await patch({ reasoningEffort: 'low' })).status, 200);
+  assert.equal((await caps()).selectedModel, 'fast');
+  assert.equal((await patch({ model: 'smart' })).status, 200);
+  assert.equal((await caps()).reasoningEffort, 'low');
+  assert.equal((await patch({ reasoningEffort: null })).status, 200);
+  assert.equal((await caps()).selectedModel, 'smart');
+  assert.equal((await caps()).reasoningEffort, 'medium');
+  await adapter.run(ctx);
+  assert.ok(!seen[3].includes('-c'));
 });
 
 test('buildCodexReviewArgs and parseCodexCommandInput handle flags, mentions, and defaults', () => {

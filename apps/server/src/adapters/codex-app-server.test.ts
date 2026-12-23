@@ -174,6 +174,34 @@ test('CodexAdapter app-server transport streams turns, handles async & blocking 
   }
 });
 
+test('Codex app-server sends workspace effort on new and resumed turns and omits it after reset', async (t) => {
+  const { repos } = createRoomFixture(t);
+  const { ctx, workspacePath } = fixture(t, 'codex');
+  ctx.artifacts.captureGitDiff = async () => undefined;
+  const wireLog = path.join(workspacePath, 'effort.jsonl');
+  const config = new CodexAdapter({
+    settings: repos.settings,
+    spawnAppServer: (_, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'caps'], opts),
+  });
+  const runner = new CodexAdapter({
+    settings: repos.settings, transport: 'app-server',
+    spawnAppServer: (_, _args, opts) => spawn(process.execPath, ['-e', fakeAppServerScript, 'app-turn', wireLog], opts),
+  });
+  await config.updateConfig({ model: 'smart', reasoningEffort: 'low' }, workspacePath);
+  await runner.run(ctx);
+  ctx.task.externalSessionId = 'thr-app-1';
+  await config.updateConfig({ reasoningEffort: 'medium' }, workspacePath);
+  await runner.run(ctx);
+  const reset = await config.updateConfig({ reasoningEffort: null }, workspacePath);
+  assert.equal(reset?.reasoningEffort, 'high');
+  assert.equal(reset?.selectedReasoningEffort, undefined);
+  await runner.run(ctx);
+  const wire = fs.readFileSync(wireLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const turns = wire.filter((msg) => msg.method === 'turn/start');
+  assert.deepEqual(turns.map((msg) => msg.params.effort), ['low', 'medium', undefined]);
+  assert.ok(turns.every((msg) => msg.params.model === 'smart'));
+});
+
 test('RoomHub live QuestionCard flow steers active Codex app-server turn cleanly', { timeout: 8000 }, async (t) => {
   const { adapters, room, repos, bus, gate, store } = createRoomFixture(t);
   store.captureGitDiff = async () => undefined;

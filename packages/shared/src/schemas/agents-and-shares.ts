@@ -97,14 +97,20 @@ export const AgyUsageSnapshotSchema = z.object({
   error: z.string().optional(),
 });
 
+// Codex reports its own effort levels, which can differ from the personal agent's.
+export const CodexReasoningEffortSchema = z.string().trim().max(64).regex(/^[a-z][a-z0-9_-]*$/);
+
 export const CodexCapabilitiesSchema = z.object({
   available: z.boolean(),
   commands: z.array(AgentSlashCommandSchema),
   model: z.string().optional(),
   selectedModel: z.string().optional(),
+  selectedReasoningEffort: CodexReasoningEffortSchema.optional(),
   models: z.array(z.object({
     value: z.string().min(1),
     name: z.string().min(1),
+    supportedReasoningEfforts: z.array(CodexReasoningEffortSchema).optional(),
+    defaultReasoningEffort: CodexReasoningEffortSchema.optional(),
   })).default([]),
   modelsError: z.string().optional(),
   reasoningEffort: z.string().optional(),
@@ -112,8 +118,9 @@ export const CodexCapabilitiesSchema = z.object({
 });
 
 export const UpdateCodexConfigInputSchema = z.strictObject({
-  model: z.string().trim().min(1).max(256).nullable(),
-});
+  model: z.string().trim().min(1).max(256).nullable().optional(),
+  reasoningEffort: CodexReasoningEffortSchema.nullable().optional(),
+}).refine((input) => input.model !== undefined || input.reasoningEffort !== undefined);
 
 export const UpdateAgyConfigInputSchema = z.strictObject({
   model: z.string().trim().optional(),

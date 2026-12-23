@@ -22,5 +22,6 @@ export const REASONING_EFFORT_OPTIONS: ReadonlyArray<{
 
 export function reasoningEffortLabel(effort?: string): string {
   if (!effort) return 'Default';
-  return REASONING_EFFORT_OPTIONS.find((opt) => opt.value === effort)?.label ?? effort;
+  return REASONING_EFFORT_OPTIONS.find((opt) => opt.value === effort)?.label
+    ?? effort.charAt(0).toUpperCase() + effort.slice(1);
 }

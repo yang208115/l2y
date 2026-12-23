@@ -11,6 +11,7 @@ export interface ReasoningStop {
 
 interface ReasoningSliderProps {
   effort?: string;
+  defaultEffort?: string;
   stops?: ReadonlyArray<ReasoningStop>;
   modelName: string;
   disabled?: boolean;
@@ -33,6 +34,7 @@ const ULTRA_STARS: ReadonlyArray<{ left: string; top: string; size: number }> = 
 
 export function ReasoningSlider({
   effort,
+  defaultEffort,
   stops = REASONING_SLIDER_STOPS,
   modelName,
   disabled,
@@ -41,14 +43,16 @@ export function ReasoningSlider({
 }: ReasoningSliderProps) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const trackRef = useRef<HTMLDivElement>(null);
 
   const stopCount = stops.length;
   const maxIndex = Math.max(1, stopCount - 1);
-  const committedIndex = effort ? stops.findIndex((stop) => stop.value === effort) : -1;
+  const currentEffort = effort || defaultEffort || '';
+  const committedIndex = stops.findIndex((stop) => stop.value === currentEffort);
   const activeIndex = draggingIndex ?? committedIndex;
-  const displayValue = draggingIndex !== null ? (stops[draggingIndex]?.value ?? '') : (effort ?? '');
+  const displayValue = draggingIndex !== null ? (stops[draggingIndex]?.value ?? '') : currentEffort;
   const displayLabel = displayValue
     ? (stops.find((stop) => stop.value === displayValue)?.label ?? reasoningEffortLabel(displayValue))
     : 'Default';
@@ -56,10 +60,13 @@ export function ReasoningSlider({
 
   async function commitEffort(next: string) {
     if (saving || disabled) return;
+    setSaveError('');
     if ((effort ?? '') === next) return;
     setSaving(true);
     try {
       await onChange(next);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : '思考强度保存失败，请重试');
     } finally {
       setSaving(false);
     }
@@ -143,7 +150,7 @@ export function ReasoningSlider({
             data-active={Boolean(effort)}
             data-ultra={effort === 'ultra'}
             disabled={disabled}
-            title="Reasoning effort"
+            title={defaultEffort && !effort ? `跟随默认思考强度（${displayLabel}）` : 'Reasoning effort'}
           />
         }
       >
@@ -209,7 +216,7 @@ export function ReasoningSlider({
               className="size-[30px] shrink-0 rounded-[9px] text-ink-muted hover:bg-subtle hover:text-ink-primary"
               title="Reset to Default"
               aria-label="Reset reasoning effort to Default"
-              disabled={disabled || saving || !displayValue}
+              disabled={disabled || saving || !effort}
               onClick={() => void commitEffort('')}
             >
               <RotateCcw size={16} />
@@ -218,12 +225,13 @@ export function ReasoningSlider({
 
           <div
             ref={trackRef}
+            hidden={stopCount === 0}
             className="relative h-9 cursor-pointer touch-none overflow-hidden rounded-full bg-[light-dark(#ebe5da,#3e3c38)] select-none"
             role="slider"
             tabIndex={0}
             aria-label="Reasoning effort"
             aria-valuemin={0}
-            aria-valuemax={stopCount - 1}
+            aria-valuemax={Math.max(0, stopCount - 1)}
             aria-valuenow={activeIndex >= 0 ? activeIndex : undefined}
             aria-valuetext={displayLabel}
             onPointerDown={handlePointerDown}
@@ -282,6 +290,8 @@ export function ReasoningSlider({
               />
             )}
           </div>
+          {stopCount === 0 && <p className="text-xs text-ink-muted">暂无可选档位，仍可重置为默认值。</p>}
+          {saveError && <p className="text-xs text-danger" role="alert">{saveError}</p>}
         </div>
       </PopoverContent>
     </Popover>

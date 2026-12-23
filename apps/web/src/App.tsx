@@ -120,7 +120,7 @@ export default function App() {
             onUpdateAgyConfig={app.changeAgyConfig}
             onLoadAgyUsage={app.loadAgyUsage}
             onLoadCodexCapabilities={app.loadCodexCapabilities}
-            onSelectCodexModel={app.selectCodexModel}
+            onUpdateCodexConfig={app.changeCodexConfig}
             onRoom={app.replaceRoom}
             onError={app.report}
             onPetSignal={app.handlePetSignal}

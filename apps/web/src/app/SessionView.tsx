@@ -16,6 +16,7 @@ import {
   type TranslateDraftInput,
   type TranslateMessageInput,
   type UpdateAgyConfigInput,
+  type UpdateCodexConfigInput,
 } from '@l2y/shared';
 import { resolveApproval } from '../api/client.js';
 import { ApprovalBanner } from '../components/ApprovalBanner.js';
@@ -73,7 +74,7 @@ export interface SessionProps {
   onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
   onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
   onLoadCodexCapabilities?: (refresh?: boolean) => Promise<void>;
-  onSelectCodexModel: (model: string | null) => Promise<void>;
+  onUpdateCodexConfig: (input: UpdateCodexConfigInput) => Promise<void>;
   onRoom: (room: Room) => void;
   onError: (error: Error) => void;
   onPetSignal: (signal: PetSessionSignal) => void;
@@ -132,7 +133,7 @@ export function SessionView({
   onUpdateAgyConfig,
   onLoadAgyUsage,
   onLoadCodexCapabilities,
-  onSelectCodexModel,
+  onUpdateCodexConfig,
   onRoom,
   onError,
   onPetSignal,
@@ -388,7 +389,7 @@ export function SessionView({
             onUpdateAgyConfig={onUpdateAgyConfig}
             onLoadAgyUsage={onLoadAgyUsage}
             onLoadCodexCapabilities={onLoadCodexCapabilities}
-            onSelectCodexModel={onSelectCodexModel}
+            onUpdateCodexConfig={onUpdateCodexConfig}
             onCancel={
               streaming
                 ? streaming.agent === 'agy' && (teamwork?.aliveSubagentCount ?? 0) > 0

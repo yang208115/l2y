@@ -15,6 +15,7 @@ import type {
   Skill,
   SlashCommandCategory,
   UpdateAgyConfigInput,
+  UpdateCodexConfigInput,
 } from '@l2y/shared';
 import {
   BookOpen,
@@ -75,7 +76,7 @@ export interface MessageComposerProps {
   onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
   onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
   onLoadCodexCapabilities?: (refresh?: boolean) => Promise<void>;
-  onSelectCodexModel: (model: string | null) => Promise<void>;
+  onUpdateCodexConfig: (input: UpdateCodexConfigInput) => Promise<void>;
   onCancel?: () => Promise<void>;
   runningAgent?: AgentKind;
   queuedMessages?: QueuedMessage[];

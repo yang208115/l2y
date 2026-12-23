@@ -4,6 +4,7 @@ import type {
   AgyUsageSnapshot,
   CodexCapabilities,
   UpdateAgyConfigInput,
+  UpdateCodexConfigInput,
 } from '@l2y/shared';
 import {
   getAgyModels,
@@ -96,9 +97,9 @@ export function useAgentCapabilities(
     }
   }, [activeWorkspacePath]);
 
-  const selectCodexModel = useCallback(async (model: string | null) => {
+  const changeCodexConfig = useCallback(async (input: UpdateCodexConfigInput) => {
     const cwd = activeWorkspacePath;
-    const caps = await updateCodexConfig({ model }, cwd);
+    const caps = await updateCodexConfig(input, cwd);
     setCodexState((prev) => prev?.cwd === cwd ? { cwd, caps, loading: false } : prev);
   }, [activeWorkspacePath]);
 
@@ -115,6 +116,6 @@ export function useAgentCapabilities(
     changeAgyConfig,
     loadAgyUsage,
     loadCodexCapabilities,
-    selectCodexModel,
+    changeCodexConfig,
   };
 }

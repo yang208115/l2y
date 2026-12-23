@@ -324,6 +324,9 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
                     )}
                     {models.map((model) => {
                       const selected = model.value === (isCodex ? capabilities.selectedModel : activeId);
+                      const effortCount = 'thoughtLevels' in model
+                        ? model.thoughtLevels.length
+                        : model.supportedReasoningEfforts?.length ?? 0;
                       return (
                         <button
                           key={model.value}
@@ -341,9 +344,9 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
                           onClick={() => void pick(model.value)}
                         >
                           <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                          {'thoughtLevels' in model && model.thoughtLevels.length > 0 && (
+                          {effortCount > 0 && (
                             <span className="text-[11px] text-ink-muted">
-                              {model.thoughtLevels.length}档
+                              {effortCount}档
                             </span>
                           )}
                           {selected && <Check size={13} className="shrink-0" />}

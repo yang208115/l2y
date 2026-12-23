@@ -10,9 +10,11 @@ import type {
   ReasoningEffort,
   Room,
   UpdateAgyConfigInput,
+  UpdateCodexConfigInput,
 } from '@l2y/shared';
 import { ArrowUp, Paperclip, Square, Upload } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { reasoningEffortLabel } from '../../reasoning.js';
 import { AgentModelPicker } from '../AgentModelPicker.js';
 import { ContextUsagePopover } from '../ContextUsagePopover.js';
 import { PersonaPicker } from '../PersonaPicker.js';
@@ -47,7 +49,7 @@ interface ComposerToolbarProps {
   onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
   codexCaps?: CodexCapabilities;
   codexLoading?: boolean;
-  onSelectCodexModel: (model: string | null) => Promise<void>;
+  onUpdateCodexConfig: (input: UpdateCodexConfigInput) => Promise<void>;
   onLoadCodexCapabilities?: (refresh?: boolean) => Promise<void>;
   room?: Room;
   workspacePath: string;
@@ -100,7 +102,7 @@ export function ComposerToolbar({
   onLoadAgyUsage,
   codexCaps,
   codexLoading,
-  onSelectCodexModel,
+  onUpdateCodexConfig,
   onLoadCodexCapabilities,
   room,
   workspacePath,
@@ -124,6 +126,9 @@ export function ComposerToolbar({
   isRunning,
   canSubmit,
 }: ComposerToolbarProps) {
+  const codexModelId = codexCaps?.selectedModel ?? codexCaps?.model;
+  const codexModel = codexCaps?.models.find((model) => model.value === codexModelId);
+  const codexEfforts = codexModel?.supportedReasoningEfforts ?? [];
   return (
     <div className="mt-2.5 flex items-center justify-between gap-2.5 pt-1.5 @max-[540px]/chatcol:flex-wrap @max-[540px]/chatcol:gap-y-1.5">
       {bound ? (
@@ -207,13 +212,27 @@ export function ComposerToolbar({
         )}
 
         {activeAgent === 'codex' && (
-          <AgentModelPicker
-            agent="codex"
-            capabilities={codexCaps}
-            loading={codexLoading}
-            onSelect={(model) => onSelectCodexModel(model || null)}
-            onRefresh={() => onLoadCodexCapabilities?.(true) ?? Promise.resolve()}
-          />
+          <>
+            {(codexEfforts.length > 0 || codexCaps?.selectedReasoningEffort) && (
+              <ReasoningSlider
+                key={`${workspacePath}:${codexModelId}`}
+                effort={codexCaps?.selectedReasoningEffort}
+                defaultEffort={codexCaps?.reasoningEffort}
+                stops={codexEfforts.map((value) => ({ value, label: reasoningEffortLabel(value) }))}
+                modelName={codexModel?.name ?? codexModelId ?? 'Codex'}
+                disabled={codexLoading || !workspacePath}
+                onChange={(value) => onUpdateCodexConfig({ reasoningEffort: value || null })}
+                onOpenModelSettings={onOpenCollaborators}
+              />
+            )}
+            <AgentModelPicker
+              agent="codex"
+              capabilities={codexCaps}
+              loading={codexLoading}
+              onSelect={(model) => onUpdateCodexConfig({ model: model || null })}
+              onRefresh={() => onLoadCodexCapabilities?.(true) ?? Promise.resolve()}
+            />
+          </>
         )}
 
         <ContextUsagePopover
