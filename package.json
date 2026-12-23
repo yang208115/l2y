@@ -10,9 +10,14 @@
     "dev:server:stable": "pnpm --filter @l2y/server dev:stable",
     "dev:web": "pnpm --filter @l2y/web dev",
     "build": "pnpm --filter @l2y/shared build && pnpm --filter @l2y/server build && pnpm --filter @l2y/web build",
-    "typecheck": "pnpm -r typecheck"
+    "lint": "biome lint --diagnostic-level=error",
+    "typecheck": "pnpm -r typecheck",
+    "test:server": "pnpm --filter @l2y/server test",
+    "test:web": "pnpm --filter @l2y/web test",
+    "test": "pnpm test:server && pnpm test:web"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "typescript": "^5.8.3"
   }
 }
