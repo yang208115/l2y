@@ -40,7 +40,8 @@ import {
 export type { SettingsTab };
 
 export function SettingsModal({
-  initialTab = 'General',
+  activeTab,
+  onTabChange,
   workspacePath,
   agyUsage,
   agyUsageLoading,
@@ -60,7 +61,8 @@ export function SettingsModal({
   PersonaOptions,
   'tools' | 'toolDefinitions' | 'onDelete' | 'workspacePath' | 'initialPersonaId'
 > & {
-  initialTab?: SettingsTab;
+  activeTab: SettingsTab;
+  onTabChange: (tab: SettingsTab) => void;
   workspacePath?: string;
   agyUsage?: AgyUsageSnapshot | null;
   agyUsageLoading?: boolean;
@@ -76,7 +78,7 @@ export function SettingsModal({
   onUtilityAiChanged?: (next: UtilityAiSettingsStatus) => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const tab = activeTab;
   const [searchQuery, setSearchQuery] = useState('');
   const [subView, setSubView] = useState<SettingsSubView | null>(null);
   const [providerChannel, setProviderChannel] = useState<ProviderChannelId>('chatgpt-oauth');
@@ -178,10 +180,16 @@ export function SettingsModal({
     });
   }, [tab, isSearching]);
 
+  useEffect(() => {
+    setSubView(null);
+    if (activeTab !== 'Personas') {
+      setPersonaJumpId(undefined);
+    }
+  }, [activeTab]);
+
   function navigateToTab(nextTab: SettingsTab, navOptions?: SettingsNavigateOptions) {
     setSearchQuery('');
     setSubView(null);
-    setTab(nextTab);
     if (navOptions?.providerChannel) {
       setProviderChannel(navOptions.providerChannel);
     }
@@ -189,6 +197,9 @@ export function SettingsModal({
       setPersonaJumpId(navOptions.personaId);
     } else if (nextTab !== 'Personas') {
       setPersonaJumpId(undefined);
+    }
+    if (nextTab !== activeTab) {
+      onTabChange(nextTab);
     }
   }
 

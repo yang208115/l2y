@@ -38,5 +38,10 @@ test('Vite proxies share links while serving the app entry point and manifest lo
   };
   assert.match(await read('/src/main.tsx'), /createRoot/);
   assert.ok(JSON.parse(await read('/site.webmanifest')).name);
+  assert.equal(await read('/api/health'), 'proxied /api/health');
   assert.equal(await read('/s/example/agent'), 'proxied /s/example/agent');
+
+  for (const deepLink of ['/chat/room-123', '/plugins/onebot-v11', '/unknown-path']) {
+    assert.match(await read(deepLink), /<div id="root"><\/div>/);
+  }
 });

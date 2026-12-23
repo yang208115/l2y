@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import type { AgentKind, Artifact, BtwState, ChatMessage, Room } from '@l2y/shared';
+import type { AgentKind, Artifact, BtwState, ChatMessage } from '@l2y/shared';
 import {
   askBtw,
   cancelBtw,
@@ -24,18 +24,13 @@ import type { LocalFilePreviewOutcome } from '../components/MarkdownContent.js';
 import { resolveBtwThreadTitle } from '../components/workbench/SideQuestionPane.js';
 import type { WorkbenchOpenRequest } from '../components/workbench/WorkbenchSidebar.js';
 import type { ParsedLocalFileUrl } from '../localFileUrl.js';
+import { useNavigation } from '../router/useNavigation.js';
+import { useRooms } from './state/RoomContext.js';
+import { useAppUiActions } from './state/ShellUiContext.js';
+import { useWorkbenchUi } from './state/WorkbenchUiContext.js';
 
 interface UseSessionHandlersParams {
-  room?: Room;
-  workspacePath: string;
   btwThreads: BtwState[];
-  workbenchMaximized: boolean;
-  onEnsureRoom: (preferredAgent?: AgentKind) => Promise<Room>;
-  onPromoteRoom: (promoted: Room, preferredAgent?: AgentKind) => void;
-  onOpenWorkbench: () => void;
-  onExitWorkbenchMaximize: () => void;
-  onSelectAgent: (agent: AgentKind) => void;
-  onError: (error: Error) => void;
   refreshPausedHandoffs: () => Promise<void>;
   setWorkbenchOpenRequest: Dispatch<SetStateAction<WorkbenchOpenRequest | null>>;
   setJumpToTurnRequest: Dispatch<SetStateAction<{ turnId: string; seq: number } | undefined>>;
@@ -45,34 +40,36 @@ interface UseSessionHandlersParams {
 }
 
 export function useSessionHandlers({
-  room,
-  workspacePath,
   btwThreads,
-  workbenchMaximized,
-  onEnsureRoom,
-  onPromoteRoom,
-  onOpenWorkbench,
-  onExitWorkbenchMaximize,
-  onSelectAgent,
-  onError,
   refreshPausedHandoffs,
   setWorkbenchOpenRequest,
   setJumpToTurnRequest,
   setRestoreDraft,
 }: UseSessionHandlersParams) {
+  const {
+    room,
+    activeWorkspacePath: workspacePath,
+    ensureDraftRoom,
+    activatePromotedRoom,
+    selectAgent,
+  } = useRooms();
+  const nav = useNavigation();
+  const { workbenchMaximized, openWorkbench, exitWorkbenchMaximize } = useWorkbenchUi();
+  const { report: onError } = useAppUiActions();
+
   const [handoffActing, setHandoffActing] = useState(false);
   const workbenchRequestSeqRef = useRef(0);
 
   const handleAskBtw = useCallback(
     async (question: string, targetAgent: AgentKind, threadId?: string): Promise<BtwState> => {
       try {
-        const targetRoom = room ?? (await onEnsureRoom(targetAgent));
+        const targetRoom = room ?? (await ensureDraftRoom(targetAgent));
         const created = await askBtw(targetRoom.id, {
           question,
           targetAgent,
           ...(threadId ? { threadId } : {}),
         });
-        onOpenWorkbench();
+        openWorkbench();
         if (room && room.id === targetRoom.id) {
           const seq = ++workbenchRequestSeqRef.current;
           setWorkbenchOpenRequest({
@@ -88,12 +85,12 @@ export function useSessionHandlers({
         throw err;
       }
     },
-    [room, onEnsureRoom, onOpenWorkbench, onError, setWorkbenchOpenRequest],
+    [room, ensureDraftRoom, openWorkbench, onError, setWorkbenchOpenRequest],
   );
 
   const handleOpenArtifact = useCallback(
     (artifact: Artifact) => {
-      onOpenWorkbench();
+      openWorkbench();
       const seq = ++workbenchRequestSeqRef.current;
       setWorkbenchOpenRequest({
         seq,
@@ -101,12 +98,12 @@ export function useSessionHandlers({
         artifactId: artifact.id,
       });
     },
-    [onOpenWorkbench, setWorkbenchOpenRequest],
+    [openWorkbench, setWorkbenchOpenRequest],
   );
 
   const handleOpenTeamwork = useCallback(
     (agentId?: string) => {
-      onOpenWorkbench();
+      openWorkbench();
       const seq = ++workbenchRequestSeqRef.current;
       setWorkbenchOpenRequest({
         seq,
@@ -114,7 +111,7 @@ export function useSessionHandlers({
         ...(agentId ? { teamworkAgentId: agentId } : {}),
       });
     },
-    [onOpenWorkbench, setWorkbenchOpenRequest],
+    [openWorkbench, setWorkbenchOpenRequest],
   );
 
   const handleStopTeamworkSession = room
@@ -137,7 +134,7 @@ export function useSessionHandlers({
         if (!isWorkbenchFilePreviewable(payload)) {
           return { status: 'fallback', reason: 'not_previewable' };
         }
-        onOpenWorkbench();
+        openWorkbench();
         const seq = ++workbenchRequestSeqRef.current;
         setWorkbenchOpenRequest({
           seq,
@@ -161,7 +158,7 @@ export function useSessionHandlers({
         };
       }
     },
-    [workspacePath, onOpenWorkbench, setWorkbenchOpenRequest],
+    [workspacePath, openWorkbench, setWorkbenchOpenRequest],
   );
 
   async function runHandoffAction<T>(fn: () => Promise<T>): Promise<T | undefined> {
@@ -205,7 +202,7 @@ export function useSessionHandlers({
             await sendQueuedMessageNow(room.id, res.queuedMessage.id);
           }
           if (targetAgent) {
-            onSelectAgent(targetAgent);
+            selectAgent(targetAgent);
           }
         } catch (err) {
           onError(err as Error);
@@ -224,7 +221,7 @@ export function useSessionHandlers({
             artifactIds: res.message.artifactIds,
           });
           if (res.message.targetAgent) {
-            onSelectAgent(res.message.targetAgent);
+            selectAgent(res.message.targetAgent);
           }
         } catch (err) {
           onError(err as Error);
@@ -265,7 +262,7 @@ export function useSessionHandlers({
             inputArtifactIds: [...inputArtifactIds, ...uploadedIds],
           });
           if (targetAgent) {
-            onSelectAgent(targetAgent);
+            selectAgent(targetAgent);
           }
         } catch (err) {
           onError(err as Error);
@@ -329,10 +326,11 @@ export function useSessionHandlers({
 
   const handlePromoteBtw = room
     ? async (threadId: string) => {
+        const originNav = nav.getCurrentIdentity();
         try {
           const targetThread = btwThreads.find((item) => item.id === threadId);
           const promoted = await promoteBtw(room.id, threadId);
-          onPromoteRoom(promoted, targetThread?.agent);
+          activatePromotedRoom(promoted, targetThread?.agent, originNav);
         } catch (err) {
           onError(err as Error);
         }
@@ -348,9 +346,9 @@ export function useSessionHandlers({
 
   const handleSendArtifactToAgent = (artifact: Artifact, targetAgent?: AgentKind) => {
     if (workbenchMaximized) {
-      onExitWorkbenchMaximize();
+      exitWorkbenchMaximize();
     }
-    if (targetAgent) onSelectAgent(targetAgent);
+    if (targetAgent) selectAgent(targetAgent);
     setRestoreDraft({
       id: Date.now(),
       content: `请查看并处理附件「${artifact.title}」：`,
@@ -360,7 +358,7 @@ export function useSessionHandlers({
 
   const handleShowAnchor = (messageId: string) => {
     if (workbenchMaximized) {
-      onExitWorkbenchMaximize();
+      exitWorkbenchMaximize();
     }
     setJumpToTurnRequest((prev) => ({
       turnId: messageId,
@@ -370,9 +368,9 @@ export function useSessionHandlers({
 
   const handleInsertToMainChat = (text: string, agent: AgentKind) => {
     if (workbenchMaximized) {
-      onExitWorkbenchMaximize();
+      exitWorkbenchMaximize();
     }
-    onSelectAgent(agent);
+    selectAgent(agent);
     setRestoreDraft({
       id: Date.now(),
       content: text,

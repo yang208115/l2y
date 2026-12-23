@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import {
   ChevronDown,
   ChevronRight,
@@ -21,6 +22,8 @@ import {
 } from 'lucide-react';
 import type { Room, Workspace } from '@l2y/shared';
 import { formatRelativeTime, workspaceDisplayLabels } from '../format.js';
+import type { ActiveAppView } from '../router/navigation.js';
+import { isUnmodifiedPrimaryClick } from '../router/useNavigation.js';
 import { cn } from '@/lib/utils';
 import { ServerBrand } from './ServerBrand.js';
 
@@ -34,10 +37,12 @@ interface Props {
   dark: boolean;
   soundEnabled: boolean;
   petsEnabled: boolean;
-  activeView: 'chat' | 'plugin-console';
+  activeView: ActiveAppView;
+  isDraft: boolean;
+  pluginConsoleRoomId?: string;
   runningRuntimePluginCount: number;
   hasRuntimePlugins: boolean;
-  onOpenPluginConsole: () => void;
+  onNavigateComplete: () => void;
   onToggleWorkspace: (path: string) => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
@@ -47,7 +52,6 @@ interface Props {
   onNewChat: (workspacePath: string) => void;
   onAddWorkspace: () => void;
   onRemoveWorkspace: (path: string) => void;
-  onSelect: (id: string) => void;
   onDelete: (room: Room) => void;
 }
 
@@ -64,11 +68,12 @@ const DEFAULT_VISIBLE_SESSIONS = 5;
 interface CollapsibleSessionListProps {
   rooms: Room[];
   currentId?: string;
+  isChatView: boolean;
   groupLabel: string;
   expanded: boolean;
   searching: boolean;
   onToggleExpand: () => void;
-  onSelect: (id: string) => void;
+  onNavigateComplete: () => void;
   onDelete: (room: Room) => void;
 }
 
@@ -76,11 +81,12 @@ interface CollapsibleSessionListProps {
 function CollapsibleSessionList({
   rooms,
   currentId,
+  isChatView,
   groupLabel,
   expanded,
   searching,
   onToggleExpand,
-  onSelect,
+  onNavigateComplete,
   onDelete,
 }: CollapsibleSessionListProps) {
   const hasOverflow = !searching && rooms.length > DEFAULT_VISIBLE_SESSIONS;
@@ -92,7 +98,7 @@ function CollapsibleSessionList({
   return (
     <>
       {visibleRooms.map((room) => {
-        const isCurrent = currentId === room.id;
+        const isCurrent = isChatView && currentId === room.id;
         return (
           <div
             key={room.id}
@@ -103,11 +109,17 @@ function CollapsibleSessionList({
                 : 'hover:bg-hover',
             )}
           >
-            <button
-              type="button"
-              className="flex min-w-0 flex-1 flex-col items-stretch justify-center gap-0.5 rounded-[9px] py-2 pr-[10px] pl-3 text-left"
+            <Link
+              to="/chat/$roomId"
+              params={{ roomId: room.id }}
+              aria-current={isCurrent ? 'page' : undefined}
+              className="flex min-w-0 flex-1 flex-col items-stretch justify-center gap-0.5 rounded-[9px] py-2 pr-[10px] pl-3 text-left text-inherit no-underline transition-[background-color,color,border-color,box-shadow] duration-[140ms] ease-out"
               title={room.title}
-              onClick={() => onSelect(room.id)}
+              onClick={(event) => {
+                if (isUnmodifiedPrimaryClick(event)) {
+                  onNavigateComplete();
+                }
+              }}
             >
               <div className="flex items-center justify-between gap-2">
                 <span
@@ -122,7 +134,7 @@ function CollapsibleSessionList({
                   {formatRelativeTime(room.updatedAt)}
                 </span>
               </div>
-            </button>
+            </Link>
             <button
               type="button"
               title="删除会话"
@@ -262,7 +274,8 @@ export function Sidebar(props: Props) {
     ? independentRooms.filter((room) => room.title.toLowerCase().includes(q))
     : independentRooms;
 
-  const isIndependentDraft = !current && !activeWorkspacePath;
+  const isChatView = props.activeView === 'chat';
+  const isIndependentDraft = props.isDraft && !activeWorkspacePath;
 
   return (
     <aside
@@ -287,8 +300,7 @@ export function Sidebar(props: Props) {
           type="button"
           className={cn(
             'h-9 flex-1 justify-start rounded-[10px] border border-border bg-surface px-3 text-[13px] font-semibold text-ink-primary hover:not-disabled:border-border-strong hover:not-disabled:bg-surface hover:not-disabled:text-brand-ink [&_svg]:text-brand',
-            !current &&
-              props.activeView === 'chat' &&
+            props.isDraft &&
               'border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-soft)_50%,var(--bg-surface))]',
           )}
           onClick={() => props.onNewChat(activeWorkspacePath)}
@@ -308,15 +320,20 @@ export function Sidebar(props: Props) {
         </button>
       </div>
 
-      <button
-        type="button"
+      <Link
+        to="/plugins"
+        search={props.pluginConsoleRoomId ? { room: props.pluginConsoleRoomId } : {}}
         className={cn(
-          'mb-[10px] h-[34px] w-full justify-start rounded-[9px] border border-border bg-surface px-[10px] text-[12.5px] font-[550] text-ink-secondary hover:not-disabled:border-border-strong hover:not-disabled:text-brand-ink',
+          'mb-[10px] inline-flex h-[34px] w-full items-center justify-start gap-[7px] rounded-[9px] border border-border bg-surface px-[10px] text-[12.5px] font-[550] text-ink-secondary no-underline transition-[background-color,color,border-color,box-shadow] duration-[140ms] ease-out hover:border-border-strong hover:text-brand-ink',
           props.activeView === 'plugin-console' &&
             'border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-soft)_55%,var(--bg-surface))] text-brand-ink',
         )}
         aria-current={props.activeView === 'plugin-console' ? 'page' : undefined}
-        onClick={props.onOpenPluginConsole}
+        onClick={(event) => {
+          if (isUnmodifiedPrimaryClick(event)) {
+            props.onNavigateComplete();
+          }
+        }}
       >
         <Cpu size={14} />
         <span className="truncate">插件控制台</span>
@@ -334,7 +351,7 @@ export function Sidebar(props: Props) {
               : '未运行'}
           </span>
         )}
-      </button>
+      </Link>
 
       {(rooms.length > 0 || workspaces.length > 0) && (
         <div className="relative mb-[10px]">
@@ -393,7 +410,7 @@ export function Sidebar(props: Props) {
           )}
 
           {visibleGroups.map((group) => {
-            const isDraftHere = !current && activeWorkspacePath === group.path;
+            const isDraftHere = props.isDraft && activeWorkspacePath === group.path;
             const isCollapsed = q ? false : Boolean(collapsedWorkspaces[group.path]);
             return (
               <div key={group.path} className="flex flex-col">
@@ -472,6 +489,7 @@ export function Sidebar(props: Props) {
                     <CollapsibleSessionList
                       rooms={group.rooms}
                       currentId={current?.id}
+                      isChatView={isChatView}
                       groupLabel={group.label}
                       expanded={Boolean(expandedWorkspaces[group.path])}
                       searching={Boolean(q)}
@@ -481,7 +499,7 @@ export function Sidebar(props: Props) {
                           [group.path]: !prev[group.path],
                         }))
                       }
-                      onSelect={props.onSelect}
+                      onNavigateComplete={props.onNavigateComplete}
                       onDelete={props.onDelete}
                     />
 
@@ -537,11 +555,12 @@ export function Sidebar(props: Props) {
           <CollapsibleSessionList
             rooms={visibleIndependent}
             currentId={current?.id}
+            isChatView={isChatView}
             groupLabel="独立对话"
             expanded={independentExpanded}
             searching={Boolean(q)}
             onToggleExpand={() => setIndependentExpanded((prev) => !prev)}
-            onSelect={props.onSelect}
+            onNavigateComplete={props.onNavigateComplete}
             onDelete={props.onDelete}
           />
 

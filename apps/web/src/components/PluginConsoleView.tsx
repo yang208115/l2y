@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type {
   InstalledPlugin,
   Persona,
@@ -37,6 +37,15 @@ import {
   updatePluginIngress,
   updatePluginRuntime,
 } from '../api/client.js';
+import { resolveWorkspaceScopedPlugins } from '../app/state/stores.js';
+import {
+  executeCheckPluginUpdate,
+  executeConfirmPluginUpdate,
+  isSamePluginActionContext,
+  resolveVisiblePendingUpdate,
+  type PluginActionContext,
+  type ScopedPendingUpdate,
+} from './plugin-console-guards.js';
 import { cn } from '@/lib/utils';
 import { PluginUiFrame } from './PluginUiFrame.js';
 
@@ -46,7 +55,12 @@ interface PluginConsoleViewProps {
   dark: boolean;
   collapsed: boolean;
   selectedPluginId?: string;
-  onSelectPlugin: (pluginId: string) => void;
+  sourceRoomWaiting?: boolean;
+  sourceRoomInvalid?: boolean;
+  sourceRoomError?: string;
+  onClearSourceRoom?: () => void;
+  onRetrySourceRoom?: () => void;
+  onSelectPlugin: (pluginId: string, options?: { replace?: boolean }) => void;
   onExpandSidebar: () => void;
   onBackToChat: () => void;
   onOpenPluginSettings: () => void;
@@ -326,142 +340,258 @@ export function PluginConsoleView({
   dark,
   collapsed,
   selectedPluginId,
+  sourceRoomWaiting = false,
+  sourceRoomInvalid = false,
+  sourceRoomError,
+  onClearSourceRoom,
+  onRetrySourceRoom,
   onSelectPlugin,
   onExpandSidebar,
   onBackToChat,
   onOpenPluginSettings,
   onExtensionsChanged,
 }: PluginConsoleViewProps) {
-  const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
+  const [loadedPlugins, setLoadedPlugins] = useState<{
+    workspacePath: string;
+    items: InstalledPlugin[];
+  }>({ workspacePath, items: [] });
   const [ingress, setIngress] = useState<PluginIngressStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<{ key: string; seq: number } | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [pendingUpdate, setPendingUpdate] = useState<PluginPreview | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<ScopedPendingUpdate | null>(null);
   const [ingressPanelOpen, setIngressPanelOpen] = useState(false);
   const [ingressHost, setIngressHost] = useState('0.0.0.0');
   const [ingressPort, setIngressPort] = useState('4322');
+  const loadSeqRef = useRef(0);
+  const actionSeqRef = useRef(0);
+  const prevWorkspaceRef = useRef(workspacePath);
+  const onExtensionsChangedRef = useRef(onExtensionsChanged);
+  onExtensionsChangedRef.current = onExtensionsChanged;
+  const contextRef = useRef<PluginActionContext>({
+    workspacePath,
+    pluginId: selectedPluginId ?? '',
+  });
+  contextRef.current = {
+    workspacePath,
+    pluginId: selectedPluginId ?? '',
+  };
+  const currentActionKey = `${workspacePath}\0${selectedPluginId ?? ''}`;
+  const busy = Boolean(busyAction && busyAction.key === currentActionKey);
+  const plugins = resolveWorkspaceScopedPlugins(loadedPlugins, workspacePath);
+
+  useEffect(() => {
+    const workspaceChanged = prevWorkspaceRef.current !== workspacePath;
+    prevWorkspaceRef.current = workspacePath;
+    actionSeqRef.current += 1;
+    setPendingUpdate(null);
+    setNotice('');
+    if (!workspaceChanged) {
+      setError('');
+    }
+  }, [workspacePath, selectedPluginId]);
 
   const loadAll = useCallback(async () => {
+    if (sourceRoomWaiting) {
+      setLoading(true);
+      return;
+    }
+    const targetWorkspacePath = workspacePath;
+    const reqSeq = ++loadSeqRef.current;
+    setLoading(true);
     setError('');
     try {
       const [pluginRes, ingressRes] = await Promise.all([
-        listPlugins(workspacePath || undefined),
+        listPlugins(targetWorkspacePath || undefined),
         getPluginIngress().catch(() => null),
       ]);
+      if (reqSeq !== loadSeqRef.current) return;
       const runtimeOnly = pluginRes.plugins.filter((p) => Boolean(p.runtime));
-      setPlugins(runtimeOnly);
+      setLoadedPlugins({ workspacePath: targetWorkspacePath, items: runtimeOnly });
       setIngress(ingressRes);
       if (ingressRes) {
         setIngressHost(ingressRes.host);
         setIngressPort(String(ingressRes.port));
       }
-      if (runtimeOnly.length > 0 && (!selectedPluginId || !runtimeOnly.some((p) => p.id === selectedPluginId))) {
-        onSelectPlugin(runtimeOnly[0].id);
-      }
     } catch (err) {
+      if (reqSeq !== loadSeqRef.current) return;
+      setLoadedPlugins({ workspacePath: targetWorkspacePath, items: [] });
       setError(err instanceof Error ? err.message : '加载插件控制台失败');
     } finally {
-      setLoading(false);
+      if (reqSeq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [workspacePath, selectedPluginId, onSelectPlugin]);
+  }, [workspacePath, sourceRoomWaiting]);
 
   useEffect(() => {
     void loadAll();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [loadAll]);
 
-  const activePlugin =
-    plugins.find((p) => p.id === selectedPluginId) ?? plugins[0];
+  useEffect(() => {
+    if (!sourceRoomWaiting && !loading && !error && !selectedPluginId && plugins.length > 0) {
+      onSelectPlugin(plugins[0].id, { replace: true });
+    }
+  }, [sourceRoomWaiting, loading, error, selectedPluginId, plugins, onSelectPlugin]);
 
-  const replacePlugin = useCallback((updated: InstalledPlugin) => {
-    setPlugins((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-    onExtensionsChanged();
-  }, [onExtensionsChanged]);
+  const activePlugin = selectedPluginId
+    ? plugins.find((p) => p.id === selectedPluginId)
+    : undefined;
+  const visiblePendingUpdate = resolveVisiblePendingUpdate(
+    pendingUpdate,
+    activePlugin ? { workspacePath, pluginId: activePlugin.id } : undefined,
+  );
+  const pluginNotFound = Boolean(
+    !loading && !sourceRoomWaiting && !error && selectedPluginId && !activePlugin,
+  );
+
+  const replacePlugin = useCallback(
+    (updated: InstalledPlugin, targetWorkspacePath = workspacePath) => {
+      setLoadedPlugins((prev) =>
+        prev.workspacePath === targetWorkspacePath
+          ? {
+              workspacePath: prev.workspacePath,
+              items: prev.items.map((item) => (item.id === updated.id ? updated : item)),
+            }
+          : prev,
+      );
+      onExtensionsChangedRef.current();
+    },
+    [workspacePath],
+  );
 
   async function handleToggleRun(plugin: InstalledPlugin) {
     if (busy) return;
-    setBusy(true);
+    const originCtx: PluginActionContext = { workspacePath, pluginId: plugin.id };
+    const actionKey = `${originCtx.workspacePath}\0${originCtx.pluginId}`;
+    const reqSeq = ++actionSeqRef.current;
+    setBusyAction({ key: actionKey, seq: reqSeq });
     setError('');
     setNotice('');
     try {
       const targetEnabled = !plugin.runtimeState?.enabled;
       const updated = await updatePluginRuntime(plugin.id, { enabled: targetEnabled });
-      replacePlugin(updated);
+      replacePlugin(updated, originCtx.workspacePath);
       checkPluginRuntimeResult(updated);
-      setNotice(targetEnabled ? `已启动「${plugin.name}」。` : `已停用「${plugin.name}」。`);
+      if (reqSeq === actionSeqRef.current && isSamePluginActionContext(originCtx, contextRef.current)) {
+        setNotice(targetEnabled ? `已启动「${plugin.name}」。` : `已停用「${plugin.name}」。`);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换插件状态失败');
+      if (reqSeq === actionSeqRef.current && isSamePluginActionContext(originCtx, contextRef.current)) {
+        setError(err instanceof Error ? err.message : '切换插件状态失败');
+      }
     } finally {
-      setBusy(false);
+      setBusyAction((curr) => (curr?.seq === reqSeq ? null : curr));
     }
   }
 
   async function handleRestart(plugin: InstalledPlugin) {
     if (busy) return;
-    setBusy(true);
+    const originCtx: PluginActionContext = { workspacePath, pluginId: plugin.id };
+    const actionKey = `${originCtx.workspacePath}\0${originCtx.pluginId}`;
+    const reqSeq = ++actionSeqRef.current;
+    setBusyAction({ key: actionKey, seq: reqSeq });
     setError('');
     setNotice('');
     try {
       const updated = await restartPluginRuntime(plugin.id);
-      replacePlugin(updated);
+      replacePlugin(updated, originCtx.workspacePath);
       checkPluginRuntimeResult(updated);
-      setNotice(`已重启「${plugin.name}」。`);
+      if (reqSeq === actionSeqRef.current && isSamePluginActionContext(originCtx, contextRef.current)) {
+        setNotice(`已重启「${plugin.name}」。`);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '重启插件失败');
+      if (reqSeq === actionSeqRef.current && isSamePluginActionContext(originCtx, contextRef.current)) {
+        setError(err instanceof Error ? err.message : '重启插件失败');
+      }
     } finally {
-      setBusy(false);
+      setBusyAction((curr) => (curr?.seq === reqSeq ? null : curr));
     }
   }
 
   async function handleCheckUpdate(plugin: InstalledPlugin) {
     if (busy) return;
-    setBusy(true);
+    const originCtx: PluginActionContext = { workspacePath, pluginId: plugin.id };
+    const actionKey = `${originCtx.workspacePath}\0${originCtx.pluginId}`;
+    const reqSeq = ++actionSeqRef.current;
+    setBusyAction({ key: actionKey, seq: reqSeq });
     setError('');
     setNotice('');
     setPendingUpdate(null);
     try {
-      const preview = await previewPlugin({
-        sourceDir: plugin.sourceDir,
-        workspacePath: workspacePath || undefined,
+      const result = await executeCheckPluginUpdate({
+        plugin,
+        workspacePath: originCtx.workspacePath,
+        seq: reqSeq,
+        getCurrentContext: () => contextRef.current,
+        getCurrentSeq: () => actionSeqRef.current,
+        previewPluginFn: previewPlugin,
       });
-      if (preview.installed?.sameDigest) {
-        setNotice(`「${plugin.name}」已是最新版本（v${plugin.version}）。`);
-      } else {
-        setPendingUpdate(preview);
+      if (result.kind === 'up_to_date') {
+        setNotice(result.message);
+      } else if (result.kind === 'update_available') {
+        setPendingUpdate(result.pending);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '检查插件更新失败');
+      if (reqSeq === actionSeqRef.current && isSamePluginActionContext(originCtx, contextRef.current)) {
+        setError(err instanceof Error ? err.message : '检查插件更新失败');
+      }
     } finally {
-      setBusy(false);
+      setBusyAction((curr) => (curr?.seq === reqSeq ? null : curr));
     }
   }
 
   async function handleConfirmUpdate() {
-    if (!pendingUpdate || busy) return;
-    setBusy(true);
+    if (!visiblePendingUpdate || busy) return;
+    const originCtx: PluginActionContext = {
+      workspacePath: visiblePendingUpdate.workspacePath,
+      pluginId: visiblePendingUpdate.pluginId,
+    };
+    const actionKey = `${originCtx.workspacePath}\0${originCtx.pluginId}`;
+    const reqSeq = ++actionSeqRef.current;
+    setBusyAction({ key: actionKey, seq: reqSeq });
     setError('');
     setNotice('');
     try {
-      const res = await installPlugin({
-        sourceDir: pendingUpdate.sourceDir,
-        expectedDigest: pendingUpdate.digest,
+      const result = await executeConfirmPluginUpdate({
+        pending: visiblePendingUpdate,
+        currentContext: activePlugin ? { workspacePath, pluginId: activePlugin.id } : undefined,
+        seq: reqSeq,
+        getCurrentContext: () => contextRef.current,
+        getCurrentSeq: () => actionSeqRef.current,
+        installPluginFn: installPlugin,
       });
-      setPendingUpdate(null);
-      setNotice(`已更新「${res.plugin.name}」到 v${res.plugin.version}，如运行状态停用请重新确认启动。`);
-      await loadAll();
-      onExtensionsChanged();
+      if (result.kind === 'aborted') return;
+      if (result.isStillCurrent) {
+        setPendingUpdate(null);
+        setNotice(
+          `已更新「${result.plugin.name}」到 v${result.plugin.version}，如运行状态停用请重新确认启动。`,
+        );
+      }
+      if (result.sameWorkspace) {
+        await loadAll();
+      }
+      onExtensionsChangedRef.current();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '更新插件失败');
+      if (reqSeq === actionSeqRef.current && isSamePluginActionContext(originCtx, contextRef.current)) {
+        setError(err instanceof Error ? err.message : '更新插件失败');
+      }
     } finally {
-      setBusy(false);
+      setBusyAction((curr) => (curr?.seq === reqSeq ? null : curr));
     }
   }
 
   async function handleSaveIngress(enabled: boolean, e?: FormEvent) {
     e?.preventDefault();
     if (busy) return;
-    setBusy(true);
+    const originCtx = contextRef.current;
+    const actionKey = `${originCtx.workspacePath}\0${originCtx.pluginId}`;
+    const reqSeq = ++actionSeqRef.current;
+    setBusyAction({ key: actionKey, seq: reqSeq });
     setError('');
     setNotice('');
     try {
@@ -478,15 +608,19 @@ export function PluginConsoleView({
       setIngress(next);
       setIngressHost(next.host);
       setIngressPort(String(next.port));
-      setNotice(
-        next.running
-          ? `外部入口已监听 ${next.listeningAddress ?? next.host}:${next.listeningPort ?? next.port}。`
-          : '外部入口已停用（仅本机回环可访问）。',
-      );
+      if (reqSeq === actionSeqRef.current && isSamePluginActionContext(originCtx, contextRef.current)) {
+        setNotice(
+          next.running
+            ? `外部入口已监听 ${next.listeningAddress ?? next.host}:${next.listeningPort ?? next.port}。`
+            : '外部入口已停用（仅本机回环可访问）。',
+        );
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '更新外部入口失败');
+      if (reqSeq === actionSeqRef.current && isSamePluginActionContext(originCtx, contextRef.current)) {
+        setError(err instanceof Error ? err.message : '更新外部入口失败');
+      }
     } finally {
-      setBusy(false);
+      setBusyAction((curr) => (curr?.seq === reqSeq ? null : curr));
     }
   }
 
@@ -523,6 +657,7 @@ export function PluginConsoleView({
                         'border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-brand-soft text-brand-ink',
                     )}
                     onClick={() => {
+                      if (plugin.id === selectedPluginId) return;
                       setPendingUpdate(null);
                       setNotice('');
                       onSelectPlugin(plugin.id);
@@ -651,11 +786,11 @@ export function PluginConsoleView({
         </form>
       )}
 
-      {pendingUpdate && (
+      {visiblePendingUpdate && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-2 border-b border-warn-border bg-warn-soft px-4 py-2 text-warn">
           <span className="text-[12px]">
-            检测到新版本：<strong>{pendingUpdate.manifest.name}</strong> v{pendingUpdate.manifest.version}
-            （摘要 {pendingUpdate.digest.slice(0, 10)}…），更新后需重新确认启动。
+            检测到新版本：<strong>{visiblePendingUpdate.preview.manifest.name}</strong> v{visiblePendingUpdate.preview.manifest.version}
+            （摘要 {visiblePendingUpdate.preview.digest.slice(0, 10)}…），更新后需重新确认启动。
           </span>
           <div className="flex gap-1.5">
             <button
@@ -677,6 +812,62 @@ export function PluginConsoleView({
         </div>
       )}
 
+      {sourceRoomInvalid && (
+        <div
+          className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-2 border-b border-warn-border bg-warn-soft px-4 py-2 text-warn"
+          role="status"
+        >
+          <span className="text-[12px]">
+            来源会话已不存在，当前已切换为全局工作区上下文。
+          </span>
+          <div className="flex gap-1.5">
+            {onClearSourceRoom && (
+              <button
+                type="button"
+                className="btn-secondary px-2.5 py-1 text-[11.5px]"
+                onClick={onClearSourceRoom}
+              >
+                清除来源标记
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-secondary px-2.5 py-1 text-[11.5px]"
+              onClick={onBackToChat}
+            >
+              返回对话
+            </button>
+          </div>
+        </div>
+      )}
+      {sourceRoomError && (
+        <div
+          className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-2 border-b border-border bg-danger-soft px-4 py-2 text-danger"
+          role="alert"
+        >
+          <span className="text-[12px]">
+            无法恢复来源会话上下文：{sourceRoomError}
+          </span>
+          <div className="flex gap-1.5">
+            {onRetrySourceRoom && (
+              <button
+                type="button"
+                className="btn-secondary px-2.5 py-1 text-[11.5px]"
+                onClick={onRetrySourceRoom}
+              >
+                重试
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-secondary px-2.5 py-1 text-[11.5px]"
+              onClick={onBackToChat}
+            >
+              返回对话
+            </button>
+          </div>
+        </div>
+      )}
       {error && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-border bg-danger-soft px-4 py-2 text-danger" role="alert">
           <span className="text-[12px]">{error}</span>
@@ -689,8 +880,50 @@ export function PluginConsoleView({
       )}
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {loading ? (
+        {loading || sourceRoomWaiting ? (
           <p className="muted p-6 text-center text-[13px]">正在加载插件控制台…</p>
+        ) : error && !activePlugin ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+            <Cpu size={28} className="text-danger" />
+            <strong className="text-[14px] text-ink-primary">无法加载插件控制台</strong>
+            <p className="max-w-md text-[12.5px] text-ink-muted">{error}</p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button type="button" className="btn-primary" onClick={() => void loadAll()}>
+                <RefreshCw size={14} />
+                <span>重试</span>
+              </button>
+              <button type="button" className="btn-secondary" onClick={onBackToChat}>
+                返回对话
+              </button>
+            </div>
+          </div>
+        ) : pluginNotFound ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+            <Cpu size={28} className="text-ink-muted" />
+            <strong className="text-[14px] text-ink-primary">插件不存在</strong>
+            <p className="max-w-md text-[12.5px] text-ink-muted">
+              未找到可运行的插件{' '}
+              <code className="rounded bg-subtle px-1.5 py-0.5">{selectedPluginId}</code>
+              ，可能未安装、未声明运行入口或已被卸载。
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {plugins[0] && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => onSelectPlugin(plugins[0].id, { replace: true })}
+                >
+                  打开 {plugins[0].name}
+                </button>
+              )}
+              <button type="button" className="btn-secondary" onClick={onOpenPluginSettings}>
+                前往插件设置
+              </button>
+              <button type="button" className="btn-secondary" onClick={onBackToChat}>
+                返回对话
+              </button>
+            </div>
+          </div>
         ) : !activePlugin ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
             <Cpu size={28} className="text-ink-muted" />
@@ -704,6 +937,7 @@ export function PluginConsoleView({
           </div>
         ) : activePlugin.runtimeState?.uiEntryUrl ? (
           <PluginUiFrame
+            key={activePlugin.id}
             plugin={activePlugin}
             ingress={ingress}
             personas={personas}
@@ -714,6 +948,7 @@ export function PluginConsoleView({
         ) : (
           <div className="h-full overflow-auto p-4">
             <GenericPluginConsole
+              key={activePlugin.id}
               plugin={activePlugin}
               ingress={ingress}
               onPluginChanged={replacePlugin}

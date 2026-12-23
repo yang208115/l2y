@@ -1,23 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  titleTranslationKey,
-  type AgentKind,
-  type AgyCapabilities,
-  type AgyUsageSnapshot,
-  type ApprovalMode,
-  type CodexCapabilities,
-  type Persona,
-  type PluginAgent,
-  type ReasoningEffort,
-  type ResolvedPluginPanel,
-  type Room,
-  type SendMessageInput,
-  type Skill,
-  type TranslateDraftInput,
-  type TranslateMessageInput,
-  type UpdateAgyConfigInput,
-  type UpdateCodexConfigInput,
-} from '@l2y/shared';
+import { titleTranslationKey, type ReasoningEffort } from '@l2y/shared';
 import { resolveApproval } from '../api/client.js';
 import { ApprovalBanner } from '../components/ApprovalBanner.js';
 import { ChatTimeline } from '../components/ChatTimeline.js';
@@ -25,135 +7,78 @@ import { MessageComposer } from '../components/MessageComposer.js';
 import { Modal } from '../components/Modal.js';
 import { PausedHandoffBar } from '../components/PausedHandoffBar.js';
 import { SessionSettingsModal } from '../components/SessionSettingsModal.js';
-import type { SettingsTab } from '../components/SettingsModal.js';
 import { WorkspaceBar } from '../components/WorkspaceBar.js';
 import {
   WorkbenchSidebar,
   type WorkbenchOpenRequest,
 } from '../components/workbench/WorkbenchSidebar.js';
-import type { PetSessionSignal } from '../pets/store.js';
+import { useNavigation } from '../router/useNavigation.js';
+import { useSoundEnabled } from '../sound.js';
+import { useColorScheme } from '../theme.js';
 import { useSession, type SessionOutcome } from '../useSession.js';
 import { derivePetSessionSignal, inferEffectiveSelectedAgent } from './session-helpers.js';
+import { useAgentCapabilitiesContext, useExtensions } from './state/CapabilitiesContext.js';
+import { useRooms } from './state/RoomContext.js';
+import { useSettings } from './state/SettingsContext.js';
+import { useAppUiActions, useSidebarUi } from './state/ShellUiContext.js';
+import { reportPetSignal, resetPetSignal } from './state/stores.js';
+import { useWorkbenchUi } from './state/WorkbenchUiContext.js';
 import { BASE_TITLE } from './storage.js';
 import { useSessionHandlers } from './useSessionHandlers.js';
 
-export interface SessionProps {
-  room?: Room;
-  workspacePath: string;
-  persona?: Persona;
-  personas: Persona[];
-  defaultPersonaId: string;
-  skills: Skill[];
-  pluginAgents: PluginAgent[];
-  pluginPanels: ResolvedPluginPanel[];
-  extensionsRefreshSeq: number;
-  selectedAgent: AgentKind;
-  hasExplicitAgent: boolean;
-  onSelectAgent: (agent: AgentKind) => void;
-  onSelectPersona: (personaId: string) => Promise<void> | void;
-  agyCaps?: AgyCapabilities;
-  agyLoading?: boolean;
-  agyUsage?: AgyUsageSnapshot | null;
-  agyUsageLoading?: boolean;
-  agyUsageError?: string;
-  codexCaps?: CodexCapabilities;
-  codexLoading?: boolean;
-  approvalMode: ApprovalMode;
-  safetyGuardReady: boolean;
-  dark: boolean;
-  soundEnabled: boolean;
-  collapsed: boolean;
-  onExpand: () => void;
-  onBind: () => void;
-  onRename: (title: string) => Promise<void>;
-  onUpdateParticipants: (participants: AgentKind[]) => Promise<void>;
-  onChangeApprovalMode: (next: ApprovalMode) => Promise<void>;
-  onSettings: (tab: SettingsTab) => void;
-  onChangeReasoningEffort?: (effort: ReasoningEffort | '') => Promise<void>;
-  onLoadAgyModels?: (refresh?: boolean) => Promise<void>;
-  onUpdateAgyConfig?: (input: UpdateAgyConfigInput) => Promise<void>;
-  onLoadAgyUsage?: (refresh?: boolean) => Promise<void>;
-  onLoadCodexCapabilities?: (refresh?: boolean) => Promise<void>;
-  onUpdateCodexConfig: (input: UpdateCodexConfigInput) => Promise<void>;
-  onRoom: (room: Room) => void;
-  onError: (error: Error) => void;
-  onPetSignal: (signal: PetSessionSignal) => void;
-  onSend: (input: SendMessageInput, files?: File[]) => Promise<void>;
-  onEnsureRoom: (preferredAgent?: AgentKind) => Promise<Room>;
-  onPromoteRoom: (promoted: Room, preferredAgent?: AgentKind) => void;
-  utilityAiConfigured: boolean;
-  onGenerateTitle: () => Promise<void>;
-  onTranslateMessage: (messageId: string, input: TranslateMessageInput) => Promise<void>;
-  onTranslateDraft: (input: TranslateDraftInput) => Promise<void>;
-  workbenchOpen: boolean;
-  workbenchMaximized: boolean;
-  onOpenWorkbench: () => void;
-  onExitWorkbenchMaximize: () => void;
-  onToggleWorkbench: () => void;
-  onToggleWorkbenchMaximize: () => void;
-  onOpenShare: () => void;
-  hasActiveShare: boolean;
-  onShareUpdate: () => void;
-}
+export function SessionView() {
+  const {
+    room,
+    activeWorkspacePath: workspacePath,
+    persona,
+    selectedAgent,
+    hasExplicitAgent,
+    selectAgent,
+    selectPersona,
+    approvalMode,
+    renameCurrentRoom,
+    updateParticipants,
+    changeApprovalMode,
+    replaceRoom,
+    send,
+    generateCurrentRoomTitle,
+    handleTranslateMessage,
+    handleTranslateDraft,
+    hasActiveShare,
+    bumpShareRefresh,
+  } = useRooms();
 
-export function SessionView({
-  room,
-  workspacePath,
-  persona,
-  personas,
-  defaultPersonaId,
-  skills,
-  pluginAgents,
-  pluginPanels,
-  extensionsRefreshSeq,
-  selectedAgent,
-  hasExplicitAgent,
-  onSelectAgent,
-  onSelectPersona,
-  agyCaps,
-  agyLoading,
-  agyUsage,
-  agyUsageLoading,
-  agyUsageError,
-  codexCaps,
-  codexLoading,
-  approvalMode,
-  safetyGuardReady,
-  dark,
-  soundEnabled,
-  collapsed,
-  onExpand,
-  onBind,
-  onRename,
-  onUpdateParticipants,
-  onChangeApprovalMode,
-  onSettings,
-  onChangeReasoningEffort,
-  onLoadAgyModels,
-  onUpdateAgyConfig,
-  onLoadAgyUsage,
-  onLoadCodexCapabilities,
-  onUpdateCodexConfig,
-  onRoom,
-  onError,
-  onPetSignal,
-  onSend,
-  onEnsureRoom,
-  onPromoteRoom,
-  utilityAiConfigured,
-  onGenerateTitle,
-  onTranslateMessage,
-  onTranslateDraft,
-  workbenchOpen,
-  workbenchMaximized,
-  onOpenWorkbench,
-  onExitWorkbenchMaximize,
-  onToggleWorkbench,
-  onToggleWorkbenchMaximize,
-  onOpenShare,
-  hasActiveShare,
-  onShareUpdate,
-}: SessionProps) {
+  const {
+    personas,
+    defaultPersonaId,
+    safetyGuardReady,
+    utilityAiConfigured,
+    changePersonaReasoningEffort,
+  } = useSettings();
+
+  const { skills, pluginAgents, pluginPanels, extensionsRefreshSeq } = useExtensions();
+  const {
+    agyCaps,
+    agyLoading,
+    agyUsage,
+    agyUsageLoading,
+    agyUsageError,
+    codex,
+    loadAgyModels,
+    changeAgyConfig,
+    loadAgyUsage,
+    loadCodexCapabilities,
+    changeCodexConfig,
+  } = useAgentCapabilitiesContext();
+
+  const { collapsed } = useSidebarUi();
+  const { openSettings } = useNavigation();
+  const { expandSidebar, openFolderModal, openShareModal, report } = useAppUiActions();
+  const { workbenchOpen, workbenchMaximized, toggleWorkbench, toggleWorkbenchMaximize } =
+    useWorkbenchUi();
+  const { dark } = useColorScheme();
+  const { enabled: soundEnabled } = useSoundEnabled();
+
   const {
     messages,
     artifacts,
@@ -173,15 +98,19 @@ export function SessionView({
     usageUpdateSeq,
     shareUpdateSeq,
     liveSpeed,
-  } = useSession(room?.id, onRoom, onError, soundEnabled);
+  } = useSession(room?.id, replaceRoom, report, soundEnabled);
 
   const generatingTitle = Boolean(
     room?.id && translationStatuses[titleTranslationKey(room.id)]?.status === 'running',
   );
   const [transientOutcome, setTransientOutcome] = useState<SessionOutcome | null>(null);
-  const [sessionSettingsTarget, setSessionSettingsTarget] = useState<'default' | 'stats' | null>(null);
+  const [sessionSettingsTarget, setSessionSettingsTarget] = useState<'default' | 'stats' | null>(
+    null,
+  );
   const [confirmCancelTaskId, setConfirmCancelTaskId] = useState<string | null>(null);
-  const [workbenchOpenRequest, setWorkbenchOpenRequest] = useState<WorkbenchOpenRequest | null>(null);
+  const [workbenchOpenRequest, setWorkbenchOpenRequest] = useState<WorkbenchOpenRequest | null>(
+    null,
+  );
   const [jumpToTurnRequest, setJumpToTurnRequest] = useState<{ turnId: string; seq: number }>();
   const [restoreDraft, setRestoreDraft] = useState<{
     id: number;
@@ -190,16 +119,7 @@ export function SessionView({
   }>();
 
   const handlers = useSessionHandlers({
-    room,
-    workspacePath,
     btwThreads,
-    workbenchMaximized,
-    onEnsureRoom,
-    onPromoteRoom,
-    onOpenWorkbench,
-    onExitWorkbenchMaximize,
-    onSelectAgent,
-    onError,
     refreshPausedHandoffs,
     setWorkbenchOpenRequest,
     setJumpToTurnRequest,
@@ -217,9 +137,9 @@ export function SessionView({
 
   useEffect(() => {
     if (shareUpdateSeq > 0) {
-      onShareUpdate();
+      bumpShareRefresh();
     }
-  }, [shareUpdateSeq, onShareUpdate]);
+  }, [shareUpdateSeq, bumpShareRefresh]);
 
   useEffect(() => {
     if (!lastOutcome) {
@@ -234,17 +154,18 @@ export function SessionView({
   }, [lastOutcome]);
 
   useEffect(() => {
-    onPetSignal(derivePetSessionSignal({ approvals, streaming, messages, transientOutcome }));
-  }, [approvals, streaming, messages, transientOutcome, onPetSignal]);
+    reportPetSignal(derivePetSessionSignal({ approvals, streaming, messages, transientOutcome }));
+  }, [approvals, streaming, messages, transientOutcome]);
 
   useEffect(() => {
     return () => {
-      onPetSignal({ mood: 'idle', approvalCount: 0, eventId: 0 });
+      resetPetSignal();
     };
-  }, [onPetSignal]);
+  }, []);
 
   useEffect(() => {
-    document.title = approvals.length > 0 ? `(${approvals.length}) 待审批 · ${BASE_TITLE}` : BASE_TITLE;
+    document.title =
+      approvals.length > 0 ? `(${approvals.length}) 待审批 · ${BASE_TITLE}` : BASE_TITLE;
     return () => {
       document.title = BASE_TITLE;
     };
@@ -257,6 +178,12 @@ export function SessionView({
     selectedAgent,
     messages,
   });
+
+  const handleBind = () => openFolderModal('bind');
+  const handleChangeReasoningEffort = async (effort: ReasoningEffort | '') => {
+    if (!persona) return;
+    await changePersonaReasoningEffort(persona.id, effort);
+  };
 
   return (
     <>
@@ -271,22 +198,22 @@ export function SessionView({
             approvalMode={approvalMode}
             safetyGuardReady={safetyGuardReady}
             collapsed={collapsed}
-            onExpand={onExpand}
-            onBind={onBind}
-            onRename={onRename}
+            onExpand={expandSidebar}
+            onBind={handleBind}
+            onRename={renameCurrentRoom}
             utilityAiConfigured={utilityAiConfigured}
             generatingTitle={generatingTitle}
-            onGenerateTitle={onGenerateTitle}
-            onChangeApprovalMode={onChangeApprovalMode}
-            onOpenUtilityAiSettings={() => onSettings('Utility AI')}
-            onOpenCollaborators={() => onSettings('Collaborators')}
+            onGenerateTitle={generateCurrentRoomTitle}
+            onChangeApprovalMode={changeApprovalMode}
+            onOpenUtilityAiSettings={() => openSettings('Utility AI')}
+            onOpenCollaborators={() => openSettings('Collaborators')}
             onOpenSessionSettings={() => setSessionSettingsTarget('default')}
-            onOpenShare={onOpenShare}
+            onOpenShare={openShareModal}
             hasActiveShare={hasActiveShare}
             teamwork={teamwork}
             onOpenTeamwork={() => handlers.handleOpenTeamwork()}
             workbenchOpen={workbenchOpen}
-            onToggleWorkbench={onToggleWorkbench}
+            onToggleWorkbench={toggleWorkbench}
           />
 
           <PausedHandoffBar
@@ -315,15 +242,15 @@ export function SessionView({
               busy={Boolean(streaming)}
               utilityAiConfigured={utilityAiConfigured}
               translationStatuses={translationStatuses}
-              onTranslateMessage={onTranslateMessage}
-              onTranslateDraft={onTranslateDraft}
+              onTranslateMessage={handleTranslateMessage}
+              onTranslateDraft={handleTranslateDraft}
               onSelectArtifact={handlers.handleOpenArtifact}
               onOpenTeamwork={handlers.handleOpenTeamwork}
               onPreviewLocalFile={handlers.handlePreviewLocalFile}
               jumpToTurnRequest={jumpToTurnRequest}
               workspacePath={workspacePath}
               onAnswerQuestions={(content, targetAgent) =>
-                onSend({ content, targetAgent, inputArtifactIds: [] })
+                send({ content, targetAgent, inputArtifactIds: [] })
               }
               onAnswerLiveQuestions={handlers.handleAnswerLiveQuestions}
               onRollbackMessage={handlers.handleRollbackMessage}
@@ -342,9 +269,9 @@ export function SessionView({
           <ApprovalBanner
             approvals={approvals}
             onResolve={(id, approved) => {
-              void resolveApproval(id, approved).catch(onError);
+              void resolveApproval(id, approved).catch(report);
             }}
-            onAutoApprove={() => onChangeApprovalMode('auto')}
+            onAutoApprove={() => changeApprovalMode('auto')}
             onOpenTeamwork={handlers.handleOpenTeamwork}
           />
 
@@ -357,42 +284,44 @@ export function SessionView({
             skills={skills}
             pluginAgents={pluginAgents}
             selectedAgent={effectiveSelectedAgent}
-            onSelectAgent={onSelectAgent}
-            onSelectPersona={onSelectPersona}
+            onSelectAgent={selectAgent}
+            onSelectPersona={selectPersona}
             agyCaps={agyCaps}
             agyLoading={agyLoading}
             agyUsage={agyUsage}
             agyUsageLoading={agyUsageLoading}
             agyUsageError={agyUsageError}
-            codexCaps={codexCaps}
-            codexLoading={codexLoading}
+            codexCaps={codex?.caps}
+            codexLoading={codex?.loading}
             approvalMode={approvalMode}
-            onChangeApprovalMode={onChangeApprovalMode}
+            onChangeApprovalMode={changeApprovalMode}
             onAskBtw={async (question, targetAgent) => {
               await handlers.handleAskBtw(question, targetAgent);
             }}
             empty={loaded && !messages.length && !streaming}
             artifacts={artifacts}
-            onSettings={() => onSettings('Personas')}
+            onSettings={() => openSettings('Personas')}
             onOpenSessionSettings={() => setSessionSettingsTarget('stats')}
             contextRefreshSeq={usageUpdateSeq + messages.length + extensionsRefreshSeq}
             statsRefreshSeq={usageUpdateSeq + taskUpdateSeq + messages.length}
             liveSpeed={liveSpeed}
-            onOpenSkills={() => onSettings('Skills')}
-            onOpenMcp={() => onSettings('MCP')}
-            onOpenMemory={() => onSettings('Memory')}
-            onOpenCollaborators={() => onSettings('Collaborators')}
-            onBind={onBind}
-            onChangeReasoningEffort={onChangeReasoningEffort}
-            onLoadAgyModels={onLoadAgyModels}
-            onUpdateAgyConfig={onUpdateAgyConfig}
-            onLoadAgyUsage={onLoadAgyUsage}
-            onLoadCodexCapabilities={onLoadCodexCapabilities}
-            onUpdateCodexConfig={onUpdateCodexConfig}
+            onOpenSkills={() => openSettings('Skills')}
+            onOpenMcp={() => openSettings('MCP')}
+            onOpenMemory={() => openSettings('Memory')}
+            onOpenCollaborators={() => openSettings('Collaborators')}
+            onBind={handleBind}
+            onChangeReasoningEffort={handleChangeReasoningEffort}
+            onLoadAgyModels={loadAgyModels}
+            onUpdateAgyConfig={changeAgyConfig}
+            onLoadAgyUsage={loadAgyUsage}
+            onLoadCodexCapabilities={loadCodexCapabilities}
+            onUpdateCodexConfig={changeCodexConfig}
             onCancel={
               streaming
                 ? streaming.agent === 'agy' && (teamwork?.aliveSubagentCount ?? 0) > 0
-                  ? async () => { setConfirmCancelTaskId(streaming.taskId); }
+                  ? async () => {
+                      setConfirmCancelTaskId(streaming.taskId);
+                    }
                   : handlers.handleCancelTask(streaming.taskId)
                 : undefined
             }
@@ -404,7 +333,7 @@ export function SessionView({
             onDeleteQueued={handlers.handleDeleteQueued}
             restoreDraft={restoreDraft}
             onSend={(content, targetAgent, inputArtifactIds, files) =>
-              onSend({ content, targetAgent, inputArtifactIds }, files)
+              send({ content, targetAgent, inputArtifactIds }, files)
             }
           />
         </div>
@@ -425,15 +354,15 @@ export function SessionView({
           selectedAgent={effectiveSelectedAgent}
           persona={persona}
           agyCaps={agyCaps}
-          codexCaps={codexCaps}
+          codexCaps={codex?.caps}
           liveSpeed={liveSpeed}
           pluginPanels={pluginPanels}
           openRequest={workbenchOpenRequest}
-          onToggleMaximize={onToggleWorkbenchMaximize}
-          onClose={onToggleWorkbench}
-          onBindWorkspace={onBind}
+          onToggleMaximize={toggleWorkbenchMaximize}
+          onClose={toggleWorkbench}
+          onBindWorkspace={handleBind}
           onSendArtifactToAgent={handlers.handleSendArtifactToAgent}
-          onOpenPluginSettings={() => onSettings('Plugins')}
+          onOpenPluginSettings={() => openSettings('Plugins')}
           onRefreshTeamwork={refreshTeamwork}
           onStopTeamworkSession={
             handlers.handleStopTeamworkSession
@@ -461,7 +390,8 @@ export function SessionView({
         >
           <div className="flex flex-col gap-4">
             <p className="text-[13px] leading-relaxed text-ink-secondary">
-              取消当前 AGY 任务会同时关闭底层的 <code>agy acp</code> 会话进程，所有正在执行的 Teamwork 子智能体将被中断。确定要停止吗？
+              取消当前 AGY 任务会同时关闭底层的 <code>agy acp</code> 会话进程，所有正在执行的
+              Teamwork 子智能体将被中断。确定要停止吗？
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -499,11 +429,11 @@ export function SessionView({
           refreshKey={taskUpdateSeq + usageUpdateSeq}
           initialSection={sessionSettingsTarget === 'stats' ? 'stats' : undefined}
           onClose={() => setSessionSettingsTarget(null)}
-          onBind={onBind}
-          onRename={onRename}
-          onSelectPersona={onSelectPersona}
-          onUpdateParticipants={onUpdateParticipants}
-          onChangeApprovalMode={onChangeApprovalMode}
+          onBind={handleBind}
+          onRename={renameCurrentRoom}
+          onSelectPersona={selectPersona}
+          onUpdateParticipants={updateParticipants}
+          onChangeApprovalMode={changeApprovalMode}
         />
       )}
     </>

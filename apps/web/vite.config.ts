@@ -38,6 +38,18 @@ const proxyHost = unbracketedHost.includes(':') && !unbracketedHost.startsWith('
   : unbracketedHost;
 const apiTarget = `http://${proxyHost}:${serverPort}`;
 
+const proxy = {
+  '/api': {
+    target: apiTarget,
+    changeOrigin: true,
+    ws: true,
+  },
+  '^/s(?:/|$)': {
+    target: apiTarget,
+    changeOrigin: true,
+  },
+};
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -49,16 +61,11 @@ export default defineConfig({
     host: '127.0.0.1',
     port: webPort,
     hmr: process.env.L2Y_WEB_NO_HMR === '1' ? false : undefined,
-    proxy: {
-      '/api': {
-        target: apiTarget,
-        changeOrigin: true,
-        ws: true,
-      },
-      '^/s(?:/|$)': {
-        target: apiTarget,
-        changeOrigin: true,
-      },
-    },
+    proxy,
+  },
+  preview: {
+    host: '127.0.0.1',
+    port: webPort,
+    proxy,
   },
 });

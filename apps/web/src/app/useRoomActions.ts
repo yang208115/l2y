@@ -1,10 +1,8 @@
-import type { Dispatch, SetStateAction } from 'react';
+import type { Dispatch, RefObject, SetStateAction } from 'react';
 import type {
   AgentKind,
   ApprovalMode,
   CreateRoomShareInput,
-  Persona,
-  ReasoningEffort,
   Room,
   SendMessageInput,
   TranslateDraftInput,
@@ -19,99 +17,90 @@ import {
   generateRoomTitle,
   removeWorkspace,
   sendMessage,
-  setDefaultPersona,
   translateDraft,
   translateMessage,
-  updatePersona,
   updateRoom,
   uploadRoomFiles,
 } from '../api/client.js';
-import type { SettingsTab } from '../components/SettingsModal.js';
 import { folderName } from '../format.js';
+import {
+  isSameNavigationIdentity,
+  resolveRoomDeletionTarget,
+  type NavigationController,
+  type NavigationIdentity,
+} from '../router/navigation.js';
+import {
+  executeAddWorkspaceAction,
+  executeSaveWorkspaceModalAction,
+  type WorkspaceModalTarget,
+} from './room-action-guards.js';
+import { expandWorkspace } from './state/stores.js';
 import { persistAgentBySession } from './storage.js';
 
 interface UseRoomActionsParams {
+  nav: NavigationController;
   rooms: Room[];
-  setRooms: Dispatch<SetStateAction<Room[]>>;
-  setWorkspaces: Dispatch<SetStateAction<Workspace[]>>;
+  roomsRef: RefObject<Room[]>;
   room?: Room;
-  activeId?: string;
-  setActiveId: Dispatch<SetStateAction<string | undefined>>;
+  draftKey: string;
   draftWorkspacePath: string;
-  setDraftWorkspacePath: Dispatch<SetStateAction<string>>;
   draftPersonaId?: string;
-  setDraftPersonaId: Dispatch<SetStateAction<string | undefined>>;
+  setDraftPersonaId: (personaId: string | undefined) => void;
   draftApprovalMode?: ApprovalMode;
-  setDraftApprovalMode: Dispatch<SetStateAction<ApprovalMode | undefined>>;
+  setDraftApprovalMode: (approvalMode: ApprovalMode | undefined) => void;
+  clearDraftOverridesForKey: (targetKey: string) => void;
   defaultApprovalMode: ApprovalMode;
-  defaultId: string;
-  setDefaultId: Dispatch<SetStateAction<string>>;
-  persona?: Persona;
-  setPersonas: Dispatch<SetStateAction<Persona[]>>;
   agentBySession: Record<string, AgentKind>;
   setAgentBySession: Dispatch<SetStateAction<Record<string, AgentKind>>>;
   selectedAgent: AgentKind;
   setSessionAgent: (key: string, next: AgentKind) => void;
-  pendingDelete?: Room;
-  setPendingDelete: Dispatch<SetStateAction<Room | undefined>>;
-  deleting: boolean;
-  setDeleting: Dispatch<SetStateAction<boolean>>;
-  folder?: 'workspace' | 'bind';
-  setActiveView: Dispatch<SetStateAction<'chat' | 'plugin-console'>>;
   setShareModalOpen: Dispatch<SetStateAction<boolean>>;
-  setSettings: Dispatch<SetStateAction<SettingsTab | undefined>>;
-  setCollapsed: Dispatch<SetStateAction<boolean>>;
+  preserveShareModalForPath: (targetPathname: string) => void;
+  collapseSidebarOnMobile: () => void;
   clearError: () => void;
   report: (err: Error) => void;
+  upsertRoomState: (updated: Room) => void;
+  removeRoomState: (roomId: string) => void;
+  replaceDeletedPersonaInRooms: (deletedId: string, fallbackPersonaId: string) => void;
   upsertWorkspaceState: (ws: Workspace) => void;
+  removeWorkspaceState: (workspacePath: string) => void;
   replaceRoom: (updated: Room) => void;
-  expandWorkspace: (workspacePath: string) => void;
   bumpShareRefresh: () => void;
 }
 
 export function useRoomActions(p: UseRoomActionsParams) {
   const {
+    nav,
     rooms,
-    setRooms,
-    setWorkspaces,
+    roomsRef,
     room,
-    activeId,
-    setActiveId,
+    draftKey,
     draftWorkspacePath,
-    setDraftWorkspacePath,
     draftPersonaId,
     setDraftPersonaId,
     draftApprovalMode,
     setDraftApprovalMode,
+    clearDraftOverridesForKey,
     defaultApprovalMode,
-    defaultId,
-    setDefaultId,
-    persona,
-    setPersonas,
     agentBySession,
     setAgentBySession,
     selectedAgent,
     setSessionAgent,
-    pendingDelete,
-    setPendingDelete,
-    deleting,
-    setDeleting,
-    folder,
-    setActiveView,
     setShareModalOpen,
-    setSettings,
-    setCollapsed,
+    preserveShareModalForPath,
+    collapseSidebarOnMobile,
     clearError,
     report,
+    upsertRoomState,
+    removeRoomState,
+    replaceDeletedPersonaInRooms,
     upsertWorkspaceState,
+    removeWorkspaceState,
     replaceRoom,
-    expandWorkspace,
     bumpShareRefresh,
   } = p;
 
   function select(id?: string) {
-    setActiveView('chat');
-    setActiveId(id);
     setShareModalOpen(false);
     clearError();
     if (id) {
@@ -119,54 +108,62 @@ export function useRoomActions(p: UseRoomActionsParams) {
       if (target?.workspacePath) {
         expandWorkspace(target.workspacePath);
       }
+      nav.openChat(id);
+    } else {
+      nav.newChat('');
     }
-    if (matchMedia('(max-width: 780px)').matches) setCollapsed(true);
+    collapseSidebarOnMobile();
   }
 
   function startDraft(workspacePath = '') {
-    setActiveView('chat');
-    setActiveId(undefined);
-    setDraftWorkspacePath(workspacePath);
-    setDraftPersonaId(undefined);
-    setDraftApprovalMode(undefined);
     setShareModalOpen(false);
     clearError();
     if (workspacePath) {
       expandWorkspace(workspacePath);
     }
-    if (matchMedia('(max-width: 780px)').matches) setCollapsed(true);
+    nav.newChat(workspacePath);
+    collapseSidebarOnMobile();
   }
 
   async function handleCreateShareFromDraft(input: CreateRoomShareInput) {
     clearError();
+    const originNav = nav.getCurrentIdentity();
+    const capturedDraftKey = draftKey;
+    const capturedWs = draftWorkspacePath;
+    const capturedPersonaId = draftPersonaId;
+    const capturedApprovalMode = draftApprovalMode;
+    const capturedAgent = agentBySession[`draft:${capturedWs}`] ?? 'personal';
     let created: Room | undefined;
     try {
-      const roomTitle = input.title?.trim() || (draftWorkspacePath ? `${folderName(draftWorkspacePath)} 外部协作` : '外部协作');
+      const roomTitle =
+        input.title?.trim() || (capturedWs ? `${folderName(capturedWs)} 外部协作` : '外部协作');
       created = await createRoom({
-        workspacePath: draftWorkspacePath,
+        workspacePath: capturedWs,
         title: roomTitle,
-        defaultPersonaId: draftPersonaId,
-        approvalMode: draftApprovalMode ?? defaultApprovalMode,
+        defaultPersonaId: capturedPersonaId,
+        approvalMode: capturedApprovalMode ?? defaultApprovalMode,
       });
       await createRoomShare(created.id, {
         ...input,
         title: roomTitle,
       });
-      setRooms((prev) => [created!, ...prev]);
-      if (created.workspacePath) {
+      const createdRoom = created;
+      upsertRoomState(createdRoom);
+      if (createdRoom.workspacePath) {
         upsertWorkspaceState({
-          path: created.workspacePath,
-          createdAt: created.createdAt,
-          updatedAt: created.updatedAt,
+          path: createdRoom.workspacePath,
+          createdAt: createdRoom.createdAt,
+          updatedAt: createdRoom.updatedAt,
         });
-        expandWorkspace(created.workspacePath);
+        expandWorkspace(createdRoom.workspacePath);
       }
-      setDraftPersonaId(undefined);
-      setDraftApprovalMode(undefined);
-      const nextAgent = agentBySession[`draft:${draftWorkspacePath}`] ?? 'personal';
-      setSessionAgent(created.id, nextAgent);
-      setActiveId(created.id);
+      setSessionAgent(createdRoom.id, capturedAgent);
       bumpShareRefresh();
+      if (isSameNavigationIdentity(originNav, nav.getCurrentIdentity())) {
+        clearDraftOverridesForKey(capturedDraftKey);
+        preserveShareModalForPath(`/chat/${createdRoom.id}`);
+        nav.replaceWithChat(createdRoom.id);
+      }
     } catch (err) {
       if (created) {
         void deleteRoom(created.id).catch(() => {});
@@ -176,56 +173,56 @@ export function useRoomActions(p: UseRoomActionsParams) {
     }
   }
 
-  async function confirmRemove() {
-    if (!pendingDelete || deleting) return;
-    setDeleting(true);
+  async function deleteRoomById(target: Room) {
     try {
-      await deleteRoom(pendingDelete.id);
-      const remaining = rooms.filter((r) => r.id !== pendingDelete.id);
-      setRooms(remaining);
+      await deleteRoom(target.id);
+      const remaining = roomsRef.current.filter((r) => r.id !== target.id);
+      removeRoomState(target.id);
+      nav.markRoomDeleted(target.id);
       setAgentBySession((prev) => {
-        if (!(pendingDelete.id in prev)) return prev;
-        const { [pendingDelete.id]: _removed, ...rest } = prev;
+        if (!(target.id in prev)) return prev;
+        const { [target.id]: _removed, ...rest } = prev;
         persistAgentBySession(rest);
         return rest;
       });
-      if (pendingDelete.id === activeId) {
-        const deletedWs = pendingDelete.workspacePath;
-        if (deletedWs) {
-          const sameWs = remaining.find((r) => r.workspacePath === deletedWs);
-          if (sameWs) {
-            select(sameWs.id);
-          } else {
-            startDraft(deletedWs);
-          }
-        } else {
-          const nextIndependent = remaining.find((r) => !r.workspacePath);
-          if (nextIndependent) {
-            select(nextIndependent.id);
-          } else {
-            startDraft('');
-          }
+      const nextTarget = resolveRoomDeletionTarget({
+        deletedRoom: target,
+        remainingRooms: remaining,
+        currentIdentity: nav.getCurrentIdentity(),
+      });
+      if (nextTarget?.kind === 'room') {
+        const nextRoom = remaining.find((r) => r.id === nextTarget.roomId);
+        if (nextRoom?.workspacePath) {
+          expandWorkspace(nextRoom.workspacePath);
         }
+        nav.replaceWithChat(nextTarget.roomId);
+      } else if (nextTarget?.kind === 'draft') {
+        if (nextTarget.workspacePath) {
+          expandWorkspace(nextTarget.workspacePath);
+        }
+        nav.replaceWithDraft(nextTarget.workspacePath);
       }
-      setPendingDelete(undefined);
     } catch (err) {
       report(err as Error);
-      setPendingDelete(undefined);
-    } finally {
-      setDeleting(false);
     }
   }
 
   async function ensureDraftRoom(preferredAgent?: AgentKind): Promise<Room> {
     if (room) return room;
     clearError();
+    const originNav = nav.getCurrentIdentity();
+    const capturedDraftKey = draftKey;
+    const capturedWs = draftWorkspacePath;
+    const capturedPersonaId = draftPersonaId;
+    const capturedApprovalMode = draftApprovalMode;
+    const capturedAgent = preferredAgent ?? agentBySession[`draft:${capturedWs}`] ?? 'personal';
     const created = await createRoom({
-      workspacePath: draftWorkspacePath,
+      workspacePath: capturedWs,
       title: '新对话',
-      defaultPersonaId: draftPersonaId,
-      approvalMode: draftApprovalMode ?? defaultApprovalMode,
+      defaultPersonaId: capturedPersonaId,
+      approvalMode: capturedApprovalMode ?? defaultApprovalMode,
     });
-    setRooms((prev) => [created, ...prev]);
+    upsertRoomState(created);
     if (created.workspacePath) {
       upsertWorkspaceState({
         path: created.workspacePath,
@@ -234,20 +231,20 @@ export function useRoomActions(p: UseRoomActionsParams) {
       });
       expandWorkspace(created.workspacePath);
     }
-    setDraftPersonaId(undefined);
-    setDraftApprovalMode(undefined);
-    const nextAgent = preferredAgent ?? agentBySession[`draft:${draftWorkspacePath}`] ?? 'personal';
-    setSessionAgent(created.id, nextAgent);
-    setActiveId(created.id);
+    setSessionAgent(created.id, capturedAgent);
+    if (isSameNavigationIdentity(originNav, nav.getCurrentIdentity())) {
+      clearDraftOverridesForKey(capturedDraftKey);
+      nav.replaceWithChat(created.id);
+    }
     return created;
   }
 
-  function activatePromotedRoom(promoted: Room, preferredAgent?: AgentKind): void {
-    setRooms((prev) =>
-      [promoted, ...prev.filter((r) => r.id !== promoted.id)].sort(
-        (a, b) => b.updatedAt - a.updatedAt,
-      ),
-    );
+  function activatePromotedRoom(
+    promoted: Room,
+    preferredAgent?: AgentKind,
+    expectedOriginNav?: NavigationIdentity,
+  ): void {
+    upsertRoomState(promoted);
     if (promoted.workspacePath) {
       upsertWorkspaceState({
         path: promoted.workspacePath,
@@ -259,7 +256,9 @@ export function useRoomActions(p: UseRoomActionsParams) {
     if (preferredAgent) {
       setSessionAgent(promoted.id, preferredAgent);
     }
-    setActiveId(promoted.id);
+    if (!expectedOriginNav || isSameNavigationIdentity(expectedOriginNav, nav.getCurrentIdentity())) {
+      nav.openChat(promoted.id);
+    }
   }
 
   async function send(input: SendMessageInput, files: File[] = []) {
@@ -285,13 +284,20 @@ export function useRoomActions(p: UseRoomActionsParams) {
       return;
     }
 
+    const originNav = nav.getCurrentIdentity();
+    const capturedDraftKey = draftKey;
+    const capturedWs = draftWorkspacePath;
+    const capturedPersonaId = draftPersonaId;
+    const capturedApprovalMode = draftApprovalMode;
+    const capturedAgent =
+      input.targetAgent ?? agentBySession[`draft:${capturedWs}`] ?? 'personal';
     let created: Room | undefined;
     try {
       created = await createRoom({
-        workspacePath: draftWorkspacePath,
+        workspacePath: capturedWs,
         title: '新对话',
-        defaultPersonaId: draftPersonaId,
-        approvalMode: draftApprovalMode ?? defaultApprovalMode,
+        defaultPersonaId: capturedPersonaId,
+        approvalMode: capturedApprovalMode ?? defaultApprovalMode,
       });
       let uploadedIds: string[] = [];
       if (files.length > 0) {
@@ -302,20 +308,22 @@ export function useRoomActions(p: UseRoomActionsParams) {
         ...input,
         inputArtifactIds: [...input.inputArtifactIds, ...uploadedIds],
       });
-      setRooms((prev) => [created!, ...prev]);
-      if (created.workspacePath) {
+      const createdRoom = created;
+      upsertRoomState(createdRoom);
+      if (createdRoom.workspacePath) {
         upsertWorkspaceState({
-          path: created.workspacePath,
-          createdAt: created.createdAt,
-          updatedAt: created.updatedAt,
+          path: createdRoom.workspacePath,
+          createdAt: createdRoom.createdAt,
+          updatedAt: createdRoom.updatedAt,
         });
-        expandWorkspace(created.workspacePath);
+        expandWorkspace(createdRoom.workspacePath);
       }
-      setDraftPersonaId(undefined);
-      setDraftApprovalMode(undefined);
-      const nextAgent = input.targetAgent ?? agentBySession[`draft:${draftWorkspacePath}`] ?? 'personal';
-      setSessionAgent(created!.id, nextAgent);
-      setActiveId(created.id);
+      setSessionAgent(createdRoom.id, capturedAgent);
+      if (isSameNavigationIdentity(originNav, nav.getCurrentIdentity())) {
+        clearDraftOverridesForKey(capturedDraftKey);
+        preserveShareModalForPath(`/chat/${createdRoom.id}`);
+        nav.replaceWithChat(createdRoom.id);
+      }
     } catch (err) {
       if (created) {
         void deleteRoom(created.id).catch(() => {});
@@ -325,20 +333,26 @@ export function useRoomActions(p: UseRoomActionsParams) {
     }
   }
 
-  async function handleAddWorkspace(workspacePath: string) {
-    const ws = await addWorkspace(workspacePath);
-    upsertWorkspaceState(ws);
-    expandWorkspace(ws.path);
-    startDraft(ws.path);
+  async function handleAddWorkspace(workspacePath: string, originNav = nav.getCurrentIdentity()) {
+    await executeAddWorkspaceAction({
+      workspacePath,
+      originNav,
+      nav,
+      addWorkspaceFn: addWorkspace,
+      upsertWorkspaceState,
+      expandWorkspace,
+      startDraft,
+    });
   }
 
   async function handleRemoveWorkspace(workspacePath: string) {
     clearError();
     try {
       await removeWorkspace(workspacePath);
-      setWorkspaces((prev) => prev.filter((w) => w.path !== workspacePath));
-      if (!activeId && draftWorkspacePath === workspacePath) {
-        setDraftWorkspacePath('');
+      removeWorkspaceState(workspacePath);
+      const current = nav.getCurrentIdentity();
+      if (current.kind === 'draft' && current.draftWorkspacePath === workspacePath) {
+        nav.setDraftWorkspace('');
       }
     } catch (err) {
       report(err as Error);
@@ -401,22 +415,6 @@ export function useRoomActions(p: UseRoomActionsParams) {
     }
   }
 
-  async function savePersona(saved: Persona, here: boolean, asDefault: boolean) {
-    setPersonas((prev) => [...prev.filter((p) => p.id !== saved.id), saved]);
-    if (asDefault && saved.id !== defaultId) {
-      await setDefaultPersona(saved.id);
-      setDefaultId(saved.id);
-    }
-    if (here) {
-      if (room && saved.id !== room.defaultPersonaId) {
-        replaceRoom(await updateRoom(room.id, { defaultPersonaId: saved.id }));
-      } else if (!room) {
-        setDraftPersonaId(saved.id);
-      }
-    }
-    setSettings(undefined);
-  }
-
   async function selectPersona(personaId: string) {
     clearError();
     if (!room) {
@@ -431,66 +429,46 @@ export function useRoomActions(p: UseRoomActionsParams) {
     }
   }
 
-  async function changeDefaultPersona(personaId: string) {
-    await setDefaultPersona(personaId);
-    setDefaultId(personaId);
+  async function applyRoomPersona(personaId: string) {
+    if (room && personaId !== room.defaultPersonaId) {
+      replaceRoom(await updateRoom(room.id, { defaultPersonaId: personaId }));
+    } else if (!room) {
+      setDraftPersonaId(personaId);
+    }
   }
 
-  function handleDeletePersona(deletedId: string, fallbackPersonaId: string) {
-    setPersonas((prev) => prev.filter((p) => p.id !== deletedId));
-    setRooms((prev) =>
-      prev.map((r) =>
-        r.defaultPersonaId === deletedId ? { ...r, defaultPersonaId: fallbackPersonaId } : r,
-      ),
-    );
+  function replaceDeletedPersona(deletedId: string, fallbackPersonaId: string) {
+    replaceDeletedPersonaInRooms(deletedId, fallbackPersonaId);
     if (draftPersonaId === deletedId) {
       setDraftPersonaId(fallbackPersonaId);
     }
   }
 
-  async function changeReasoningEffort(effort: ReasoningEffort | '') {
-    if (!persona) return;
-    try {
-      const updated = await updatePersona(persona.id, { reasoningEffort: effort });
-      setPersonas((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    } catch (err) {
-      report(err as Error);
-    }
+  async function saveWorkspaceModal(
+    mode: 'workspace' | 'bind',
+    workspacePath: string,
+    target?: WorkspaceModalTarget,
+  ) {
+    await executeSaveWorkspaceModalAction({
+      mode,
+      workspacePath,
+      target,
+      currentRoom: room,
+      nav,
+      addWorkspaceFn: addWorkspace,
+      updateRoomFn: updateRoom,
+      upsertWorkspaceState,
+      expandWorkspace,
+      replaceRoom,
+      startDraft,
+    });
   }
-
-  const saveWorkspaceModal = async (workspacePath: string) => {
-    if (folder === 'workspace') {
-      await handleAddWorkspace(workspacePath);
-      return;
-    }
-    if (!room) {
-      if (workspacePath) {
-        const ws = await addWorkspace(workspacePath);
-        upsertWorkspaceState(ws);
-        expandWorkspace(ws.path);
-        setDraftWorkspacePath(ws.path);
-      } else {
-        setDraftWorkspacePath('');
-      }
-      return;
-    }
-    const updated = await updateRoom(room.id, { workspacePath });
-    replaceRoom(updated);
-    if (updated.workspacePath) {
-      upsertWorkspaceState({
-        path: updated.workspacePath,
-        createdAt: updated.updatedAt,
-        updatedAt: updated.updatedAt,
-      });
-      expandWorkspace(updated.workspacePath);
-    }
-  };
 
   return {
     select,
     startDraft,
     handleCreateShareFromDraft,
-    confirmRemove,
+    deleteRoomById,
     ensureDraftRoom,
     activatePromotedRoom,
     send,
@@ -501,11 +479,9 @@ export function useRoomActions(p: UseRoomActionsParams) {
     handleTranslateDraft,
     updateParticipants,
     changeApprovalMode,
-    savePersona,
     selectPersona,
-    changeDefaultPersona,
-    handleDeletePersona,
-    changeReasoningEffort,
+    applyRoomPersona,
+    replaceDeletedPersona,
     saveWorkspaceModal,
   };
 }
