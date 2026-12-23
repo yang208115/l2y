@@ -221,6 +221,7 @@ async function runTaskOp(
         setModel: (model, provider) => telemetryTracker.setModel(model, provider),
       },
       emit,
+      reportRetry: (detail) => emitSystemFeedback(hub, task.roomId, detail, task.id),
       requestApproval,
     };
     const createdHandle: RunningTaskHandle = {

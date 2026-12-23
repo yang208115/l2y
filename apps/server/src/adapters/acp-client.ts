@@ -13,6 +13,7 @@ import {
   type AcpProbeResult,
 } from './acp-client/constants-and-parsers.js';
 import {
+  AcpConnectionError,
   callAcpMethod,
   dispatchAcpMessage,
   rejectAllPendingAcpCalls,
@@ -38,7 +39,12 @@ export {
   type AcpProbeResult,
 };
 
-export async function probeAcpModels(cwd: string, options: AcpOptions = {}): Promise<AcpProbeResult> {
+export async function probeAcpModels(
+  cwd: string,
+  options: AcpOptions = {},
+  signal = new AbortController().signal,
+): Promise<AcpProbeResult> {
+  signal.throwIfAborted();
   const client = new AcpClient(
     {
       task: {
@@ -55,11 +61,19 @@ export async function probeAcpModels(cwd: string, options: AcpOptions = {}): Pro
       },
       emit: () => {},
       requestApproval: async () => false,
-      signal: new AbortController().signal,
+      signal,
     },
     options,
   );
-  return client.probe(cwd);
+  const abort = () => { void client.close(); };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    const result = await client.probe(cwd);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
 }
 
 export class AcpClient {
@@ -72,6 +86,7 @@ export class AcpClient {
   private closing?: Promise<void>;
   private cancelled = false;
   private initialized = false;
+  private executionStarted = false;
   private inTurn = false;
   private appliedModel?: string;
   private appliedThoughtLevel?: string;
@@ -132,12 +147,16 @@ export class AcpClient {
       getSessionId: () => this.state.sessionId,
       onRawMessage: options.onRawMessage,
       onPermissionRequest: (id, params) => {
+        this.executionStarted = true;
         this.state.permissions.add(id);
         const epoch = this.state.turnEpoch;
         const waitPrior = this.updateQueueTail;
         void handleAcpPermissionRequest(this.state, id, params, { expectedEpoch: epoch, waitPrior });
       },
       onSessionUpdate: (update) => {
+        if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+          this.executionStarted = true;
+        }
         const epoch = this.state.turnEpoch;
         this.enqueueSessionUpdate(() => handleAcpSessionUpdate(this.state, update, epoch));
       },
@@ -159,9 +178,9 @@ export class AcpClient {
     this.child.stderr.on('error', fail);
     readJsonLines(this.child.stdout, (message) => dispatchAcpMessage(this.rpcHost, message), fail);
     this.child.stdout.once('end', () => {
-      if (this.pending.size) fail(new Error('Unexpected EOF on agy acp stdout'));
+      if (this.pending.size) fail(new AcpConnectionError('Unexpected EOF on agy acp stdout'));
     });
-    this.child.once('close', (code, signal) => fail(new Error(`agy acp exited (${signal ?? code})`)));
+    this.child.once('close', (code, signal) => fail(new AcpConnectionError(`agy acp exited (${signal ?? code})`)));
   }
 
   private enqueueSessionUpdate(fn: () => void | Promise<void>): void {
@@ -208,7 +227,23 @@ export class AcpClient {
   }
 
   private call(method: string, params: JsonObject): Promise<JsonObject> {
+    // Latch before writing. A failed write cannot prove the peer did not receive the prompt.
+    if (method === 'session/prompt') this.executionStarted = true;
     return callAcpMethod(this.rpcHost, method, params);
+  }
+
+  canRetrySetup(): boolean {
+    return !this.executionStarted && !this.cancelled;
+  }
+
+  private withDiagnostics(error: unknown): unknown {
+    const detail = this.diagnostics();
+    if (!detail) return error;
+    if (error instanceof Error) {
+      error.message += `: ${detail}`;
+      return error;
+    }
+    return new Error(`${error}: ${detail}`, { cause: error });
   }
 
   private async openSession(requireExistingSession: boolean): Promise<string> {
@@ -286,9 +321,7 @@ export class AcpClient {
         commands: this.state.availableCommands,
       };
     } catch (error) {
-      const detail = this.diagnostics();
-      if (!detail) throw error;
-      throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
+      throw this.withDiagnostics(error);
     } finally {
       await this.close();
     }
@@ -307,8 +340,15 @@ export class AcpClient {
       });
       if (Array.isArray(res.configOptions)) {
         this.sessionConfigOptions = res.configOptions.map(object);
+        const actual = firstString(this.sessionConfigOptions.find(
+          (item) => item.id === 'model' || item.category === 'model',
+        )?.currentValue);
+        if (actual && actual !== config.model) {
+          throw new Error(`ACP selected model ${actual} instead of ${config.model}`);
+        }
       }
       this.appliedModel = config.model;
+      this.appliedThoughtLevel = undefined;
     }
     if (config.thoughtLevel && config.thoughtLevel !== this.appliedThoughtLevel) {
       const supported = supportedThoughtValues(this.sessionConfigOptions);
@@ -422,9 +462,7 @@ export class AcpClient {
       return this.state.reply;
     } catch (error) {
       if (this.cancelled) throw new Error('ACP side question cancelled', { cause: error });
-      const detail = this.diagnostics();
-      if (!detail) throw error;
-      throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
+      throw this.withDiagnostics(error);
     } finally {
       if (openedSessionId && !this.closing && this.child.stdin.writable) {
         try {
@@ -472,6 +510,7 @@ export class AcpClient {
     this.state.deniedPermissionTools = [];
     this.state.receivedTextAfterDeny = false;
     this.cancelled = false;
+    this.executionStarted = false;
     this.promptFatalError = undefined;
     this.anyPromptCompleted = false;
     this.lastStopReason = undefined;
@@ -583,9 +622,7 @@ export class AcpClient {
       return this.state.reply;
     } catch (error) {
       if (this.cancelled) return undefined;
-      const detail = this.diagnostics();
-      if (!detail) throw error;
-      throw new Error(`${error instanceof Error ? error.message : error}: ${detail}`, { cause: error });
+      throw this.withDiagnostics(error);
     } finally {
       this.inTurn = false;
       this.sessionReady = false;

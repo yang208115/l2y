@@ -83,6 +83,7 @@ export interface AdapterRunContext {
   callbackUrl: string;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
+  reportRetry?: (detail: string) => void;
   requestApproval: (
     req: Omit<ApprovalRequest, 'id' | 'status' | 'createdAt' | 'resolvedAt'>,
   ) => Promise<boolean>;

@@ -1,10 +1,23 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { firstString, object, type JsonObject } from '../process.js';
 
-export class RpcError extends Error {}
+export class RpcError extends Error {
+  constructor(
+    readonly code: number | undefined,
+    readonly reason: string,
+    readonly method: string,
+    readonly configId?: string,
+    readonly data?: unknown,
+  ) {
+    super(`ACP RPC error ${code}: ${reason}`);
+  }
+}
+
+export class AcpConnectionError extends Error {}
 
 export interface PendingCall {
   method: string;
+  configId?: string;
   resolve: (result: JsonObject) => void;
   reject: (error: Error) => void;
   timer?: NodeJS.Timeout;
@@ -44,15 +57,15 @@ export function callAcpMethod(
   params: JsonObject,
 ): Promise<JsonObject> {
   if (host.getClosing() || !host.child.stdin.writable) {
-    throw new Error('ACP connection closed');
+    throw new AcpConnectionError('ACP connection closed');
   }
   const id = host.nextId++;
   return new Promise((resolve, reject) => {
     const timer = method === 'session/prompt' ? undefined : setTimeout(() => {
       host.pending.delete(id);
-      reject(new Error(`ACP ${method} timed out`));
+      reject(new AcpConnectionError(`ACP ${method} timed out`));
     }, 35_000);
-    host.pending.set(id, { method, resolve, reject, timer });
+    host.pending.set(id, { method, configId: firstString(params.configId), resolve, reject, timer });
     sendAcpMessage(host.child, host.getClosing(), { id, method, params });
   });
 }
@@ -106,8 +119,14 @@ export function dispatchAcpMessage(host: AcpRpcTransportHost, message: JsonObjec
   clearTimeout(call.timer);
   host.pending.delete(id);
   if (message.error) {
-    const { code, message: reason } = object(message.error);
-    call.reject(new RpcError(`ACP RPC error ${code}: ${reason}`));
+    const { code, message: reason, data } = object(message.error);
+    call.reject(new RpcError(
+      typeof code === 'number' ? code : undefined,
+      firstString(reason) || 'Unknown error',
+      call.method,
+      call.configId,
+      data,
+    ));
   } else if ('result' in message) {
     const result = object(message.result);
     if (call.method === 'session/prompt') {

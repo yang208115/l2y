@@ -20,6 +20,7 @@ import {
   type AcpProbeResult,
   probeAcpModels,
 } from './acp-client.js';
+import { withAcpSetupRetry } from './acp-client/retry.js';
 import type { AcpSessionPool } from './acp-session-pool.js';
 import { AgyUsageService } from './agy-usage.js';
 import {
@@ -78,10 +79,20 @@ export interface AgyAcpAdapterOptions extends AcpOptions {
   ) => Promise<boolean>;
 }
 
+interface ActiveTurn {
+  client?: AcpClient;
+  controller: AbortController;
+  artifacts: AdapterRunContext['artifacts'];
+}
+
+interface CachedProbe extends AcpProbeResult {
+  recovered?: { selected: string; value: string };
+}
+
 export class AgyAcpAdapter implements AgentAdapter {
   readonly kind = 'agy' as const;
-  private readonly clients = new Map<string, { client: AcpClient; artifacts: AdapterRunContext['artifacts'] }>();
-  private readonly cachedProbes = new Map<string, AcpProbeResult>();
+  private readonly clients = new Map<string, ActiveTurn>();
+  private readonly cachedProbes = new Map<string, CachedProbe>();
   private readonly inFlightProbes = new Map<string, Promise<AcpProbeResult>>();
   private readonly usageService: AgyUsageService;
   private lastProbeCwd?: string;
@@ -128,7 +139,7 @@ export class AgyAcpAdapter implements AgentAdapter {
     return { selectedModel, selectedThoughtLevel };
   }
 
-  private getCachedProbe(cwd?: string): AcpProbeResult | undefined {
+  private getCachedProbe(cwd?: string): CachedProbe | undefined {
     if (cwd?.trim()) {
       return this.cachedProbes.get(this.resolveProbeCwd(cwd));
     }
@@ -153,10 +164,56 @@ export class AgyAcpAdapter implements AgentAdapter {
   resolveActiveModel(workspacePath?: string): { model?: string; provider?: string } | undefined {
     const { selectedModel } = this.readSelectedConfig();
     const cached = this.getCachedProbe(workspacePath);
-    const value = selectedModel || cached?.defaultModel;
+    const value = this.resolveModelId(selectedModel, cached) || cached?.defaultModel;
     if (!value) return undefined;
     const friendly = cached?.models.find((m) => m.value === value)?.name || value;
     return { model: friendly, provider: 'google' };
+  }
+
+  private resolveModelId(selected: string | undefined, cached?: CachedProbe): string | undefined {
+    return cached?.recovered && cached.recovered.selected === selected ? cached.recovered.value : selected;
+  }
+
+  private retryConfig(cwd: string, selected: string | undefined, signal: AbortSignal) {
+    const cached = this.cachedProbes.get(cwd);
+    return {
+      signal,
+      model: this.resolveModelId(selected, cached),
+      previousModels: cached?.models ?? [],
+      refresh: () => this.probe(cwd, true, signal),
+      onModelRecovered: (models: AcpProbeResult['models'], value: string) => {
+        // Only reuse a verified ID for the exact catalog that supplied it.
+        const current = this.cachedProbes.get(cwd);
+        if (selected && selected !== value && current?.models === models) {
+          current.recovered = { selected, value };
+        }
+      },
+    };
+  }
+
+  private probe(targetCwd: string, refresh = false, signal?: AbortSignal): Promise<AcpProbeResult> {
+    if (!refresh) {
+      const cached = this.cachedProbes.get(targetCwd);
+      if (cached) return Promise.resolve(cached);
+      const pending = this.inFlightProbes.get(targetCwd);
+      if (pending) return pending;
+    } else {
+      this.cachedProbes.delete(targetCwd);
+    }
+
+    const pending = probeAcpModels(targetCwd, this.options, signal).then((result) => {
+      const normalized = { ...result, commands: ensureAgyBtwCommand(result.commands) };
+      // A slow probe must never overwrite a newer forced refresh.
+      if (this.inFlightProbes.get(targetCwd) === pending && !signal?.aborted) {
+        this.cachedProbes.set(targetCwd, normalized);
+        this.lastProbeCwd = targetCwd;
+      }
+      return normalized;
+    }).finally(() => {
+      if (this.inFlightProbes.get(targetCwd) === pending) this.inFlightProbes.delete(targetCwd);
+    });
+    this.inFlightProbes.set(targetCwd, pending);
+    return pending;
   }
 
   async getCapabilities(options: { cwd?: string; refresh?: boolean } = {}): Promise<AgyCapabilities> {
@@ -164,28 +221,7 @@ export class AgyAcpAdapter implements AgentAdapter {
     const targetCwd = this.resolveProbeCwd(options.cwd);
 
     try {
-      let probe = !options.refresh ? this.cachedProbes.get(targetCwd) : undefined;
-      if (!probe) {
-        let inFlight = !options.refresh ? this.inFlightProbes.get(targetCwd) : undefined;
-        if (!inFlight) {
-          const task = probeAcpModels(targetCwd, this.options).then((result) => {
-            const normalized: AcpProbeResult = {
-              ...result,
-              commands: ensureAgyBtwCommand(result.commands),
-            };
-            this.cachedProbes.set(targetCwd, normalized);
-            this.lastProbeCwd = targetCwd;
-            return normalized;
-          });
-          inFlight = task.finally(() => {
-            if (this.inFlightProbes.get(targetCwd) === inFlight) {
-              this.inFlightProbes.delete(targetCwd);
-            }
-          });
-          this.inFlightProbes.set(targetCwd, inFlight);
-        }
-        probe = await inFlight;
-      }
+      const probe = await this.probe(targetCwd, options.refresh);
 
       return {
         available: true,
@@ -271,7 +307,9 @@ export class AgyAcpAdapter implements AgentAdapter {
   }
 
   async run(ctx: AdapterRunContext): Promise<void> {
-    const { task, signal } = ctx;
+    const { task } = ctx;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([ctx.signal, controller.signal]);
     if (signal.aborted) return;
 
     const isCompact = isAgyCompactPrompt(task.prompt) && ctx.inputArtifacts.length === 0;
@@ -293,10 +331,14 @@ export class AgyAcpAdapter implements AgentAdapter {
 
     let latestCompactUsage: TokenUsage | undefined;
     let boundSessionId = task.externalSessionId;
+    let sessionBound = false;
     const runCtx: AdapterRunContext = {
       ...ctx,
+      signal,
       emit: (event) => {
         if (event.type === 'session_bound') {
+          if (sessionBound && boundSessionId === event.externalSessionId) return;
+          sessionBound = true;
           boundSessionId = event.externalSessionId;
           this.options.onSessionBound?.(task.roomId, event.externalSessionId);
           ctx.emit(event);
@@ -315,12 +357,11 @@ export class AgyAcpAdapter implements AgentAdapter {
       },
     };
 
+    const { selectedModel, selectedThoughtLevel } = this.readSelectedConfig();
     const clientOptions: AcpOptions = {
       ...this.options,
-      getConfig: () => ({
-        model: this.options.settings?.get('agyModel') || this.options.model,
-        thoughtLevel: this.options.settings?.get('agyThoughtLevel') || this.options.thoughtLevel,
-      }),
+      getConfig: undefined,
+      thoughtLevel: selectedThoughtLevel,
       onAvailableCommands: (commands) => {
         const normalized = ensureAgyBtwCommand(commands);
         const existing = this.cachedProbes.get(targetCwd);
@@ -333,7 +374,7 @@ export class AgyAcpAdapter implements AgentAdapter {
         this.options.acpMessages?.append({
           roomId: ctx.task.roomId,
           taskId: ctx.task.id,
-          externalSessionId: meta.sessionId || ctx.task.externalSessionId,
+          externalSessionId: meta.sessionId || boundSessionId,
           direction: 'in',
           method: meta.method,
           sessionUpdate: meta.sessionUpdate,
@@ -344,29 +385,41 @@ export class AgyAcpAdapter implements AgentAdapter {
     };
 
     const pool = this.options.sessionPool;
-    const reusedClient = pool?.acquire(task.roomId, targetCwd, task.externalSessionId);
-    let client: AcpClient;
-    if (reusedClient) {
-      reusedClient.rebindTurn(runCtx, clientOptions);
-      client = reusedClient;
-    } else {
-      client = new AcpClient(runCtx, clientOptions);
-      pool?.register(task.roomId, targetCwd, client, task.id);
-    }
-
-    this.clients.set(task.id, { client, artifacts: ctx.artifacts });
-    const abort = () => { void client.cancel(); };
-    signal.addEventListener('abort', abort, { once: true });
+    const entry: ActiveTurn = { controller, artifacts: ctx.artifacts };
+    this.clients.set(task.id, entry);
     let finalText: string | undefined;
     try {
-      finalText = await client.run(prompt, {
-        requireExistingSession: isCompact,
-        keepAlive: Boolean(pool) && !signal.aborted,
+      finalText = await withAcpSetupRetry({
+        ...this.retryConfig(targetCwd, selectedModel, signal),
+        report: (detail) => {
+          if (!signal.aborted) ctx.emit({ type: 'status', status: 'running', detail });
+          ctx.reportRetry?.(detail);
+        },
+        createClient: (model) => {
+          const options = { ...clientOptions, model };
+          const currentCtx = { ...runCtx, task: { ...task, externalSessionId: boundSessionId } };
+          const reused = pool?.acquire(task.roomId, targetCwd, boundSessionId);
+          if (reused) reused.rebindTurn(currentCtx, options);
+          const client = reused ?? new AcpClient(currentCtx, options);
+          entry.client = client;
+          if (!reused) pool?.register(task.roomId, targetCwd, client, task.id);
+          return client;
+        },
+        run: (client) => client.run(prompt, {
+          requireExistingSession: isCompact || sessionBound,
+          keepAlive: Boolean(pool),
+        }),
+        discard: (client) => {
+          entry.client = undefined;
+          pool?.remove(task.roomId, targetCwd, client);
+        },
       });
+    } catch (error) {
+      if (!signal.aborted) throw error;
     } finally {
-      signal.removeEventListener('abort', abort);
       this.clients.delete(task.id);
-      if (pool) {
+      const { client } = entry;
+      if (pool && client) {
         if (!signal.aborted && !client.isClosed()) {
           const lastSessionId = client.getSessionId() || boundSessionId || task.externalSessionId;
           await pool.releaseAfterTurn(
@@ -427,7 +480,7 @@ export class AgyAcpAdapter implements AgentAdapter {
 
   async steer(taskId: string, input: AdapterSteerInput): Promise<AdapterSteerResult> {
     const entry = this.clients.get(taskId);
-    if (!entry) {
+    if (!entry?.client) {
       return { steered: false, reason: 'No active ACP task to steer.' };
     }
     const promptText = this.buildAgyPrompt(input.prompt, input.inputArtifacts, entry.artifacts);
@@ -456,7 +509,8 @@ export class AgyAcpAdapter implements AgentAdapter {
       return toolName;
     };
 
-    const client = new AcpClient(
+    const { selectedModel, selectedThoughtLevel } = this.readSelectedConfig();
+    const createClient = (model?: string) => new AcpClient(
       {
         task: {
           id: `btw-${crypto.randomUUID()}`,
@@ -502,38 +556,41 @@ export class AgyAcpAdapter implements AgentAdapter {
       },
       {
         ...this.options,
-        getConfig: () => ({
-          model: this.options.settings?.get('agyModel') || this.options.model,
-          thoughtLevel: this.options.settings?.get('agyThoughtLevel') || this.options.thoughtLevel,
-        }),
+        getConfig: undefined,
+        model,
+        thoughtLevel: selectedThoughtLevel,
       },
     );
-    const abort = () => { void client.cancel(); };
-    ctx.signal.addEventListener('abort', abort, { once: true });
     try {
-      const rawReply = await client.runSideQuestion({
-        cwd: targetCwd,
-        externalSessionId: ctx.externalSessionId,
-        nativePrompt: buildNativeSideQuestionPrompt(
-          ctx.question,
-          ctx.liveDraftText,
-          ctx.priorTurns,
-        ),
-        fallbackPrompt: buildSideQuestionPrompt(
-          ctx.question,
-          ctx.history,
-          ctx.liveDraftText,
-          ctx.priorTurns,
-        ),
+      const rawReply = await withAcpSetupRetry({
+        ...this.retryConfig(targetCwd, selectedModel, ctx.signal),
+        report: (detail) => ctx.onToolActivity?.(detail),
+        createClient,
+        run: (client) => client.runSideQuestion({
+          cwd: targetCwd,
+          externalSessionId: ctx.externalSessionId,
+          nativePrompt: buildNativeSideQuestionPrompt(
+            ctx.question,
+            ctx.liveDraftText,
+            ctx.priorTurns,
+          ),
+          fallbackPrompt: buildSideQuestionPrompt(
+            ctx.question,
+            ctx.history,
+            ctx.liveDraftText,
+            ctx.priorTurns,
+          ),
+        }),
       });
-      ctx.onToolActivity?.(undefined);
       return streamedAnswer || rawReply;
     } finally {
-      ctx.signal.removeEventListener('abort', abort);
+      ctx.onToolActivity?.(undefined);
     }
   }
 
   async cancel(taskId: string): Promise<void> {
-    await this.clients.get(taskId)?.client.cancel();
+    const entry = this.clients.get(taskId);
+    entry?.controller.abort();
+    await entry?.client?.close();
   }
 }

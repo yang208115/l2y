@@ -124,13 +124,17 @@ test('ACP rejects the turn if final steer usage fails after the initial prompt e
   assert.ok(!events.some((event) => event.type === 'completed'));
 });
 
-test('ACP exit rejects pending initialization with bounded stderr', { timeout: 5000 }, async (t) => {
-  const { adapter, ctx } = setup(t, 'crash');
+test('ACP exit exhausts three reconnects with bounded stderr', { timeout: 12000 }, async (t) => {
+  const { adapter, ctx, wire, events } = setup(t, 'crash');
   await assert.rejects(adapter.run(ctx), (err: Error) => {
     assert.match(err.message, /diagnostic/);
     assert.ok(err.message.length < 4200);
     return true;
   });
+  assert.equal(wire().filter((msg) => msg.method === 'initialize').length, 4);
+  const details = events.filter((event) => event.type === 'status').map((event) => event.detail);
+  assert.deepEqual(details.map((detail) => detail?.match(/(\d+) 秒/)?.[1]), ['1', '2', '4', undefined]);
+  assert.match(details.at(-1) ?? '', /重试失败/);
 });
 
 test('probeAcpModels reads models and per-model thoughtLevels and closes probe session', { timeout: 5000 }, async (t) => {
