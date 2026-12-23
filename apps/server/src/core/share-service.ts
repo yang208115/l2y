@@ -15,6 +15,7 @@ import { isLoopbackHost } from '../siwc/constants.js';
 import type { ArtifactStore } from './artifacts.js';
 import type { RoomEventBus } from './events.js';
 import type { RoomHub } from './hub.js';
+import { resolvePersonalCapabilities } from './personal-capabilities.js';
 
 export const SETTING_KEY_SHARE_PUBLIC_BASE_URL = 'sharePublicBaseUrl';
 const RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -399,9 +400,20 @@ export class ShareService {
   listAvailableAgents(room: Room): string[] {
     const agents: string[] = [...room.participants];
     if (room.participants.includes('personal')) {
-      for (const custom of this.repos.customAgents.list()) {
-        if (custom.enabled && !agents.includes(custom.slug)) {
-          agents.push(custom.slug);
+      const defaultPersonaId = this.repos.settings.get('defaultPersonaId') ?? 'default-personal';
+      const persona =
+        this.repos.personas.getById(room.defaultPersonaId)
+        ?? this.repos.personas.getById(defaultPersonaId)
+        ?? this.repos.personas.list()[0];
+      const capabilities = resolvePersonalCapabilities({
+        workspacePath: room.workspacePath || undefined,
+        persona,
+        repos: this.repos,
+        includeFilesystemSkills: false,
+      });
+      for (const pluginAgent of capabilities.pluginAgents) {
+        if (pluginAgent.enabled && !agents.includes(pluginAgent.slug)) {
+          agents.push(pluginAgent.slug);
         }
       }
     }

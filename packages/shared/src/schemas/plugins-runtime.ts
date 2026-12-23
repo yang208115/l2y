@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AgentKindSchema, TaskStatusSchema } from './common.js';
 import {
-  CustomAgentSchema,
+  PluginAgentSchema,
   McpServerSchema,
   SkillSchema,
 } from './skills-mcp-agents.js';
@@ -282,7 +282,7 @@ export const PersonalCapabilitiesResponseSchema = z.object({
   workspacePath: z.string(),
   personaId: z.string().optional(),
   skills: z.array(SkillSchema),
-  customAgents: z.array(CustomAgentSchema).default([]),
+  pluginAgents: z.array(PluginAgentSchema).default([]),
   mcpServers: z.array(McpServerSchema).default([]),
   panels: z.array(ResolvedPluginPanelSchema).default([]),
   conflicts: z.array(PluginConflictSchema).default([]),

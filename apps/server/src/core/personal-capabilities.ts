@@ -1,6 +1,6 @@
 export {
   extractLeadingSlashSlug,
-  filterCustomAgentsByAllowlist,
+  filterPluginAgentsByAllowlist,
   filterServersByAllowlist,
   pluginToSkills,
 } from './personal-capabilities/allowlists-and-builders.js';

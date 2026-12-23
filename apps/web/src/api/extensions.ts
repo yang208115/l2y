@@ -3,11 +3,9 @@ import type {
   ApplyProfileMemoryPatchResult,
   CompileSyncPromptInput,
   CompileSyncPromptResult,
-  CreateCustomAgentInput,
   CreateMcpServerInput,
   CreateMemoryInput,
   CreateSkillInput,
-  CustomAgent,
   ImportMcpJsonInput,
   ImportProfileMemoryInput,
   ImportSkillInput,
@@ -34,7 +32,6 @@ import type {
   Skill,
   SkillScope,
   TogglePluginActivationInput,
-  UpdateCustomAgentInput,
   UpdateMcpServerInput,
   UpdateMemoryInput,
   UpdatePluginIngressInput,
@@ -464,34 +461,4 @@ export async function testMcpServer(id: string, workspacePath?: string): Promise
   return requestJson<McpServerTestResult>(`/api/mcp/${id}/test${qs}`, {
     method: 'POST',
   });
-}
-
-// --- Custom Agents ---
-
-export async function listCustomAgents(workspacePath?: string): Promise<CustomAgent[]> {
-  const qs = workspacePath?.trim()
-    ? `?workspacePath=${encodeURIComponent(workspacePath.trim())}`
-    : '';
-  const res = await requestJson<{ agents: CustomAgent[] }>(`/api/custom-agents${qs}`);
-  return res.agents;
-}
-
-export async function createCustomAgent(input: CreateCustomAgentInput): Promise<CustomAgent> {
-  const res = await requestJson<{ agent: CustomAgent }>('/api/custom-agents', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  return res.agent;
-}
-
-export async function updateCustomAgent(id: string, input: UpdateCustomAgentInput): Promise<CustomAgent> {
-  const res = await requestJson<{ agent: CustomAgent }>(`/api/custom-agents/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify(input),
-  });
-  return res.agent;
-}
-
-export async function deleteCustomAgent(id: string): Promise<void> {
-  await requestJson<{ ok: boolean }>(`/api/custom-agents/${id}`, { method: 'DELETE' });
 }

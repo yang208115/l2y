@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Persona } from '@l2y/shared';
-import { Bot, Brain, Check, ChevronDown, Plug, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { Brain, Check, ChevronDown, Plug, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Avatar } from './Avatar.js';
@@ -12,7 +12,6 @@ interface PersonaPickerProps {
   disabled?: boolean;
   onSelectPersona: (personaId: string) => Promise<void> | void;
   onOpenPersonas: () => void;
-  onOpenAgents?: () => void;
   onOpenSkills?: () => void;
   onOpenMcp?: () => void;
   onOpenMemory: () => void;
@@ -25,7 +24,6 @@ export function PersonaPicker({
   disabled,
   onSelectPersona,
   onOpenPersonas,
-  onOpenAgents,
   onOpenSkills,
   onOpenMcp,
   onOpenMemory,
@@ -147,19 +145,6 @@ export function PersonaPicker({
               <SlidersHorizontal size={12} />
               <span>人设</span>
             </button>
-            {onOpenAgents && (
-              <button
-                type="button"
-                className="h-7 gap-[5px] rounded-[7px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary"
-                onClick={() => {
-                  setOpen(false);
-                  onOpenAgents();
-                }}
-              >
-                <Bot size={12} />
-                <span>Agent</span>
-              </button>
-            )}
             {onOpenSkills && (
               <button
                 type="button"

@@ -114,7 +114,7 @@ test('pure chat enables only non-workspace tools when unbound, skips snapshots, 
   const second = repos.rooms.create({ title: '新对话' }, 'default-personal');
   hub.dispatchMessage(second.id, input);
   await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id) && !hub.isRoomBusy(second.id)));
-  assert.deepEqual(seenToolSets[0], ['ask_question', 'forget_memory', 'recall_memory', 'remember']);
+  assert.deepEqual(seenToolSets[0], ['ask_question', 'delegate_agent', 'forget_memory', 'recall_memory', 'remember']);
   assert.equal(snapshot.mock.callCount(), 0);
   assert.equal(repos.rooms.getById(room.id)?.title, 'First prompt with a very lon');
   assert.equal(repos.rooms.getById(second.id)?.title, repos.rooms.getById(room.id)?.title);

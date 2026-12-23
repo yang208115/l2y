@@ -1,4 +1,4 @@
-import type { CustomAgent, Persona, Skill } from '@l2y/shared';
+import type { Persona, Skill } from '@l2y/shared';
 import { jsonSchema, tool, type ToolSet } from 'ai';
 import type { ProfileMemoryService } from '../../core/profile-memory.js';
 import type { ArtifactRepo, MemoryRepo, PluginRepo } from '../../db/repos.js';
@@ -11,7 +11,11 @@ import {
 import type { SiwcAuthManager } from '../../siwc/index.js';
 import { executeToolWithApproval, TOOL_REGISTRY, type ToolExecContext } from '../../tools/registry.js';
 import type { AdapterRunContext } from '../types.js';
-import { CODEX_SUBSCRIPTION_TOOLS, MCP_ARTIFACT_THRESHOLD_BYTES } from './model-and-persona.js';
+import {
+  CODEX_SUBSCRIPTION_TOOLS,
+  MCP_ARTIFACT_THRESHOLD_BYTES,
+  SUBAGENT_FORBIDDEN_TOOLS,
+} from './model-and-persona.js';
 
 export interface BuildToolsParams {
   ctx: AdapterRunContext;
@@ -22,10 +26,10 @@ export interface BuildToolsParams {
   siwc?: SiwcAuthManager;
   artifactsRepo?: ArtifactRepo;
   availableSkills: readonly Skill[];
-  availableCustomAgents: readonly CustomAgent[];
   mcpTools: readonly ResolvedMcpTool[];
   mcpManager: McpManager | undefined;
   isSubAgent: boolean;
+  subagentLabel?: string;
   onMutation: () => void;
   delegateAgent?: ToolExecContext['delegateAgent'];
 }
@@ -40,13 +44,14 @@ export function buildPersonalTools(params: BuildToolsParams): ToolSet | undefine
     siwc,
     artifactsRepo,
     availableSkills,
-    availableCustomAgents,
     mcpTools,
     mcpManager,
     isSubAgent,
+    subagentLabel,
     onMutation,
     delegateAgent,
   } = params;
+  const approvalPrefix = subagentLabel ? `[子智能体: ${subagentLabel}] ` : '';
   const tools: ToolSet = {};
   const { task, signal } = ctx;
   const hasWorkspace = Boolean(task.workspacePath?.trim());
@@ -66,10 +71,10 @@ export function buildPersonalTools(params: BuildToolsParams): ToolSet | undefine
       continue;
     }
     if (definition.name === 'use_skill' && availableSkills.length === 0) continue;
-    if (definition.name === 'delegate_agent' && (isSubAgent || availableCustomAgents.length === 0 || !delegateAgent)) {
+    if (isSubAgent && SUBAGENT_FORBIDDEN_TOOLS.has(definition.name)) continue;
+    if (definition.name === 'delegate_agent' && (isSubAgent || !delegateAgent)) {
       continue;
     }
-    if (isSubAgent && definition.name === 'ask_question') continue;
 
     tools[definition.name] = tool({
       description: definition.description,
@@ -143,7 +148,7 @@ export function buildPersonalTools(params: BuildToolsParams): ToolSet | undefine
               taskId: task.id,
               agent: task.agent,
               toolName,
-              description,
+              description: `${approvalPrefix}${description}`,
               payload,
             });
             signal.throwIfAborted();
@@ -176,7 +181,7 @@ export function buildPersonalTools(params: BuildToolsParams): ToolSet | undefine
               taskId: task.id,
               agent: task.agent,
               toolName: resolved.exposedName,
-              description: `MCP(${resolved.server.name}) · ${resolved.tool.name}`,
+              description: `${approvalPrefix}MCP(${resolved.server.name}) · ${resolved.tool.name}`,
               payload: {
                 server: resolved.server.slug,
                 tool: resolved.tool.name,

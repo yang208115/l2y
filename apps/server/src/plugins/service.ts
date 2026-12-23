@@ -25,7 +25,6 @@ import {
 import {
   maskPluginRuntimeConfig,
   mergePluginRuntimeConfig,
-  type CustomAgentRepo,
   type McpServerRepo,
   type PluginRepo,
   type RawPluginActivationGrants,
@@ -45,7 +44,6 @@ import type { PluginRuntimeManager } from './runtime-manager.js';
 export interface PluginServiceOptions {
   plugins: PluginRepo;
   skills: SkillRepo;
-  customAgents?: CustomAgentRepo;
   mcpServers?: McpServerRepo;
   mcpManager?: McpManager;
   rooms?: RoomRepo;
@@ -80,7 +78,6 @@ export class PluginService {
       enabledOnly: false,
     });
     const fsSkills = discoverFilesystemSkills(this.options.dataDir, normalizedWs);
-    const dbAgents = this.options.customAgents?.list({ enabledOnly: false }) ?? [];
     const dbMcpServers = this.options.mcpServers?.list({ enabledOnly: false }) ?? [];
     const otherActive = this.options.plugins
       .listForWorkspace(normalizedWs)
@@ -122,7 +119,6 @@ export class PluginService {
       pluginPanels: params.pluginPanels,
       dbSkills,
       fsSkills,
-      dbAgents,
       dbMcpServers,
       otherActivePluginSkills,
       otherActivePluginAgents,
@@ -300,7 +296,6 @@ export class PluginService {
       repos: {
         skills: this.options.skills,
         plugins: this.options.plugins,
-        customAgents: this.options.customAgents,
         mcpServers: this.options.mcpServers,
       },
       dataDir: this.options.dataDir,
@@ -554,7 +549,6 @@ export class PluginService {
       repos: {
         skills: this.options.skills,
         plugins: this.options.plugins,
-        customAgents: this.options.customAgents,
         mcpServers: this.options.mcpServers,
       },
       dataDir: this.options.dataDir,

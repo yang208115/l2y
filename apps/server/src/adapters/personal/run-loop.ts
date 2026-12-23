@@ -16,7 +16,7 @@ import {
 import { estimateTokens } from '../../core/context-analysis.js';
 import { extractLeadingSlashSlug, resolvePersonalCapabilities } from '../../core/personal-capabilities.js';
 import type { McpManager } from '../../mcp/manager.js';
-import { runPluginAgentLoop } from '../../plugins/agent-runner.js';
+import { AsyncSemaphore, runPluginAgentLoop } from '../../plugins/agent-runner.js';
 import { extractSlashSkillInvocation } from '../../skills/loader.js';
 import { captureChanges } from '../process.js';
 import { buildPersonalInstructionSections, buildPersonalModelMessages } from '../prompt-builder.js';
@@ -24,12 +24,13 @@ import type { AdapterRunContext } from '../types.js';
 import { buildStaticContextItems, createRuntimeSnapshotRecorder } from './context-snapshot.js';
 import {
   agentLoopAbortError,
+  DEFAULT_SUBAGENT_CONCURRENCY,
   getPersonalRetryLimits,
   type PersonalAgentOptions,
   resolveEffectivePersona,
   resolveModelForPersona,
 } from './model-and-persona.js';
-import { runCustomSubAgent } from './subagent-and-btw.js';
+import { runSubAgent } from './subagent-and-btw.js';
 import { buildPersonalTools } from './tool-builder.js';
 
 export async function runPersonalTask(params: {
@@ -39,21 +40,20 @@ export async function runPersonalTask(params: {
   ctx: AdapterRunContext;
 }): Promise<void> {
   const { options, mcpManager, activeSteerings, ctx } = params;
-  const { signal, emit, persona, customAgent } = ctx;
+  const { signal, emit, persona, pluginAgent } = ctx;
   if (signal.aborted) return;
 
-  const effectivePersona = resolveEffectivePersona(persona, customAgent);
-  const model = await resolveModelForPersona(options, effectivePersona, signal, customAgent);
+  const effectivePersona = resolveEffectivePersona(persona, pluginAgent);
+  const model = await resolveModelForPersona(options, effectivePersona, signal, pluginAgent);
 
   const contextMemories = options.memories?.listForContext(ctx.task.workspacePath, 20) ?? [];
   const capabilities = resolvePersonalCapabilities({
     workspacePath: ctx.task.workspacePath,
     persona: effectivePersona,
-    customAgent,
+    pluginAgent,
     repos: {
       skills: options.skills,
       plugins: options.plugins,
-      customAgents: options.customAgents,
       mcpServers: options.mcpServers,
     },
     dataDir: options.dataDir,
@@ -74,7 +74,11 @@ export async function runPersonalTask(params: {
   }
   const activatedSkills = slashActivation ? [slashActivation.skill] : [];
 
-  const availableCustomAgents = capabilities.customAgents;
+  const availablePluginAgents = capabilities.pluginAgents;
+  const subagentDelegationEnabled = Boolean(
+    !pluginAgent
+    && (!effectivePersona || effectivePersona.enabledTools.includes('delegate_agent')),
+  );
 
   const { tools: mcpTools, summaries: mcpSummaries } = await mcpManager.collectTools(
     capabilities.mcpServers,
@@ -84,7 +88,7 @@ export async function runPersonalTask(params: {
     },
   );
 
-  const profileCore = !customAgent && options.profileMemory
+  const profileCore = !pluginAgent && options.profileMemory
     ? options.profileMemory.getCoreProfile()
     : '';
 
@@ -92,7 +96,8 @@ export async function runPersonalTask(params: {
     profileCore,
     skills: availableSkills,
     activatedSkills,
-    customAgents: availableCustomAgents,
+    pluginAgents: availablePluginAgents,
+    subagentDelegationEnabled,
     mcpSummaries,
   });
   const instructions = [
@@ -102,7 +107,7 @@ export async function runPersonalTask(params: {
     instructionSections.memories,
     instructionSections.skillsCatalog,
     instructionSections.activatedSkills,
-    instructionSections.customAgents,
+    instructionSections.subagents,
     instructionSections.mcpSummaries,
   ]
     .filter(Boolean)
@@ -121,7 +126,7 @@ export async function runPersonalTask(params: {
   let routedCapsuleIds: string[] = [];
   let routedMethod: CapsuleRouteResult['method'] = 'none';
   let relevantMemoryBlock = '';
-  if (!customAgent && options.profileMemory) {
+  if (!pluginAgent && options.profileMemory) {
     const capsules = options.profileMemory.getCapsules();
     if (capsules.length > 0) {
       const recentContext = ctx.history
@@ -178,7 +183,7 @@ export async function runPersonalTask(params: {
     emit({ type: 'usage_updated', usage: normalized });
   };
   const isSiwc = effectivePersona?.provider === 'chatgpt-oauth';
-  const promptCacheKey = customAgent ? undefined : ctx.task.roomId;
+  const promptCacheKey = pluginAgent ? undefined : ctx.task.roomId;
   const openAiCacheOptions = isSiwc
     ? {
         store: false,
@@ -194,6 +199,9 @@ export async function runPersonalTask(params: {
   // The SDK turns rejected tool calls into tool-error parts. Preserve an aborted delegation for the Hub.
   let delegatedAbort: Error | undefined;
   let askedQuestion = false;
+  const subagentSemaphore = new AsyncSemaphore(
+    Math.max(1, options.maxConcurrentSubagents ?? DEFAULT_SUBAGENT_CONCURRENCY),
+  );
   const tools = buildPersonalTools({
     ctx: {
       ...ctx,
@@ -206,26 +214,29 @@ export async function runPersonalTask(params: {
     },
     effectivePersona,
     memories: options.memories,
-    profileMemory: customAgent ? undefined : options.profileMemory,
+    profileMemory: pluginAgent ? undefined : options.profileMemory,
     plugins: options.plugins,
     siwc: options.siwc,
     artifactsRepo: options.artifactsRepo,
     availableSkills,
-    availableCustomAgents,
     mcpTools,
     mcpManager,
-    isSubAgent: Boolean(customAgent),
+    isSubAgent: Boolean(pluginAgent),
     onMutation: () => {
       mutated = true;
     },
-    delegateAgent: availableCustomAgents.length > 0
+    delegateAgent: !pluginAgent
       ? (input, toolCtx) =>
-          runCustomSubAgent({
+          runSubAgent({
             options,
             mcpManager,
             parentCtx: ctx,
             parentToolCtx: toolCtx,
-            availableAgents: availableCustomAgents,
+            parentSkills: availableSkills,
+            parentMcpTools: mcpTools,
+            availablePluginAgents,
+            semaphore: subagentSemaphore,
+            depth: 0,
             input,
             onAbort: (error) => {
               delegatedAbort ??= error;
@@ -252,12 +263,12 @@ export async function runPersonalTask(params: {
   const l0MemoryTokens = estimateTokens(instructionSections.profileCore);
   const l1MemoryTokens = estimateTokens(relevantMemoryBlock);
 
-  const staticContextItems = !customAgent && options.onContextSnapshot
+  const staticContextItems = !pluginAgent && options.onContextSnapshot
     ? buildStaticContextItems({
         instructionSections,
         tools,
         availableSkills,
-        availableCustomAgents,
+        availablePluginAgents,
         contextMemories,
         mcpTools,
         routedCapsuleIds,
@@ -269,7 +280,7 @@ export async function runPersonalTask(params: {
 
   const recordRuntimeSnapshot = createRuntimeSnapshotRecorder({
     ctx,
-    customAgent,
+    pluginAgent,
     effectivePersona,
     l1MemoryTokens,
     staticContextItems,
@@ -280,12 +291,13 @@ export async function runPersonalTask(params: {
     ...(relevantMemoryBlock ? { relevantMemoryBlock } : {}),
   });
   const retryLimits = getPersonalRetryLimits(options);
-  const extraStopConditions = customAgent ? undefined : [hasToolCall('ask_question')];
-  if (availableCustomAgents.length > 0) extraStopConditions?.push(() => Boolean(delegatedAbort));
+  const extraStopConditions = pluginAgent
+    ? undefined
+    : [hasToolCall('ask_question'), () => Boolean(delegatedAbort)];
   let loopResult: Awaited<ReturnType<typeof runAgentLoop>>;
 
   try {
-    const runLoop = customAgent?.source === 'plugin' ? runPluginAgentLoop : runAgentLoop;
+    const runLoop = pluginAgent ? runPluginAgentLoop : runAgentLoop;
     loopResult = await runLoop({
       model,
       instructions: instructions || undefined,
@@ -298,7 +310,7 @@ export async function runPersonalTask(params: {
       extraStopConditions,
       canRetry: () => !askedQuestion && !delegatedAbort,
       streamText: options.streamText,
-      ...(customAgent?.source === 'plugin' && options.pluginAgentTimeoutMs !== undefined
+      ...(pluginAgent && options.pluginAgentTimeoutMs !== undefined
         ? { timeoutMs: options.pluginAgentTimeoutMs }
         : {}),
       generation: {
@@ -397,6 +409,8 @@ export async function runPersonalTask(params: {
   }
   if (signal.aborted) return;
   if (delegatedAbort) throw delegatedAbort;
-  if (loopResult.aborted) throw agentLoopAbortError(customAgent);
+  if (loopResult.aborted) {
+    throw agentLoopAbortError(pluginAgent ? { kind: 'plugin', slug: pluginAgent.slug } : undefined);
+  }
   emit({ type: 'completed', finalText: loopResult.text });
 }

@@ -79,17 +79,17 @@ async function runTaskOp(
       ?? hub.repos.personas.getById(defaultPersonaId)
       ?? hub.repos.personas.list()[0])
     : undefined;
-  const customAgent = task.customAgentId
+  const pluginAgent = task.customAgentId
     ? resolvePersonalCapabilities({
         workspacePath: room?.workspacePath || task.workspacePath || undefined,
         persona,
         repos: hub.repos,
         dataDir: hub.dataDir,
-      }).customAgents.find((a) => a.id === task.customAgentId)
+      }).pluginAgents.find((a) => a.id === task.customAgentId)
     : undefined;
-  if (task.customAgentId && !customAgent) {
+  if (task.customAgentId && !pluginAgent) {
     throw new Error(
-      `Custom agent not found, disabled, or not authorized for this workspace/persona: ${task.customAgentId}`,
+      `Plugin agent not found, disabled, or not authorized for this workspace/persona: ${task.customAgentId}`,
     );
   }
   const resolvedHandoff = resolveHandoffContext(hub, task);
@@ -141,7 +141,7 @@ async function runTaskOp(
 
   const senderDisplayName =
     task.agent === 'personal'
-      ? (customAgent?.name || persona?.name || 'Personal Agent')
+      ? (pluginAgent?.name || persona?.name || 'Personal Agent')
       : task.agent;
 
   const taskMessageIds: string[] = [];
@@ -157,11 +157,7 @@ async function runTaskOp(
   const adapter = hub.adapters.get(task.agent);
   const initialModel =
     task.agent === 'personal'
-      ? (customAgent?.model
-          ? { model: customAgent.model, provider: customAgent.provider ?? persona?.provider }
-          : persona
-            ? { model: persona.model, provider: persona.provider }
-            : undefined)
+      ? (persona ? { model: persona.model, provider: persona.provider } : undefined)
       : adapter.resolveActiveModel?.(normalizedWorkspace);
   const telemetryTracker = new TaskTelemetryTracker({
     model: initialModel?.model,
@@ -180,7 +176,7 @@ async function runTaskOp(
     hub,
     task,
     room,
-    customAgent,
+    pluginAgent,
     senderDisplayName,
     normalizedWorkspace,
     handoffDepth,
@@ -204,12 +200,12 @@ async function runTaskOp(
     runCtx = {
       task,
       persona,
-      customAgent,
+      pluginAgent,
       history,
       ...(historyOverflowRefs ? { historyOverflowRefs } : {}),
       triggerMessageId: runOptions.triggerMessageId,
       handoff: resolvedHandoff,
-      collaboration: customAgent?.allowAutoHandoff === false ? undefined : collaboration,
+      collaboration: pluginAgent?.allowAutoHandoff === false ? undefined : collaboration,
       inputArtifacts,
       artifacts: hub.artifacts,
       hookToken: crypto.randomBytes(24).toString('hex'),

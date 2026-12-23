@@ -299,12 +299,13 @@ test('ask_question suppresses retry on subsequent disconnect and RoomHub skips a
   }
 });
 
-for (const { delegated, plugin } of [
-  { delegated: false, plugin: true },
-  { delegated: true, plugin: true },
-  { delegated: true, plugin: false },
+for (const { delegated, plugin, timeout } of [
+  { delegated: false, plugin: true, timeout: true },
+  { delegated: true, plugin: true, timeout: true },
+  { delegated: true, plugin: false, timeout: false },
+  { delegated: true, plugin: false, timeout: true },
 ]) {
-  const scenario = `${delegated ? 'delegated' : 'main'} ${plugin ? 'plugin timeout' : 'SDK abort'}`;
+  const scenario = `${delegated ? 'delegated' : 'main'} ${plugin ? 'plugin timeout' : timeout ? 'ephemeral timeout' : 'ephemeral SDK abort'}`;
   test(`${scenario} rejects the personal turn without completing`, { timeout: 5000 }, async (t) => {
     const { ctx, events, workspacePath } = setup(t, ['delegate_agent']);
     const db = initDatabase({
@@ -312,25 +313,66 @@ for (const { delegated, plugin } of [
       host: '127.0.0.1', port: 4321, defaultModel: 'test', defaultProvider: 'openai',
     });
     t.after(() => db.close());
-    const { customAgents } = createRepositories(db);
-    const agent = customAgents.create({
-      slug: 'reviewer', name: 'Reviewer', systemPrompt: 'Review carefully.', enabledTools: [],
-    });
-    if (plugin) agent.source = 'plugin';
-    t.mock.method(customAgents, 'list', () => [agent]);
-    if (!delegated) ctx.customAgent = agent;
+    const { plugins, skills } = createRepositories(db);
+    let pluginAgentSlug: string | undefined;
+    if (plugin) {
+      const pluginDir = path.join(workspacePath, 'timeout-plugin');
+      fs.mkdirSync(path.join(pluginDir, 'agents'), { recursive: true });
+      fs.writeFileSync(path.join(pluginDir, 'agents', 'reviewer.md'), 'Review carefully.');
+      fs.writeFileSync(
+        path.join(pluginDir, 'plugin.json'),
+        JSON.stringify({
+          apiVersion: 1,
+          id: 'tp',
+          name: 'Timeout Plugin',
+          version: '0.1.0',
+          contributes: {
+            agents: [{ id: 'reviewer', name: 'Reviewer', promptPath: 'agents/reviewer.md', allowedTools: [] }],
+          },
+        }),
+      );
+      const { PluginService } = await import('../plugins/service.js');
+      const pluginService = new PluginService({ plugins, skills, dataDir: workspacePath });
+      const preview = pluginService.preview({ sourceDir: pluginDir, workspacePath });
+      await pluginService.installOrUpdate({ sourceDir: pluginDir, expectedDigest: preview.digest });
+      await pluginService.setActivation('tp', { workspacePath, enabled: true });
+      pluginAgentSlug = 'tp-reviewer';
+      if (!delegated) {
+        ctx.pluginAgent = {
+          id: 'plugin:tp:agent:reviewer',
+          slug: pluginAgentSlug,
+          name: 'Reviewer',
+          description: '',
+          systemPrompt: 'Review carefully.',
+          enabledTools: [],
+          enabled: true,
+          source: 'plugin',
+          pluginId: 'tp',
+          createdAt: 1,
+          updatedAt: 1,
+        };
+      }
+    }
 
-    const parent = toolModel('delegate_agent', { agent: agent.slug, task: 'review' });
+    const parent = toolModel(
+      'delegate_agent',
+      pluginAgentSlug
+        ? { agent: pluginAgentSlug, task: 'review' }
+        : { role: 'Reviewer', task: 'review', tools: [] },
+    );
     const adapter = new PersonalAgentAdapter({
-      customAgents,
+      plugins,
+      skills,
+      dataDir: workspacePath,
       pluginAgentTimeoutMs: 50,
+      subagentTimeoutMs: 50,
       resolveModel: (persona) => persona?.id === ctx.persona?.id ? parent : new MockLanguageModelV4(),
       streamText: (opts) => {
         // The SDK converts a rejected delegate_agent call into a tool-error part.
         if (opts.model === parent) return streamText(opts);
         return { fullStream: (async function* () {
           yield { type: 'text-delta', id: 'm', text: 'partial' } as const;
-          if (plugin) {
+          if (timeout) {
             const signal = opts.abortSignal!;
             if (!signal.aborted) {
               await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
@@ -342,7 +384,7 @@ for (const { delegated, plugin } of [
       },
     });
 
-    await assert.rejects(adapter.run(ctx), plugin ? /timed out/i : /aborted/i);
+    await assert.rejects(adapter.run(ctx), timeout ? /timed out/i : /aborted/i);
     assert.equal(ctx.signal.aborted, false);
     assert.ok(!events.some((event) => event.type === 'completed'));
     if (delegated) {

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  CustomAgentSlugSchema,
+  PluginAgentSlugSchema,
   McpServerSlugSchema,
   PluginManifestSchema,
   SkillSlugSchema,
@@ -287,7 +287,7 @@ export function loadLocalPluginDirectory(rawSourceDir: string): LoadedLocalPlugi
       throw new PluginValidationError(400, `插件文件数量超过上限（最多 ${MAX_PLUGIN_FILES} 个文件）。`);
     }
     const slug = `${manifest.id}-${contrib.id}`;
-    const slugCheck = CustomAgentSlugSchema.safeParse(slug);
+    const slugCheck = PluginAgentSlugSchema.safeParse(slug);
     if (!slugCheck.success) {
       throw new PluginValidationError(
         400,

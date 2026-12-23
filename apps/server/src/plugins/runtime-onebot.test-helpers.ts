@@ -127,7 +127,6 @@ export function createRuntimeHarness(
   const pluginService = new PluginService({
     plugins: repos.plugins,
     skills: repos.skills,
-    customAgents: repos.customAgents,
     mcpServers: repos.mcpServers,
     runtimeManager,
     dataDir,

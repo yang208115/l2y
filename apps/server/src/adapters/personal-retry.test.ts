@@ -389,28 +389,8 @@ test('aborting during retry backoff exits cleanly without launching another stre
   assert.equal(attempts, 1);
 });
 
-test('custom subagent (delegate_agent) automatically retries mid-stream socket drops and continues seamlessly', async (t) => {
-  const db = initDatabase({
-    dataDir: os.tmpdir(),
-    artifactsDir: os.tmpdir(),
-    dbPath: ':memory:',
-    host: '127.0.0.1',
-    port: 4321,
-    defaultModel: 'test',
-    defaultProvider: 'openai',
-  });
-  t.after(() => db.close());
-  const repos = createRepositories(db);
-  const subAgent = repos.customAgents.create({
-    slug: 'helper',
-    name: 'Helper',
-    description: 'Helps',
-    systemPrompt: 'Help concisely.',
-    enabledTools: [],
-  });
-
+test('ephemeral subagent (delegate_agent) automatically retries mid-stream socket drops and continues seamlessly', async (t) => {
   const { ctx, events } = setup(t, ['delegate_agent']);
-  ctx.persona!.enabledAgentIds = [subAgent.id];
 
   const parentModel = new MockLanguageModelV4({
     doStream: [
@@ -420,7 +400,7 @@ test('custom subagent (delegate_agent) automatically retries mid-stream socket d
             type: 'tool-call',
             toolName: 'delegate_agent',
             toolCallId: 'del-retry-1',
-            input: JSON.stringify({ agent: 'helper', task: 'summarize' }),
+            input: JSON.stringify({ role: 'Helper', task: 'summarize', tools: [] }),
           },
           {
             type: 'finish',
@@ -497,10 +477,9 @@ test('custom subagent (delegate_agent) automatically retries mid-stream socket d
   });
 
   await new PersonalAgentAdapter({
-    customAgents: repos.customAgents,
     retryBaseDelayMs: 0,
     resolveModel: (selected) =>
-      selected?.id === `custom:${subAgent.id}` ? subModel : parentModel,
+      selected?.id?.startsWith('subagent:') ? subModel : parentModel,
   }).run(ctx);
 
   assert.equal(subCalls, 2);

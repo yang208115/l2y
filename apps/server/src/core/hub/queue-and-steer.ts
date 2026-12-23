@@ -18,7 +18,7 @@ import {
   getActiveTaskId,
   isRoomBusyOp,
   resolveAndValidateTarget,
-  resolveCustomAgentTargetOp,
+  resolvePluginAgentTargetOp,
   resolvePluginSkillRefsForPrompt,
   resolveRoomInputArtifacts,
   type HubContext,
@@ -72,13 +72,13 @@ export function enqueueMessageOp(
 
   const pluginRefs =
     resolved.targetAgent === 'personal'
-      ? resolvePluginSkillRefsForPrompt(hub, room, content, resolved.customAgent)
+      ? resolvePluginSkillRefsForPrompt(hub, room, content, resolved.pluginAgent)
       : [];
   const queuedMessage = hub.repos.queuedMessages.create({
     roomId,
     content,
     targetAgent: resolved.targetAgent,
-    customAgentId: resolved.customAgent?.id,
+    customAgentId: resolved.pluginAgent?.id,
     inputArtifactIds: input.inputArtifactIds,
     pluginRefs,
   });
@@ -116,7 +116,7 @@ export function updateQueuedMessageOp(
     ? (nextBuiltInMatch[1].toLowerCase() as AgentKind)
     : undefined;
   const nextCustomFromText = !nextBuiltInPrefix
-    ? resolveCustomAgentTargetOp(hub, nextContent, undefined, undefined, room)
+    ? resolvePluginAgentTargetOp(hub, nextContent, undefined, undefined, room)
     : undefined;
 
   let candidateCustomId: string | undefined;
@@ -158,12 +158,12 @@ export function updateQueuedMessageOp(
 
   const pluginRefs =
     resolved.targetAgent === 'personal'
-      ? resolvePluginSkillRefsForPrompt(hub, room, nextContent, resolved.customAgent)
+      ? resolvePluginSkillRefsForPrompt(hub, room, nextContent, resolved.pluginAgent)
       : [];
   const updated = hub.repos.queuedMessages.update(queuedId, {
     content: nextContent,
     targetAgent: resolved.targetAgent,
-    customAgentId: resolved.customAgent?.id ?? null,
+    customAgentId: resolved.pluginAgent?.id ?? null,
     inputArtifactIds: nextArtifactIds,
     pluginRefs,
   });
@@ -229,7 +229,7 @@ export async function sendQueuedMessageNowOp(
       if (activeHandle.closing) throw new Error('当前任务正在结束，消息仍在队列中。');
       const sameAgent =
         activeHandle.ctx.task.agent === resolvedInitial.targetAgent
-        && (activeHandle.ctx.task.customAgentId ?? '') === (resolvedInitial.customAgent?.id ?? '');
+        && (activeHandle.ctx.task.customAgentId ?? '') === (resolvedInitial.pluginAgent?.id ?? '');
       const adapter = hub.adapters.get(activeHandle.ctx.task.agent);
 
       if (sameAgent && typeof adapter.steer === 'function') {
@@ -383,7 +383,7 @@ export function dispatchQueuedRowNowOp(
     const capabilities = resolvePersonalCapabilities({
       workspacePath: freshRoom.workspacePath || undefined,
       persona,
-      customAgent: resolved.customAgent,
+      pluginAgent: resolved.pluginAgent,
       repos: hub.repos,
       dataDir: hub.dataDir,
     });
@@ -403,7 +403,7 @@ export function dispatchQueuedRowNowOp(
     return dispatchMessageOp(hub, roomId, {
       content: fresh.item.content,
       targetAgent: resolved.targetAgent,
-      customAgentId: resolved.customAgent?.id,
+      customAgentId: resolved.pluginAgent?.id,
       inputArtifactIds: fresh.item.inputArtifactIds,
     });
   } catch (error) {
@@ -434,7 +434,7 @@ export function dispatchDeferredSteerOp(
     hub.repos.tasks.clearDeferredSteer(roomId, steer.id);
     throw error;
   }
-  const { targetAgent, customAgent } = resolvedTarget;
+  const { targetAgent, pluginAgent } = resolvedTarget;
   if (isRoomBusyOp(hub, roomId)) {
     throw new Error('This session already has an active task. Wait for it to finish or stop it first.');
   }
@@ -461,7 +461,7 @@ export function dispatchDeferredSteerOp(
       id: taskId,
       roomId,
       agent: targetAgent,
-      customAgentId: customAgent?.id,
+      customAgentId: pluginAgent?.id,
       workspacePath: normalizedWorkspace,
       prompt: taskPrompt,
       inputArtifactIds: userMessage.artifactIds,

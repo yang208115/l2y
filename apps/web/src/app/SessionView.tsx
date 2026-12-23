@@ -6,8 +6,8 @@ import {
   type AgyUsageSnapshot,
   type ApprovalMode,
   type CodexCapabilities,
-  type CustomAgent,
   type Persona,
+  type PluginAgent,
   type ReasoningEffort,
   type ResolvedPluginPanel,
   type Room,
@@ -44,7 +44,7 @@ export interface SessionProps {
   personas: Persona[];
   defaultPersonaId: string;
   skills: Skill[];
-  customAgents: CustomAgent[];
+  pluginAgents: PluginAgent[];
   pluginPanels: ResolvedPluginPanel[];
   extensionsRefreshSeq: number;
   selectedAgent: AgentKind;
@@ -103,7 +103,7 @@ export function SessionView({
   personas,
   defaultPersonaId,
   skills,
-  customAgents,
+  pluginAgents,
   pluginPanels,
   extensionsRefreshSeq,
   selectedAgent,
@@ -355,7 +355,7 @@ export function SessionView({
             personas={personas}
             defaultPersonaId={defaultPersonaId}
             skills={skills}
-            customAgents={customAgents}
+            pluginAgents={pluginAgents}
             selectedAgent={effectiveSelectedAgent}
             onSelectAgent={onSelectAgent}
             onSelectPersona={onSelectPersona}
@@ -378,7 +378,6 @@ export function SessionView({
             contextRefreshSeq={usageUpdateSeq + messages.length + extensionsRefreshSeq}
             statsRefreshSeq={usageUpdateSeq + taskUpdateSeq + messages.length}
             liveSpeed={liveSpeed}
-            onOpenAgents={() => onSettings('Agents')}
             onOpenSkills={() => onSettings('Skills')}
             onOpenMcp={() => onSettings('MCP')}
             onOpenMemory={() => onSettings('Memory')}

@@ -4,7 +4,6 @@ import {
   DEFAULT_PERSONAL_TOOLS,
   MAX_PERSONAL_MAX_STEPS,
   MIN_PERSONAL_MAX_STEPS,
-  type CustomAgent,
   type McpServer,
   type Persona,
   type ProviderKind,
@@ -21,8 +20,8 @@ import {
   getCachedSiwcStatus,
   getPersonalModels,
   getSiwcStatus,
-  listCustomAgents,
   listMcpServers,
+  listPlugins,
   listSiwcModels,
   listSkills,
   updatePersona,
@@ -86,7 +85,9 @@ export function PersonaEditor({
   );
   const [availableSkills, setAvailableSkills] = useState<Skill[]>([]);
   const [availableMcpServers, setAvailableMcpServers] = useState<McpServer[]>([]);
-  const [availableCustomAgents, setAvailableCustomAgents] = useState<CustomAgent[]>([]);
+  const [availablePluginAgents, setAvailablePluginAgents] = useState<
+    Array<{ id: string; slug: string; name: string; enabled: boolean }>
+  >([]);
   const [useHereDraft, setUseHereDraft] = useState(Boolean(currentId));
   const [makeDefaultDraft, setMakeDefaultDraft] = useState(!currentId || selected === defaultId);
 
@@ -215,12 +216,20 @@ export function PersonaEditor({
     void Promise.all([
       listSkills({ workspacePath: workspacePath || undefined }).catch(() => []),
       listMcpServers().catch(() => []),
-      listCustomAgents().catch(() => []),
-    ]).then(([skillList, mcpList, agentList]) => {
+      listPlugins(workspacePath || undefined).catch(() => null),
+    ]).then(([skillList, mcpList, pluginRes]) => {
       if (cancelled) return;
       setAvailableSkills(skillList);
       setAvailableMcpServers(mcpList);
-      setAvailableCustomAgents(agentList);
+      const agents = (pluginRes?.plugins ?? []).flatMap((plugin) =>
+        plugin.agents.map((agent) => ({
+          id: agent.id,
+          slug: agent.slug,
+          name: agent.name,
+          enabled: Boolean(plugin.activatedInWorkspace),
+        })),
+      );
+      setAvailablePluginAgents(agents);
     });
     return () => {
       cancelled = true;
@@ -566,7 +575,7 @@ export function PersonaEditor({
           onChangeAllMcpAllowed={setAllMcpAllowed}
           enabledMcpDraft={enabledMcpDraft}
           onToggleMcp={(id) => toggleScopeItem(enabledMcpDraft, setEnabledMcpDraft, id)}
-          availableCustomAgents={availableCustomAgents}
+          availablePluginAgents={availablePluginAgents}
           allAgentsAllowed={allAgentsAllowed}
           onChangeAllAgentsAllowed={setAllAgentsAllowed}
           enabledAgentsDraft={enabledAgentsDraft}

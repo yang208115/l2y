@@ -228,15 +228,6 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     kind: 'jump',
   },
   {
-    id: 'agents-manage',
-    tab: 'Agents',
-    categoryLabel: '自定义 Agent',
-    title: '自定义 Agent 管理',
-    description: '创建可通过 @slug 召唤或由主助手 delegate_agent 委派的子智能体',
-    keywords: ['自定义', 'agent', '子智能体', '委派', 'slug', 'delegate'],
-    kind: 'jump',
-  },
-  {
     id: 'collab-handoffs',
     tab: 'Collaborators',
     categoryLabel: '协作者',

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  CustomAgentSlugSchema,
+  PluginAgentSlugSchema,
   McpServerSlugSchema,
   McpTransportSchema,
   SkillSlugSchema,
@@ -293,7 +293,7 @@ export const PluginManifestSchema = z
     });
     manifest.contributes.agents.forEach((agent, idx) => {
       const combined = `${manifest.id}-${agent.id}`;
-      const parsed = CustomAgentSlugSchema.safeParse(combined);
+      const parsed = PluginAgentSlugSchema.safeParse(combined);
       if (!parsed.success) {
         ctx.addIssue({
           code: 'custom',
@@ -349,7 +349,7 @@ export const PluginSkillSnapshotSchema = z.object({
 export const PluginAgentSnapshotSchema = z.object({
   id: z.string().min(1),
   agentId: PluginSkillIdSchema,
-  slug: CustomAgentSlugSchema,
+  slug: PluginAgentSlugSchema,
   relativePath: z.string().min(1),
   name: z.string().min(1).max(80),
   description: z.string().max(400).default(''),

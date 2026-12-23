@@ -36,7 +36,7 @@ export function MessageComposer({
   personas,
   defaultPersonaId,
   skills = [],
-  customAgents = [],
+  pluginAgents = [],
   selectedAgent,
   onSelectAgent,
   onSelectPersona,
@@ -65,7 +65,6 @@ export function MessageComposer({
   contextRefreshSeq = 0,
   statsRefreshSeq,
   liveSpeed = null,
-  onOpenAgents,
   onOpenSkills,
   onOpenMcp,
   onOpenMemory,
@@ -113,16 +112,16 @@ export function MessageComposer({
   const bound = Boolean(workspacePath);
   const stashKey = 'l2y.draft.' + (room?.id ?? (workspacePath ? `ws:${workspacePath}` : 'new'));
   const enabledSkills = skills.filter((s) => s.enabled);
-  const enabledCustomAgents = customAgents.filter((a) => a.enabled);
+  const enabledPluginAgents = pluginAgents.filter((a) => a.enabled);
   const builtInMention = /^@(codex|agy|personal)\b/i.exec(content.trim())?.[1].toLowerCase() as
     | AgentKind
     | undefined;
-  const customMentionMatch = !builtInMention ? /^@([a-z0-9][a-z0-9_-]*)\b/i.exec(content.trim()) : null;
-  const activeCustomMention = customMentionMatch
-    ? enabledCustomAgents.find((a) => a.slug.toLowerCase() === customMentionMatch[1].toLowerCase())
+  const pluginMentionMatch = !builtInMention ? /^@([a-z0-9][a-z0-9_-]*)\b/i.exec(content.trim()) : null;
+  const activePluginMention = pluginMentionMatch
+    ? enabledPluginAgents.find((a) => a.slug.toLowerCase() === pluginMentionMatch[1].toLowerCase())
     : undefined;
 
-  const activeAgent = builtInMention ?? (activeCustomMention ? 'personal' : bound ? selectedAgent : 'personal');
+  const activeAgent = builtInMention ?? (activePluginMention ? 'personal' : bound ? selectedAgent : 'personal');
   const participants: AgentKind[] = room?.participants?.length ? room.participants : ['personal', 'codex', 'agy'];
   const starters = bound ? workspaceStarters : chatStarters;
   const activeAgyModelId = agyCaps?.selectedModel || agyCaps?.defaultModel;
@@ -152,7 +151,7 @@ export function MessageComposer({
     commandsByAgent,
     personaName: persona?.name,
     bound,
-    enabledCustomAgents,
+    enabledPluginAgents,
   });
 
   const acCommandLoading =
@@ -328,7 +327,7 @@ export function MessageComposer({
       }
       return;
     }
-    const target = builtInMention ?? (activeCustomMention ? 'personal' : bound ? selectedAgent : 'personal');
+    const target = builtInMention ?? (activePluginMention ? 'personal' : bound ? selectedAgent : 'personal');
     const files = pendingFiles.map((item) => item.file);
     setBusy(true);
     try {
@@ -378,7 +377,7 @@ export function MessageComposer({
             isRunning={isRunning}
             runningAgent={runningAgent}
             artifacts={artifacts}
-            customAgents={customAgents}
+            pluginAgents={pluginAgents}
             onSendNow={onSendQueuedNow}
             onEdit={onEditQueued}
             onDelete={onDeleteQueued}
@@ -458,7 +457,9 @@ export function MessageComposer({
                   ? activeAgent === 'codex'
                     ? '给 @codex 发消息（支持 /指令、$技能 或 @智能体 快捷补全）...'
                     : `给 @${activeAgent} 发消息（支持 /指令 或 @智能体 快捷补全）...`
-                  : '随便问点什么，输入 / 调用技能、@ 召唤自定义 Agent，支持 Ctrl+V 粘贴文件...'
+                  : enabledPluginAgents.length > 0
+                    ? '随便问点什么，输入 / 调用技能、@ 召唤插件智能体，支持 Ctrl+V 粘贴文件...'
+                    : '随便问点什么，输入 / 调用技能，支持 Ctrl+V 粘贴文件...'
             }
             onPaste={handlePaste}
             onChange={(e) => {
@@ -522,7 +523,6 @@ export function MessageComposer({
             onSelectPersona={onSelectPersona}
             onChangeReasoningEffort={onChangeReasoningEffort}
             onSettings={onSettings}
-            onOpenAgents={onOpenAgents}
             onOpenSkills={onOpenSkills}
             onOpenMcp={onOpenMcp}
             onOpenMemory={onOpenMemory}
@@ -588,7 +588,7 @@ export function MessageComposer({
               </span>
             )}
             {builtInMention && <span>将直接发送给 @{builtInMention}</span>}
-            {activeCustomMention && <span>将由自定义 Agent「{activeCustomMention.name}」执行</span>}
+            {activePluginMention && <span>将由插件智能体「{activePluginMention.name}」执行</span>}
             {bound && approvalMode !== 'manual' && onChangeApprovalMode && (
               <button
                 type="button"

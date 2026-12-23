@@ -175,7 +175,7 @@ export function PluginInstallView({
           {preview.agents.length > 0 && (
             <div className="grid gap-2">
               <span className="text-[12px] font-medium text-ink-primary">
-                提供的自定义 Agent（{preview.agents.length}）
+                提供的插件 Agent（{preview.agents.length}）
               </span>
               {preview.agents.map((agent) => {
                 const open = Boolean(expandedItems[agent.id]);

@@ -9,7 +9,7 @@ export const DEFAULT_PLUGIN_AGENT_STEPS = 15;
 export const DEFAULT_PLUGIN_AGENT_TIMEOUT_MS = 5 * 60 * 1000;
 export const DEFAULT_PLUGIN_AGENT_CONCURRENCY = 3;
 
-class AsyncSemaphore {
+export class AsyncSemaphore {
   private active = 0;
   private readonly queue: Array<{
     resolve: () => void;
@@ -18,6 +18,14 @@ class AsyncSemaphore {
   }> = [];
 
   constructor(private readonly maxConcurrency: number) {}
+
+  get activeCount(): number {
+    return this.active;
+  }
+
+  get isFull(): boolean {
+    return this.active >= this.maxConcurrency;
+  }
 
   async acquire(signal: AbortSignal): Promise<boolean> {
     if (signal.aborted) return false;
@@ -65,24 +73,27 @@ class AsyncSemaphore {
 
 const pluginAgentSemaphore = new AsyncSemaphore(DEFAULT_PLUGIN_AGENT_CONCURRENCY);
 
-function composeTimeoutSignal(
+export function composeTimeoutSignal(
   callerSignal: AbortSignal,
   timeoutMs: number,
-): { signal: AbortSignal; cleanup: () => void } {
+  label = 'Plugin agent',
+): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
   const controller = new AbortController();
+  let timedOut = false;
   const onCallerAbort = () => {
-    controller.abort(callerSignal.reason ?? new Error('Plugin agent cancelled'));
+    controller.abort(callerSignal.reason ?? new Error(`${label} cancelled`));
   };
 
   if (callerSignal.aborted) {
     onCallerAbort();
-    return { signal: controller.signal, cleanup: () => {} };
+    return { signal: controller.signal, cleanup: () => {}, didTimeout: () => timedOut };
   }
 
   callerSignal.addEventListener('abort', onCallerAbort, { once: true });
   const timer = setTimeout(() => {
+    timedOut = true;
     controller.abort(
-      new Error(`Plugin agent timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s`),
+      new Error(`${label} timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s`),
     );
   }, timeoutMs);
 
@@ -92,6 +103,7 @@ function composeTimeoutSignal(
       clearTimeout(timer);
       callerSignal.removeEventListener('abort', onCallerAbort);
     },
+    didTimeout: () => timedOut,
   };
 }
 

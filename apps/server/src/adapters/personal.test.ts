@@ -420,7 +420,7 @@ test('persona temperature and maxSteps forward to streamText (omitting temperatu
   persona.maxSteps = 33;
   await adapter.run(ctx);
   assert.equal(capturedTemp, 0.3);
-  assert.ok(Array.isArray(capturedStopWhen) && capturedStopWhen.length === 2);
+  assert.ok(Array.isArray(capturedStopWhen) && capturedStopWhen.length === 3);
 
   persona.provider = 'chatgpt-oauth';
   await adapter.run(ctx);

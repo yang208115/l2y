@@ -6,7 +6,7 @@ import type {
   ApprovalRequest,
   Artifact,
   ChatMessage,
-  CustomAgent,
+  PluginAgent,
   Persona,
   Task,
 } from '@l2y/shared';
@@ -70,7 +70,7 @@ export interface AdapterTelemetryHooks {
 export interface AdapterRunContext {
   task: Task;
   persona?: Persona;
-  customAgent?: CustomAgent;
+  pluginAgent?: PluginAgent;
   history: ChatMessage[];
   historyOverflowRefs?: ReadonlyMap<string, HandoffContentReference>;
   triggerMessageId?: string;

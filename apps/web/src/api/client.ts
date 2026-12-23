@@ -123,10 +123,6 @@ export {
   updateMcpServer,
   deleteMcpServer,
   testMcpServer,
-  listCustomAgents,
-  createCustomAgent,
-  updateCustomAgent,
-  deleteCustomAgent,
 } from './extensions.js';
 
 export {

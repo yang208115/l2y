@@ -5,8 +5,8 @@ import {
   truncateToolOutput,
   type AgentKind,
   type ChatMessage,
-  type CustomAgent,
   type EditMessageInput,
+  type PluginAgent,
   type Room,
   type SendMessageInput,
   type Task,
@@ -111,7 +111,7 @@ export function resolveExternalTargetOp(
   hub: HubContext,
   room: Room,
   content: string,
-): { targetAgent: AgentKind; customAgent?: CustomAgent } | undefined {
+): { targetAgent: AgentKind; pluginAgent?: PluginAgent } | undefined {
   const lines = content.split(/\r?\n/);
   let openFence: { char: '`' | '~'; length: number } | null = null;
   const mentionRe = /(?:^|[\s([{"'“‘，,。；;：:!?！？])@([a-z0-9][a-z0-9_-]{0,47})(?=$|[\s)\]}"'”’，,。；;：:!?！？])/gi;
@@ -144,14 +144,14 @@ export function resolveExternalTargetOp(
         }
         continue;
       }
-      const custom = resolvePersonalCapabilities({
+      const pluginAgent = resolvePersonalCapabilities({
         workspacePath: room.workspacePath || undefined,
         persona: resolveRoomPersona(hub, room),
         repos: hub.repos,
         dataDir: hub.dataDir,
-      }).customAgents.find((a) => a.slug.toLowerCase() === slug);
-      if (custom && room.participants.includes('personal')) {
-        return { targetAgent: 'personal', customAgent: custom };
+      }).pluginAgents.find((a) => a.slug.toLowerCase() === slug);
+      if (pluginAgent && room.participants.includes('personal')) {
+        return { targetAgent: 'personal', pluginAgent };
       }
     }
   }
@@ -164,7 +164,7 @@ export function createMessageTask(
   room: Room,
   triggerMessage: ChatMessage,
   targetAgent: AgentKind,
-  customAgent: CustomAgent | undefined,
+  pluginAgent: PluginAgent | undefined,
   inputArtifactIds: string[],
   promptOverride?: string,
 ): Task {
@@ -179,7 +179,7 @@ export function createMessageTask(
     id: crypto.randomUUID(),
     roomId,
     agent: targetAgent,
-    customAgentId: customAgent?.id,
+    customAgentId: pluginAgent?.id,
     workspacePath: normalizedWorkspace,
     prompt: taskPrompt,
     inputArtifactIds,
@@ -201,12 +201,12 @@ export function startTaskForExistingMessage(
   room: Room,
   triggerMessage: ChatMessage,
   targetAgent: AgentKind,
-  customAgent: CustomAgent | undefined,
+  pluginAgent: PluginAgent | undefined,
   inputArtifactIds: string[],
   promptOverride?: string,
 ): Task {
   if (room.workspacePath) assertWorkspaceDirectory(room.workspacePath);
-  const task = createMessageTask(hub, room, triggerMessage, targetAgent, customAgent, inputArtifactIds, promptOverride);
+  const task = createMessageTask(hub, room, triggerMessage, targetAgent, pluginAgent, inputArtifactIds, promptOverride);
   hub.activeRoomIds.add(room.id);
   launchMessageTask(hub, task, triggerMessage.id);
   return task;
@@ -308,7 +308,7 @@ export function ingestExternalMessageOp(
       room,
       message,
       resolved.targetAgent,
-      resolved.customAgent,
+      resolved.pluginAgent,
       params.artifactIds,
       prompt,
     );
@@ -326,7 +326,7 @@ export function ingestExternalMessageOp(
     guestId: params.guestId,
     messageId: message.id,
     targetAgent: resolved.targetAgent,
-    customAgentId: resolved.customAgent?.id,
+    customAgentId: resolved.pluginAgent?.id,
     inputArtifactIds: [...params.artifactIds],
     prompt,
   });
@@ -347,16 +347,16 @@ export function takeNextExternalWakeOp(hub: HubContext, roomId: string) {
     if (!room || !trigger || trigger.roomId !== roomId) continue;
     if (!room.participants.includes(next.targetAgent)) continue;
     if (!room.workspacePath && next.targetAgent !== 'personal') continue;
-    const customAgent = next.customAgentId
+    const pluginAgent = next.customAgentId
       ? resolvePersonalCapabilities({
           workspacePath: room.workspacePath || undefined,
           persona: resolveRoomPersona(hub, room),
           repos: hub.repos,
           dataDir: hub.dataDir,
-        }).customAgents.find((a) => a.id === next.customAgentId)
+        }).pluginAgents.find((a) => a.id === next.customAgentId)
       : undefined;
-    if (next.customAgentId && !customAgent) continue;
-    return { room, trigger, customAgent, wake: next };
+    if (next.customAgentId && !pluginAgent) continue;
+    return { room, trigger, pluginAgent, wake: next };
   }
 }
 
@@ -380,7 +380,7 @@ function submitMessageOp(
     throw new Error(`Room not found: ${roomId}`);
   }
 
-  const { targetAgent, customAgent } = resolveAndValidateTarget(
+  const { targetAgent, pluginAgent } = resolveAndValidateTarget(
     hub,
     room,
     input.content,
@@ -418,7 +418,7 @@ function submitMessageOp(
     } else {
       hub.repos.rooms.touch(roomId);
     }
-    const task = createMessageTask(hub, room, userMessage, targetAgent, customAgent, input.inputArtifactIds);
+    const task = createMessageTask(hub, room, userMessage, targetAgent, pluginAgent, input.inputArtifactIds);
     return { removedIds, userMessage, task, resetWake, updatedRoom: hub.repos.rooms.getById(roomId)! };
   });
 

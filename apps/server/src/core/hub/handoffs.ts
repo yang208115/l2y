@@ -52,9 +52,9 @@ export function advanceRoomOp(
           paused: hub.repos.tasks.pausedHandoffs(roomId),
         });
       }
-      const { room, trigger, customAgent, wake } = external;
+      const { room, trigger, pluginAgent, wake } = external;
       startTaskForExistingMessage(
-        hub, room, trigger, wake.targetAgent, customAgent, wake.inputArtifactIds, wake.prompt,
+        hub, room, trigger, wake.targetAgent, pluginAgent, wake.inputArtifactIds, wake.prompt,
       );
     }
   } catch (error) {

@@ -43,8 +43,7 @@ import type {
   CreateRoomInputSchema,
   CreateSkillInputSchema,
   CreateMcpServerInputSchema,
-  CreateCustomAgentInputSchema,
-  CustomAgentSchema,
+  PluginAgentSchema,
   EditMessageInputSchema,
   ExternalSessionBindingSchema,
   ImportMcpJsonInputSchema,
@@ -189,7 +188,6 @@ import type {
   TranslateMessageInputSchema,
   UpdateAgyConfigInputSchema,
   UpdateCodexConfigInputSchema,
-  UpdateCustomAgentInputSchema,
   UpdateMcpServerInputSchema,
   UpdateMemoryInputSchema,
   UpdatePersonaInputSchema,
@@ -283,9 +281,7 @@ export type UpdateMcpServerInput = z.infer<typeof UpdateMcpServerInputSchema>;
 export type McpServerTestResult = z.infer<typeof McpServerTestResultSchema>;
 export type ImportMcpJsonInput = z.input<typeof ImportMcpJsonInputSchema>;
 
-export type CustomAgent = z.infer<typeof CustomAgentSchema>;
-export type CreateCustomAgentInput = z.input<typeof CreateCustomAgentInputSchema>;
-export type UpdateCustomAgentInput = z.infer<typeof UpdateCustomAgentInputSchema>;
+export type PluginAgent = z.infer<typeof PluginAgentSchema>;
 
 export type ToolScope = z.infer<typeof ToolScopeSchema>;
 export type ToolCategory = z.infer<typeof ToolCategorySchema>;

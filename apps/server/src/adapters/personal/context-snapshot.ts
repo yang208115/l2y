@@ -1,8 +1,8 @@
 import type {
   ContextBreakdownItem,
-  CustomAgent,
   Memory,
   Persona,
+  PluginAgent,
   Skill,
   TokenUsage,
 } from '@l2y/shared';
@@ -30,12 +30,12 @@ export interface StaticContextInput {
     memories: string;
     skillsCatalog: string;
     activatedSkills: string;
-    customAgents: string;
+    subagents: string;
     mcpSummaries: string;
   };
   tools: ToolSet | undefined;
   availableSkills: readonly Skill[];
-  availableCustomAgents: readonly CustomAgent[];
+  availablePluginAgents: readonly PluginAgent[];
   contextMemories: readonly Memory[];
   mcpTools: readonly ResolvedMcpTool[];
   routedCapsuleIds: readonly string[];
@@ -49,7 +49,7 @@ export function buildStaticContextItems(input: StaticContextInput): ContextBreak
     instructionSections,
     tools,
     availableSkills,
-    availableCustomAgents,
+    availablePluginAgents,
     contextMemories,
     mcpTools,
     routedCapsuleIds,
@@ -86,7 +86,7 @@ export function buildStaticContextItems(input: StaticContextInput): ContextBreak
     estimateTokens(instructionSections.skillsCatalog)
     + estimateTokens(instructionSections.activatedSkills);
   const subagentsTokens =
-    estimateTokens(instructionSections.customAgents) + delegateToolTokens;
+    estimateTokens(instructionSections.subagents) + delegateToolTokens;
   const memoriesTokens =
     estimateTokens(instructionSections.memories) + l0MemoryTokens + l1MemoryTokens;
   const memoryDetailParts: string[] = [];
@@ -147,7 +147,9 @@ export function buildStaticContextItems(input: StaticContextInput): ContextBreak
           label: CONTEXT_CATEGORY_LABELS.subagents,
           tokens: subagentsTokens,
           estimated: true,
-          detail: `${availableCustomAgents.length} 个子智能体`,
+          detail: availablePluginAgents.length > 0
+            ? `临时子智能体 · ${availablePluginAgents.length} 个插件智能体`
+            : '临时子智能体',
         }]
       : []),
     ...(memoriesTokens > 0
@@ -173,15 +175,15 @@ export function buildStaticContextItems(input: StaticContextInput): ContextBreak
 
 export function createRuntimeSnapshotRecorder(params: {
   ctx: AdapterRunContext;
-  customAgent: CustomAgent | undefined;
+  pluginAgent: PluginAgent | undefined;
   effectivePersona: Persona | undefined;
   l1MemoryTokens: number;
   staticContextItems: readonly ContextBreakdownItem[];
   onContextSnapshot?: (roomId: string, snapshot: PersonalRuntimeContextSnapshot) => void;
 }) {
-  const { ctx, customAgent, effectivePersona, l1MemoryTokens, staticContextItems, onContextSnapshot } = params;
+  const { ctx, pluginAgent, effectivePersona, l1MemoryTokens, staticContextItems, onContextSnapshot } = params;
   return (stepUsage: TokenUsage | undefined, messages: readonly ModelMessage[]) => {
-    if (customAgent || !onContextSnapshot || !stepUsage?.contextUsed) return;
+    if (pluginAgent || !onContextSnapshot || !stepUsage?.contextUsed) return;
     const msgTokens =
       Math.max(0, estimateModelMessagesTokens(messages) - l1MemoryTokens)
       + (stepUsage.outputTokens || 0);

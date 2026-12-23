@@ -1,4 +1,4 @@
-import type { AgentKind, Artifact, ChatMessage, CustomAgent, Memory, Skill } from '@l2y/shared';
+import type { AgentKind, Artifact, ChatMessage, Memory, PluginAgent, Skill } from '@l2y/shared';
 import type { FilePart, ImagePart, ModelMessage, TextPart, UserModelMessage } from 'ai';
 import type { ArtifactStore } from '../core/artifacts.js';
 import { formatHandoffEvidenceLines } from '../core/collab/handoff-guard.js';
@@ -21,15 +21,17 @@ export const MAX_MEMORY_CONTEXT_ITEMS = 16;
 export const MAX_MEMORY_CONTEXT_CHARS = 3000;
 export const MAX_SKILL_CATALOG_ITEMS = 30;
 export const MAX_SKILL_CATALOG_CHARS = 4000;
-export const MAX_CUSTOM_AGENT_ITEMS = 20;
-export const MAX_CUSTOM_AGENT_CHARS = 3000;
+export const MAX_PLUGIN_AGENT_ITEMS = 20;
+export const MAX_PLUGIN_AGENT_CHARS = 3000;
 export const MAX_HANDOFF_UPSTREAM_CHARS = 16000;
 
 export interface PersonalInstructionExtras {
   profileCore?: string;
   skills?: readonly Skill[];
   activatedSkills?: readonly Skill[];
-  customAgents?: readonly CustomAgent[];
+  pluginAgents?: readonly PluginAgent[];
+  subagentDelegationEnabled?: boolean;
+  subagent?: { role: string; kind: 'ephemeral' | 'plugin'; slug?: string };
   mcpSummaries?: readonly McpRuntimeSummary[];
 }
 
@@ -486,22 +488,23 @@ export interface PersonalInstructionSections {
   memories: string;
   skillsCatalog: string;
   activatedSkills: string;
-  customAgents: string;
+  subagents: string;
   mcpSummaries: string;
 }
 
 export function buildPersonalInstructionSections(
-  ctx: Pick<AdapterRunContext, 'customAgent' | 'persona'> & { task: { workspacePath: string } },
+  ctx: Pick<AdapterRunContext, 'pluginAgent' | 'persona'> & { task: { workspacePath: string } },
   memories: readonly Memory[] = [],
   now = new Date(),
   extras?: PersonalInstructionExtras,
 ): PersonalInstructionSections {
-  const basePrompt = (ctx.customAgent
-    ? ctx.customAgent.systemPrompt.trim()
+  const isSubAgent = Boolean(ctx.pluginAgent || extras?.subagent);
+  const basePrompt = (ctx.pluginAgent
+    ? ctx.pluginAgent.systemPrompt.trim()
     : ctx.persona?.systemPrompt?.trim()) ?? '';
 
-  // Keep L0 static profile isolated from specialized CustomAgent sub-agents.
-  const profileCore = !ctx.customAgent && extras?.profileCore?.trim()
+  // Keep L0 static profile isolated from specialized plugin/temporary sub-agents.
+  const profileCore = !isSubAgent && extras?.profileCore?.trim()
     ? extras.profileCore.trim()
     : '';
 
@@ -515,14 +518,18 @@ export function buildPersonalInstructionSections(
 
   const runtimeLines = [
     '[Runtime Context]',
-    ...(ctx.customAgent
-      ? [`Custom Agent: ${ctx.customAgent.name} (@${ctx.customAgent.slug})`]
-      : ctx.persona?.name
-        ? [`Persona: ${ctx.persona.name}`]
-        : []),
+    ...(ctx.pluginAgent
+      ? [`Plugin Agent: ${ctx.pluginAgent.name} (@${ctx.pluginAgent.slug})`]
+      : extras?.subagent
+        ? [`Sub-Agent: ${extras.subagent.role}`]
+        : ctx.persona?.name
+          ? [`Persona: ${ctx.persona.name}`]
+          : []),
     `Current local time: ${formattedDate} (${timeZone})`,
     `Workspace: ${ctx.task.workspacePath || 'None (independent chat mode; workspace file/shell tools unavailable)'}`,
-    'Tool guidance: When a workspace is bound, prefer targeted reads (read_file with line ranges, find_files, search_text) and edit_file over full write_file rewrites. Use ask_question when structured choices help clarify requirements. Use remember / recall_memory / forget_memory to maintain accurate cross-session memory. When available, use web_search / web_fetch for up-to-date online information and generate_image for generating or editing images (passing room artifactId or workspace filePath in referenceImages for edits).',
+    isSubAgent
+      ? 'Tool guidance: Stay strictly within your assigned sub-task and available tools. Do not ask follow-up questions or spawn nested sub-agents. Prefer targeted reads (read_file with line ranges, find_files, search_text) and return a concise, evidence-based report.'
+      : 'Tool guidance: When a workspace is bound, prefer targeted reads (read_file with line ranges, find_files, search_text) and edit_file over full write_file rewrites. Use ask_question when structured choices help clarify requirements. Use remember / recall_memory / forget_memory to maintain accurate cross-session memory. When available, use web_search / web_fetch for up-to-date online information and generate_image for generating or editing images (passing room artifactId or workspace filePath in referenceImages for edits).',
   ];
   const runtimeContext = runtimeLines.join('\n');
 
@@ -596,27 +603,32 @@ export function buildPersonalInstructionSections(
     ].join('\n\n');
   }
 
-  let customAgents = '';
-  if (extras?.customAgents && extras.customAgents.length > 0) {
-    const agentLines: string[] = [];
-    let charsUsed = 0;
-    for (const agent of extras.customAgents) {
-      if (agentLines.length >= MAX_CUSTOM_AGENT_ITEMS) break;
-      const desc = agent.description ? `: ${agent.description}` : '';
-      const line = `- @${agent.slug} — ${agent.name}${desc}`;
-      if (agentLines.length > 0 && charsUsed + line.length + 1 > MAX_CUSTOM_AGENT_CHARS) {
-        break;
+  let subagents = '';
+  if (!isSubAgent && extras?.subagentDelegationEnabled) {
+    const lines = [
+      '[Sub-Agent Delegation — delegate_agent]',
+      '- Omit "agent" to spawn a temporary sub-agent on demand (pass role, task, and optional instructions, context, tools, maxSteps). Each temporary sub-agent runs with an isolated context, inherits your model, and defaults to safe read-only tools intersected with your permissions.',
+      '- Issue multiple independent delegate_agent calls in parallel in the same turn when splitting broad analysis/review work (bounded concurrency applies automatically), then cross-check and synthesize their reports.',
+    ];
+    if (extras.pluginAgents && extras.pluginAgents.length > 0) {
+      const agentLines: string[] = [];
+      let charsUsed = 0;
+      for (const agent of extras.pluginAgents) {
+        if (agentLines.length >= MAX_PLUGIN_AGENT_ITEMS) break;
+        const desc = agent.description ? `: ${agent.description}` : '';
+        const line = `- @${agent.slug} — ${agent.name}${desc} (pass agent="${agent.slug}")`;
+        if (agentLines.length > 0 && charsUsed + line.length + 1 > MAX_PLUGIN_AGENT_CHARS) {
+          break;
+        }
+        agentLines.push(line);
+        charsUsed += line.length + 1;
       }
-      agentLines.push(line);
-      charsUsed += line.length + 1;
+      if (agentLines.length > 0) {
+        lines.push('Available plugin agents:', ...agentLines);
+      }
     }
-    if (agentLines.length > 0) {
-      customAgents = [
-        '[Available Custom Agents — call delegate_agent(agent, task, context?) for focused sub-tasks]',
-        ...agentLines,
-        '[End of available custom agents]',
-      ].join('\n');
-    }
+    lines.push('[End of sub-agent delegation]');
+    subagents = lines.join('\n');
   }
 
   let mcpSummaries = '';
@@ -640,7 +652,7 @@ export function buildPersonalInstructionSections(
     memories: memoriesSection,
     skillsCatalog,
     activatedSkills,
-    customAgents,
+    subagents,
     mcpSummaries,
   };
 }
@@ -659,7 +671,7 @@ export function buildPersonalInstructions(
     s.memories,
     s.skillsCatalog,
     s.activatedSkills,
-    s.customAgents,
+    s.subagents,
     s.mcpSummaries,
   ]
     .filter(Boolean)

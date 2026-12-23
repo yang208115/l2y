@@ -3,8 +3,8 @@ import {
   DEFAULT_APPROVAL_MODE,
   type AgentKind,
   type ApprovalMode,
-  type CustomAgent,
   type Persona,
+  type PluginAgent,
   type ResolvedPluginPanel,
   type Room,
   type Skill,
@@ -50,7 +50,7 @@ export function useAppBootstrap() {
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [defaultId, setDefaultId] = useState('default-personal');
   const [skills, setSkills] = useState<Skill[]>([]);
-  const [customAgents, setCustomAgents] = useState<CustomAgent[]>([]);
+  const [pluginAgents, setPluginAgents] = useState<PluginAgent[]>([]);
   const [pluginPanels, setPluginPanels] = useState<ResolvedPluginPanel[]>([]);
   const [extensionsRefreshSeq, setExtensionsRefreshSeq] = useState(0);
   const [agentBySession, setAgentBySession] = useState<Record<string, AgentKind>>(readAgentBySession);
@@ -253,7 +253,7 @@ export function useAppBootstrap() {
         listPlugins(activeWorkspacePath || undefined).catch(() => null),
       ]);
       setSkills(capabilities.skills);
-      setCustomAgents(capabilities.customAgents);
+      setPluginAgents(capabilities.pluginAgents ?? []);
       setPluginPanels(capabilities.panels ?? []);
       if (pluginRes) {
         const runtimePlugins = pluginRes.plugins.filter((p) => Boolean(p.runtime));
@@ -350,7 +350,7 @@ export function useAppBootstrap() {
     defaultId,
     persona,
     skills,
-    customAgents,
+    pluginAgents,
     pluginPanels,
     extensionsRefreshSeq,
     agentBySession,

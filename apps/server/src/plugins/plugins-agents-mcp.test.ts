@@ -130,10 +130,10 @@ test('Phase 2B: plugin agent enforces tool intersection, blocks auto-handoff, an
   await h.pluginService.setActivation('audit', { workspacePath: h.wsA, enabled: true });
   const capZero = resolvePersonalCapabilities({
     workspacePath: h.wsA,
-    repos: { skills: h.repos.skills, plugins: h.repos.plugins, customAgents: h.repos.customAgents },
+    repos: { skills: h.repos.skills, plugins: h.repos.plugins },
     dataDir: h.dataDir,
   });
-  const zeroAgent = capZero.customAgents.find((a) => a.slug === 'audit-auditor');
+  const zeroAgent = capZero.pluginAgents.find((a) => a.slug === 'audit-auditor');
   assert.ok(zeroAgent);
   assert.deepEqual(zeroAgent.enabledTools, []);
   assert.equal(zeroAgent.allowAutoHandoff, false);
@@ -153,11 +153,11 @@ test('Phase 2B: plugin agent enforces tool intersection, blocks auto-handoff, an
   });
   const capGranted = resolvePersonalCapabilities({
     workspacePath: h.wsA,
-    repos: { skills: h.repos.skills, plugins: h.repos.plugins, customAgents: h.repos.customAgents },
+    repos: { skills: h.repos.skills, plugins: h.repos.plugins },
     dataDir: h.dataDir,
   });
   assert.deepEqual(
-    capGranted.customAgents.find((a) => a.slug === 'audit-auditor')?.enabledTools,
+    capGranted.pluginAgents.find((a) => a.slug === 'audit-auditor')?.enabledTools,
     ['read_file'],
   );
 
@@ -174,7 +174,6 @@ test('Phase 2B: plugin agent enforces tool intersection, blocks auto-handoff, an
     new PersonalAgentAdapter({
       skills: h.repos.skills,
       plugins: h.repos.plugins,
-      customAgents: h.repos.customAgents,
       memories: h.repos.memories,
       dataDir: h.dataDir,
       resolveModel: () => new MockLanguageModelV4(),
@@ -266,7 +265,6 @@ test('Phase 2B: plugin agent enforces tool intersection, blocks auto-handoff, an
       new PersonalAgentAdapter({
         skills: h.repos.skills,
         plugins: h.repos.plugins,
-        customAgents: h.repos.customAgents,
         dataDir: h.dataDir,
         resolveModel: () => new MockLanguageModelV4(),
         streamText: (opts) => ({

@@ -79,27 +79,6 @@ export function initDatabase(config: AppConfig): SqliteDb {
       updated_at INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS custom_agents (
-      id TEXT PRIMARY KEY,
-      slug TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      avatar TEXT,
-      description TEXT NOT NULL DEFAULT '',
-      system_prompt TEXT NOT NULL DEFAULT '',
-      provider TEXT,
-      model TEXT,
-      base_url TEXT,
-      reasoning_effort TEXT,
-      temperature REAL,
-      max_steps INTEGER,
-      enabled_tools_json TEXT NOT NULL DEFAULT '[]',
-      enabled_skills_json TEXT,
-      enabled_mcp_servers_json TEXT,
-      enabled INTEGER NOT NULL DEFAULT 1,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-
     CREATE TABLE IF NOT EXISTS memories (
       id TEXT PRIMARY KEY,
       scope TEXT NOT NULL,

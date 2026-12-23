@@ -1,6 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
 import {
-  Bot,
   Brain,
   KeyRound,
   Languages,
@@ -17,7 +16,6 @@ export const SETTINGS_TABS = [
   'API & Models',
   'Utility AI',
   'Personas',
-  'Agents',
   'Collaborators',
   'Skills',
   'Plugins',
@@ -86,12 +84,6 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         label: '人设',
         description: '个人助手身份、模型配置与能力边界',
         Icon: Sparkles,
-      },
-      {
-        id: 'Agents',
-        label: '自定义 Agent',
-        description: '配置可被主助手委派或 @ 召唤的子智能体',
-        Icon: Bot,
       },
       {
         id: 'Collaborators',

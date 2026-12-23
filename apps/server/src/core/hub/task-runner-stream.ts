@@ -7,7 +7,7 @@ import {
   type AgentEvent,
   type AgentHandoff,
   type ChatMessage,
-  type CustomAgent,
+  type PluginAgent,
   type Room,
   type Task,
 } from '@l2y/shared';
@@ -37,7 +37,7 @@ export function createTaskStreamHandlers(params: {
   hub: HubContext;
   task: Task;
   room: Room | undefined;
-  customAgent: CustomAgent | undefined;
+  pluginAgent: PluginAgent | undefined;
   senderDisplayName: string;
   normalizedWorkspace: string;
   handoffDepth: number;
@@ -60,7 +60,7 @@ export function createTaskStreamHandlers(params: {
     hub,
     task,
     room,
-    customAgent,
+    pluginAgent,
     senderDisplayName,
     normalizedWorkspace,
     handoffDepth,
@@ -300,7 +300,7 @@ export function createTaskStreamHandlers(params: {
       if (
         !signal.aborted
         && !handle.draft.questions?.questions.length
-        && customAgent?.allowAutoHandoff !== false
+        && pluginAgent?.allowAutoHandoff !== false
       ) {
         const directive = parseHandoffDirective(finalText);
         if (directive) {

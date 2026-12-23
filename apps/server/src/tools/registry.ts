@@ -31,7 +31,7 @@ import {
 } from './memory.js';
 import { runCommandTool } from './shell.js';
 import { useSkillTool } from './skill.js';
-import { delegateAgentTool } from './subagent.js';
+import { delegateAgentTool, type DelegateAgentInput } from './subagent.js';
 import { webFetchTool, webSearchTool } from './web.js';
 
 export interface ToolExecContext {
@@ -45,7 +45,7 @@ export interface ToolExecContext {
   siwc?: SiwcAuthManager;
   availableSkills?: readonly Skill[];
   delegateAgent?: (
-    input: { agent: string; task: string; context?: string },
+    input: DelegateAgentInput,
     ctx: ToolExecContext,
   ) => Promise<string>;
   saveArtifact?: (params: {

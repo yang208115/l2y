@@ -264,19 +264,20 @@ test('L0 injects statically right after basePrompt with day-level timestamp cach
   assert.match(s1.runtimeContext, /Current local time: \d{4}-\d{2}-\d{2} \(/);
   assert.doesNotMatch(s1.runtimeContext, /\d{2}:\d{2}:\d{2}/);
 
-  // CustomAgent isolation: L0 is omitted when customAgent is set
+  // PluginAgent and ephemeral subagent isolation: L0 is omitted when pluginAgent or subagent is set
   const sSub = buildPersonalInstructionSections(
     {
       persona,
-      customAgent: {
-        id: 'ca1',
+      pluginAgent: {
+        id: 'plugin:test:agent:sub-tool',
         slug: 'sub-tool',
         name: 'SubTool',
         description: '',
         systemPrompt: 'Subagent only.',
         enabledTools: [],
         enabled: true,
-        source: 'db',
+        source: 'plugin',
+        pluginId: 'test',
         createdAt: 1,
         updatedAt: 1,
       },
@@ -287,6 +288,17 @@ test('L0 injects statically right after basePrompt with day-level timestamp cach
     { profileCore: l0Text },
   );
   assert.equal(sSub.profileCore, '');
+
+  const sEphemeral = buildPersonalInstructionSections(
+    {
+      persona,
+      task: { workspacePath: '/tmp/ws' },
+    },
+    [],
+    new Date(2026, 11, 16, 12, 0, 0),
+    { profileCore: l0Text, subagent: { role: 'Worker', kind: 'ephemeral' } },
+  );
+  assert.equal(sEphemeral.profileCore, '');
 
   // 2. End-to-end PersonalAgentAdapter verification: L0 in system instructions, L1 in user message, runtime snapshot aligned
   const profileMemory = new ProfileMemoryService({
@@ -399,18 +411,19 @@ test('L0 injects statically right after basePrompt with day-level timestamp cach
   assert.equal(formatRelevantMemoryBlock([]), '');
   assert.doesNotMatch(capturedNegativeUserContent, /<relevant_memory>/);
 
-  // CustomAgent end-to-end isolation: no L0, no L1, and no profileMemory tools
+  // PluginAgent end-to-end isolation: no L0, no L1, and no profileMemory tools
   const { ctx: subCtx } = fixture(t, 'personal');
   subCtx.persona = { ...persona, enabledTools: ['remember', 'search_personal_archive', 'propose_profile_memory'] };
-  subCtx.customAgent = {
-    id: 'ca-iso',
+  subCtx.pluginAgent = {
+    id: 'plugin:test:agent:worker',
     slug: 'worker',
     name: 'Worker',
     description: 'Tool worker',
     systemPrompt: 'Subagent tool worker.',
     enabledTools: ['remember', 'search_personal_archive', 'propose_profile_memory'],
     enabled: true,
-    source: 'db',
+    source: 'plugin',
+    pluginId: 'test',
     createdAt: 1,
     updatedAt: 1,
   };

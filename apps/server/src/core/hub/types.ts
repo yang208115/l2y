@@ -6,8 +6,8 @@ import type {
   Artifact,
   BtwState,
   ChatMessage,
-  CustomAgent,
   Persona,
+  PluginAgent,
   QueuedMessage,
   Room,
   StreamingDraft,
@@ -257,13 +257,13 @@ export function resolvePluginSkillRefsForPrompt(
   ctx: HubContext,
   room: Room,
   content: string,
-  customAgent: CustomAgent | undefined,
+  pluginAgent: PluginAgent | undefined,
 ): string[] {
   const persona = resolveRoomPersona(ctx, room);
   const capabilities = resolvePersonalCapabilities({
     workspacePath: room.workspacePath || undefined,
     persona,
-    customAgent,
+    pluginAgent,
     repos: ctx.repos,
     dataDir: ctx.dataDir,
   });
@@ -352,13 +352,13 @@ export function resolveTargetAgentOp(content: string, explicitTarget?: AgentKind
   return 'personal';
 }
 
-export function resolveCustomAgentTargetOp(
+export function resolvePluginAgentTargetOp(
   ctx: HubContext,
   content: string,
   explicitTarget?: AgentKind,
   explicitCustomAgentId?: string,
   room?: Room,
-): CustomAgent | undefined {
+): PluginAgent | undefined {
   const capabilities = resolvePersonalCapabilities({
     workspacePath: room?.workspacePath || undefined,
     persona: room ? resolveRoomPersona(ctx, room) : undefined,
@@ -367,10 +367,10 @@ export function resolveCustomAgentTargetOp(
   });
 
   if (explicitCustomAgentId) {
-    const found = capabilities.customAgents.find((a) => a.id === explicitCustomAgentId);
+    const found = capabilities.pluginAgents.find((a) => a.id === explicitCustomAgentId);
     if (!found) {
       throw new Error(
-        `Custom agent not found, disabled, or not authorized for this workspace/persona: ${explicitCustomAgentId}`,
+        `Plugin agent not found, disabled, or not authorized for this workspace/persona: ${explicitCustomAgentId}`,
       );
     }
     return found;
@@ -384,14 +384,14 @@ export function resolveCustomAgentTargetOp(
   if (slug === 'personal' || slug === 'codex' || slug === 'agy') {
     return undefined;
   }
-  const found = capabilities.customAgents.find((a) => a.slug.toLowerCase() === slug);
+  const found = capabilities.pluginAgents.find((a) => a.slug.toLowerCase() === slug);
   if (found) return found;
   const conflict = capabilities.conflicts.find(
     (c) => c.kind === 'agent' && c.slug.toLowerCase() === slug,
   );
   if (conflict) {
     throw new Error(
-      `插件智能体 "@${slug}" 因与本地智能体冲突已暂停（${conflict.conflictingLabel}），请在「设置 → 插件」中解决冲突。`,
+      `插件智能体 "@${slug}" 因与内置或插件智能体冲突已暂停（${conflict.conflictingLabel}），请在「设置 → 插件」中解决冲突。`,
     );
   }
   return undefined;
@@ -403,14 +403,14 @@ export function resolveAndValidateTarget(
   content: string,
   targetAgent?: AgentKind,
   customAgentId?: string,
-): { targetAgent: AgentKind; customAgent?: CustomAgent } {
-  const customAgent = resolveCustomAgentTargetOp(ctx, content, targetAgent, customAgentId, room);
-  const resolved = customAgent ? 'personal' : resolveTargetAgentOp(content, targetAgent);
+): { targetAgent: AgentKind; pluginAgent?: PluginAgent } {
+  const pluginAgent = resolvePluginAgentTargetOp(ctx, content, targetAgent, customAgentId, room);
+  const resolved = pluginAgent ? 'personal' : resolveTargetAgentOp(content, targetAgent);
   if (!room.workspacePath && resolved !== 'personal') {
     throw new Error(`Bind a local project workspace folder before using @${resolved}.`);
   }
   if (!room.participants.includes(resolved)) {
     throw new Error(`Agent "${resolved}" is not enabled in room "${room.title}"`);
   }
-  return { targetAgent: resolved, customAgent };
+  return { targetAgent: resolved, pluginAgent };
 }

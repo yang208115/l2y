@@ -6,9 +6,9 @@ import type {
   ApprovalMode,
   Artifact,
   CodexCapabilities,
-  CustomAgent,
   LiveSpeedReading,
   Persona,
+  PluginAgent,
   QueuedMessage,
   ReasoningEffort,
   Room,
@@ -44,7 +44,7 @@ export interface MessageComposerProps {
   personas: Persona[];
   defaultPersonaId: string;
   skills?: Skill[];
-  customAgents?: CustomAgent[];
+  pluginAgents?: PluginAgent[];
   selectedAgent: AgentKind;
   onSelectAgent: (agent: AgentKind) => void;
   onSelectPersona: (personaId: string) => Promise<void> | void;
@@ -65,7 +65,6 @@ export interface MessageComposerProps {
   contextRefreshSeq?: number;
   statsRefreshSeq?: number;
   liveSpeed?: LiveSpeedReading | null;
-  onOpenAgents?: () => void;
   onOpenSkills?: () => void;
   onOpenMcp?: () => void;
   onOpenMemory: () => void;
@@ -184,9 +183,9 @@ export function buildAutocompleteItems(params: {
   commandsByAgent: Record<AgentKind, readonly AgentSlashCommand[]>;
   personaName?: string;
   bound: boolean;
-  enabledCustomAgents: CustomAgent[];
+  enabledPluginAgents: PluginAgent[];
 }): { items: AutocompleteItem[]; totalCount: number } {
-  const { acContext, commandsByAgent, personaName, bound, enabledCustomAgents } = params;
+  const { acContext, commandsByAgent, personaName, bound, enabledPluginAgents } = params;
   const items: AutocompleteItem[] = [];
   let totalCount = 0;
 
@@ -226,17 +225,17 @@ export function buildAutocompleteItems(params: {
         items.push({ key: `agent-${b.slug}`, value: `@${b.slug} `, title: `@${b.slug}`, subtitle: b.desc });
       }
     }
-    for (const ca of enabledCustomAgents) {
-      if (!q || ca.slug.toLowerCase().includes(q) || ca.name.toLowerCase().includes(q)) {
+    for (const pa of enabledPluginAgents) {
+      if (!q || pa.slug.toLowerCase().includes(q) || pa.name.toLowerCase().includes(q)) {
         items.push({
-          key: `agent-${ca.slug}`,
-          value: `@${ca.slug} `,
-          title: `@${ca.slug}`,
-          subtitle: `${ca.name}${ca.description ? ` · ${ca.description}` : ''}`,
+          key: `agent-${pa.slug}`,
+          value: `@${pa.slug} `,
+          title: `@${pa.slug}`,
+          subtitle: `${pa.name}${pa.description ? ` · ${pa.description}` : ''}`,
         });
       }
     }
-    totalCount = builtIns.length + enabledCustomAgents.length;
+    totalCount = builtIns.length + enabledPluginAgents.length;
   }
 
   return { items, totalCount };

@@ -53,27 +53,6 @@ export interface McpServerRow {
   updated_at: number;
 }
 
-export interface CustomAgentRow {
-  id: string;
-  slug: string;
-  name: string;
-  avatar: string | null;
-  description: string;
-  system_prompt: string;
-  provider: string | null;
-  model: string | null;
-  base_url: string | null;
-  reasoning_effort: string | null;
-  temperature: number | null;
-  max_steps: number | null;
-  enabled_tools_json: string;
-  enabled_skills_json: string | null;
-  enabled_mcp_servers_json: string | null;
-  enabled: number;
-  created_at: number;
-  updated_at: number;
-}
-
 export interface MemoryRow {
   id: string;
   scope: string;

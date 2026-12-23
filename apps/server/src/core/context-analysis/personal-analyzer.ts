@@ -54,7 +54,8 @@ export function estimatePersonalStatic(
     dataDir,
   });
   const availableSkills = capabilities.skills;
-  const availableCustomAgents = capabilities.customAgents;
+  const availablePluginAgents = capabilities.pluginAgents;
+  const subagentDelegationEnabled = !persona || persona.enabledTools.includes('delegate_agent');
   const allowedMcp = capabilities.mcpServers;
   const cachedMcp = mcpManager
     ? mcpManager.getCachedTools(allowedMcp, workspacePath || undefined)
@@ -67,7 +68,8 @@ export function estimatePersonalStatic(
     {
       profileCore,
       skills: availableSkills,
-      customAgents: availableCustomAgents,
+      pluginAgents: availablePluginAgents,
+      subagentDelegationEnabled,
       mcpSummaries: cachedMcp.summaries,
     },
   );
@@ -86,9 +88,7 @@ export function estimatePersonalStatic(
     if (def.name === 'propose_profile_memory' && !profileEnabled) continue;
     if (def.name === 'use_skill' && availableSkills.length === 0) continue;
     if (def.name === 'delegate_agent') {
-      if (availableCustomAgents.length > 0) {
-        delegateToolTokens += estimateToolSchemaTokens(def.name, def.description, def.inputSchema);
-      }
+      delegateToolTokens += estimateToolSchemaTokens(def.name, def.description, def.inputSchema);
       continue;
     }
     systemToolsTokens += estimateToolSchemaTokens(def.name, def.description, def.inputSchema);
@@ -96,7 +96,7 @@ export function estimatePersonalStatic(
   }
 
   const skillsTokens = estimateTokens(sections.skillsCatalog) + estimateTokens(sections.activatedSkills);
-  const subagentsTokens = estimateTokens(sections.customAgents) + delegateToolTokens;
+  const subagentsTokens = estimateTokens(sections.subagents) + delegateToolTokens;
   const l0MemoryTokens = estimateTokens(sections.profileCore);
   const memoriesTokens = estimateTokens(sections.memories) + l0MemoryTokens;
   const memoryDetailParts: string[] = [];
@@ -156,7 +156,9 @@ export function estimatePersonalStatic(
           label: CONTEXT_CATEGORY_LABELS.subagents,
           tokens: subagentsTokens,
           estimated: true,
-          detail: `${availableCustomAgents.length} 个子智能体`,
+          detail: availablePluginAgents.length > 0
+            ? `临时子智能体 · ${availablePluginAgents.length} 个插件智能体`
+            : '临时子智能体',
         }]
       : []),
     ...(memoriesTokens > 0

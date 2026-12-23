@@ -155,6 +155,21 @@ export function summarizeToolInput(input: unknown, toolName?: string): string | 
   }
 
   const record = input as Record<string, unknown>;
+  if (toolName === 'delegate_agent') {
+    const agent = typeof record.agent === 'string' ? record.agent.trim() : '';
+    const role = typeof record.role === 'string' ? record.role.trim() : '';
+    const task = typeof record.task === 'string' ? record.task.replace(/\s+/g, ' ').trim() : '';
+    const tools = Array.isArray(record.tools) ? record.tools : undefined;
+    const prefix = agent
+      ? `@${agent.replace(/^@+/, '')}`
+      : role
+        ? `[${role}]`
+        : '[临时子智能体]';
+    const toolsSuffix = tools ? ` (${tools.length} 工具)` : '';
+    const combined = task ? `${prefix} ${task}${toolsSuffix}` : `${prefix}${toolsSuffix}`;
+    return combined.length > 240 ? `${combined.slice(0, 239)}…` : combined;
+  }
+
   const rawCommand = record.CommandLine ?? record.command ?? record.cmd;
   const normalizedCommand =
     typeof rawCommand === 'string'

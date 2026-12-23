@@ -1,5 +1,5 @@
 import type { SqliteDb } from './sqlite.js';
-import { CustomAgentRepo, McpServerRepo } from './repos/mcp-custom-agent.js';
+import { McpServerRepo } from './repos/mcp.js';
 import { MemoryRepo, SkillRepo } from './repos/memory-skill.js';
 import {
   AcpMessageRepo,
@@ -26,7 +26,7 @@ export {
   hydrateLegacyToolCallDetails,
   hydrateSubagentToolCallOrigins,
 } from './repos/legacy-hydration.js';
-export { CustomAgentRepo, McpServerRepo } from './repos/mcp-custom-agent.js';
+export { McpServerRepo } from './repos/mcp.js';
 export { MemoryRepo, SkillRepo } from './repos/memory-skill.js';
 export {
   AcpMessageRepo,
@@ -68,7 +68,6 @@ export interface Repositories {
   skills: SkillRepo;
   plugins: PluginRepo;
   mcpServers: McpServerRepo;
-  customAgents: CustomAgentRepo;
   workspaces: WorkspaceRepo;
   rooms: RoomRepo;
   roomShares: RoomShareRepo;
@@ -89,7 +88,6 @@ export function createRepositories(db: SqliteDb): Repositories {
     skills: new SkillRepo(db),
     plugins: new PluginRepo(db),
     mcpServers: new McpServerRepo(db),
-    customAgents: new CustomAgentRepo(db),
     workspaces: new WorkspaceRepo(db),
     rooms: new RoomRepo(db),
     roomShares: new RoomShareRepo(db),

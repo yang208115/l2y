@@ -32,7 +32,6 @@ interface ComposerToolbarProps {
   onSelectPersona: (personaId: string) => Promise<void> | void;
   onChangeReasoningEffort?: (effort: ReasoningEffort | '') => Promise<void>;
   onSettings: () => void;
-  onOpenAgents?: () => void;
   onOpenSkills?: () => void;
   onOpenMcp?: () => void;
   onOpenMemory: () => void;
@@ -85,7 +84,6 @@ export function ComposerToolbar({
   onSelectPersona,
   onChangeReasoningEffort,
   onSettings,
-  onOpenAgents,
   onOpenSkills,
   onOpenMcp,
   onOpenMemory,
@@ -174,7 +172,6 @@ export function ComposerToolbar({
               defaultId={defaultPersonaId}
               onSelectPersona={onSelectPersona}
               onOpenPersonas={onSettings}
-              onOpenAgents={onOpenAgents}
               onOpenSkills={onOpenSkills}
               onOpenMcp={onOpenMcp}
               onOpenMemory={onOpenMemory}

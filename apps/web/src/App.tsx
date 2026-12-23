@@ -90,7 +90,7 @@ export default function App() {
             personas={app.personas}
             defaultPersonaId={app.defaultId}
             skills={app.skills}
-            customAgents={app.customAgents}
+            pluginAgents={app.pluginAgents}
             pluginPanels={app.pluginPanels}
             extensionsRefreshSeq={app.extensionsRefreshSeq}
             selectedAgent={app.selectedAgent}

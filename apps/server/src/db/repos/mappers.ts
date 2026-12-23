@@ -9,7 +9,6 @@ import {
   type ApprovalStatus,
   type Artifact,
   type ChatMessage,
-  type CustomAgent,
   type McpApprovalMode,
   type McpServer,
   type McpTransport,
@@ -34,7 +33,6 @@ import {
   type AcpMessageRow,
   type ApprovalRow,
   type ArtifactRow,
-  type CustomAgentRow,
   type McpServerRow,
   type MemoryRow,
   type MessageRow,
@@ -137,33 +135,6 @@ export function mapMcpServer(row: McpServerRow): McpServer {
     enabled: Boolean(row.enabled),
     approvalMode: row.approval_mode as McpApprovalMode,
     timeoutMs: row.timeout_ms,
-    source: 'db',
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
-
-export function mapCustomAgent(row: CustomAgentRow): CustomAgent {
-  const parsedEffort = row.reasoning_effort
-    ? ReasoningEffortSchema.safeParse(row.reasoning_effort)
-    : undefined;
-  return {
-    id: row.id,
-    slug: row.slug,
-    name: row.name,
-    avatar: row.avatar ?? undefined,
-    description: row.description,
-    systemPrompt: row.system_prompt,
-    provider: (row.provider ?? undefined) as ProviderKind | undefined,
-    model: row.model ?? undefined,
-    baseUrl: row.base_url ?? undefined,
-    reasoningEffort: parsedEffort?.success ? parsedEffort.data : undefined,
-    temperature: row.temperature ?? undefined,
-    maxSteps: row.max_steps ?? undefined,
-    enabledTools: parseOptionalStringArray(row.enabled_tools_json) ?? [],
-    enabledSkills: parseOptionalStringArray(row.enabled_skills_json),
-    enabledMcpServerIds: parseOptionalStringArray(row.enabled_mcp_servers_json),
-    enabled: Boolean(row.enabled),
     source: 'db',
     createdAt: row.created_at,
     updatedAt: row.updated_at,

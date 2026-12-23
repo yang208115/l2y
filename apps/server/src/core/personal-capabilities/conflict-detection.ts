@@ -2,7 +2,6 @@ import {
   PERSONAL_BUILTIN_COMMAND_SLUGS,
   RESERVED_AGENT_SLUGS,
   WORKBENCH_BUILTIN_TOOL_SLUGS,
-  type CustomAgent,
   type McpServer,
   type PluginAgentSnapshot,
   type PluginConflict,
@@ -116,7 +115,6 @@ export interface DetectPluginEnableConflictsParams {
   pluginDeclaredMcp: readonly PluginMcpSnapshot[];
   dbSkills: readonly Skill[];
   fsSkills: readonly Skill[];
-  dbAgents: readonly CustomAgent[];
   dbMcpServers: readonly McpServer[];
   otherActivePluginSkills: readonly Skill[];
   otherActivePluginAgents: ReadonlyArray<{ pluginId: string; pluginName: string; snapshot: PluginAgentSnapshot }>;
@@ -160,21 +158,6 @@ export function detectPluginEnableConflicts(
         conflictingId: `builtin:agent:${slug}`,
         conflictingLabel: `内置智能体 @${slug}`,
         reason: `智能体 "@${agent.slug}" 与内置智能体冲突`,
-      });
-    }
-    for (const dbAgent of params.dbAgents) {
-      if (dbAgent.slug.toLowerCase() !== slug) continue;
-      const statusLabel = dbAgent.enabled ? '' : '（已停用）';
-      push({
-        kind: 'agent',
-        slug: agent.slug,
-        pluginId: params.pluginId,
-        pluginName: params.pluginName,
-        skillId: agent.id,
-        conflictingSource: 'db',
-        conflictingId: dbAgent.id,
-        conflictingLabel: `自定义 Agent @${dbAgent.slug} (${dbAgent.name})${statusLabel}`,
-        reason: `智能体 "@${agent.slug}" 与现有自定义 Agent "${dbAgent.name}"${statusLabel} 冲突`,
       });
     }
     for (const other of params.otherActivePluginAgents) {

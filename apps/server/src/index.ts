@@ -29,7 +29,6 @@ import { createAgentRoutes } from './routes/agents.js';
 import { createApprovalRoutes } from './routes/approvals.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
 import { localCors } from './routes/cors.js';
-import { createCustomAgentRoutes } from './routes/custom-agents.js';
 import { createFsRoutes } from './routes/fs.js';
 import { createHookRoutes } from './routes/hooks.js';
 import { createMcpRoutes } from './routes/mcp.js';
@@ -163,7 +162,6 @@ adapters.register(
     plugins: repos.plugins,
     mcpServers: repos.mcpServers,
     mcpManager,
-    customAgents: repos.customAgents,
     artifactsRepo: repos.artifacts,
     dataDir: config.dataDir,
     siwc,
@@ -206,7 +204,6 @@ const pluginIngress = new PluginIngressServer({
 const pluginService = new PluginService({
   plugins: repos.plugins,
   skills: repos.skills,
-  customAgents: repos.customAgents,
   mcpServers: repos.mcpServers,
   mcpManager,
   rooms: repos.rooms,
@@ -322,15 +319,6 @@ app.route(
   createMcpRoutes(repos.mcpServers, mcpManager, {
     plugins: repos.plugins,
     skills: repos.skills,
-    dataDir: config.dataDir,
-  }),
-);
-app.route(
-  '/api/custom-agents',
-  createCustomAgentRoutes(repos.customAgents, {
-    plugins: repos.plugins,
-    skills: repos.skills,
-    mcpServers: repos.mcpServers,
     dataDir: config.dataDir,
   }),
 );

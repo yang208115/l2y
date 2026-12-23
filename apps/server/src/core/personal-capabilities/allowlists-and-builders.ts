@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type {
-  CustomAgent,
+  PluginAgent,
   InstalledPlugin,
   McpServer,
   PluginAgentSnapshot,
@@ -22,10 +22,10 @@ export function filterServersByAllowlist(
   );
 }
 
-export function filterCustomAgentsByAllowlist(
-  agents: readonly CustomAgent[],
+export function filterPluginAgentsByAllowlist(
+  agents: readonly PluginAgent[],
   allowlist?: readonly string[],
-): CustomAgent[] {
+): PluginAgent[] {
   if (allowlist === undefined) return [...agents];
   const allowed = new Set(allowlist.map((item) => item.trim().toLowerCase()).filter(Boolean));
   return agents.filter(
@@ -134,7 +134,7 @@ export function buildRuntimePluginAgent(
   activeSkillIdsAndSlugs: Map<string, string>,
   authorizedMcpServerIdByDeclId: Map<string, string>,
   enabled: boolean,
-): CustomAgent {
+): PluginAgent {
   const grantedToolSet = new Set(rawGrants?.grantedTools ?? []);
   const effectiveTools = snapshot.allowedTools.filter(
     (t) => grantedToolSet.has(t) && !PLUGIN_AGENT_FORBIDDEN_TOOLS.has(t),
@@ -177,9 +177,6 @@ export function buildRuntimePluginAgent(
     avatar: snapshot.avatar,
     description: snapshot.description,
     systemPrompt: snapshot.systemPrompt,
-    provider: undefined,
-    model: undefined,
-    baseUrl: undefined,
     maxSteps: Math.min(Math.max(1, snapshot.maxSteps ?? 15), 20),
     enabledTools: effectiveTools,
     enabledSkills: Array.from(new Set(effectiveSkills)),

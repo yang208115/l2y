@@ -9,7 +9,7 @@ const CATEGORY_ORDER: ReadonlyArray<{ category: ToolCategory; title: string }> =
   { category: 'media', title: '图片生成与编辑 · ChatGPT 订阅' },
   { category: 'memory', title: '跨会话记忆 · 独立对话可用' },
   { category: 'skills', title: '技能调用 · 自动执行' },
-  { category: 'agents', title: '自定义智能体委派' },
+  { category: 'agents', title: '子智能体委派 · 临时 / 插件' },
   { category: 'interaction', title: '用户交互 · 独立对话可用' },
 ];
 

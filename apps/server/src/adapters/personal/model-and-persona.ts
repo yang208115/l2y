@@ -1,6 +1,6 @@
 import type {
-  CustomAgent,
   Persona,
+  PluginAgent,
   ProviderSettings,
 } from '@l2y/shared';
 import type {
@@ -19,7 +19,6 @@ import { resolveProviderSettings } from '../../core/provider-settings.js';
 import { createUtilityLanguageModel, resolveUtilityAiConfig } from '../../core/utility-ai.js';
 import type {
   ArtifactRepo,
-  CustomAgentRepo,
   McpServerRepo,
   MemoryRepo,
   PluginRepo,
@@ -35,8 +34,29 @@ import {
 } from '../personal-stream-retry.js';
 
 export const MAX_SUBAGENT_STEPS_DEFAULT = 15;
+export const DEFAULT_SUBAGENT_STEPS = 12;
+export const MAX_SUBAGENT_STEPS_CAP = 20;
+export const DEFAULT_SUBAGENT_CONCURRENCY = 3;
+export const DEFAULT_SUBAGENT_TIMEOUT_MS = 5 * 60 * 1000;
 export const MCP_ARTIFACT_THRESHOLD_BYTES = 16 * 1024;
 export const CODEX_SUBSCRIPTION_TOOLS = new Set(['web_search', 'web_fetch', 'generate_image']);
+export const SUBAGENT_FORBIDDEN_TOOLS = new Set([
+  'delegate_agent',
+  'ask_question',
+  'search_personal_archive',
+  'propose_profile_memory',
+]);
+export const DEFAULT_EPHEMERAL_SUBAGENT_TOOLS = [
+  'read_file',
+  'list_dir',
+  'find_files',
+  'search_text',
+  'git_status_diff',
+  'recall_memory',
+  'web_search',
+  'web_fetch',
+  'use_skill',
+] as const;
 
 export interface PersonalAgentOptions {
   settings?: SettingsRepo;
@@ -47,7 +67,6 @@ export interface PersonalAgentOptions {
   plugins?: PluginRepo;
   mcpServers?: McpServerRepo;
   mcpManager?: McpManager;
-  customAgents?: CustomAgentRepo;
   artifactsRepo?: ArtifactRepo;
   dataDir?: string;
   siwc?: SiwcAuthManager;
@@ -56,6 +75,8 @@ export interface PersonalAgentOptions {
   maxTotalStreamRetries?: number;
   retryBaseDelayMs?: number;
   pluginAgentTimeoutMs?: number;
+  maxConcurrentSubagents?: number;
+  subagentTimeoutMs?: number;
   resolveModel?: (persona: Persona | undefined, settings: ProviderSettings) => LanguageModel;
   streamText?: (options: Parameters<typeof streamText<ToolSet>>[0]) => {
     fullStream: AsyncIterable<TextStreamPart<ToolSet>>;
@@ -78,42 +99,72 @@ export function getPersonalRetryLimits(options: PersonalAgentOptions) {
   return { maxStreamRetries, maxTotalStreamRetries, retryBaseDelayMs };
 }
 
-export function agentLoopAbortError(agent?: CustomAgent): Error {
-  return agent?.source === 'plugin'
-    ? new Error(`Plugin agent @${agent.slug} aborted or timed out`)
-    : new Error(`${agent ? `Custom agent @${agent.slug}` : 'Personal agent'} stream aborted unexpectedly`);
+export function agentLoopAbortError(
+  target?: { kind: 'plugin'; slug: string } | { kind: 'ephemeral'; role: string },
+): Error {
+  if (target?.kind === 'plugin') {
+    return new Error(`Plugin agent @${target.slug} aborted or timed out`);
+  }
+  if (target?.kind === 'ephemeral') {
+    return new Error(`Sub-agent "${target.role}" stream aborted unexpectedly`);
+  }
+  return new Error('Personal agent stream aborted unexpectedly');
 }
 
 export function resolveEffectivePersona(
   basePersona: Persona | undefined,
-  customAgent: CustomAgent | undefined,
+  pluginAgent: PluginAgent | undefined,
 ): Persona | undefined {
-  if (!customAgent) return basePersona;
+  if (!pluginAgent) return basePersona;
   // Plugin agents always inherit host persona provider/model/baseUrl (never custom endpoints).
-  const isPlugin = customAgent.source === 'plugin';
-  const provider = isPlugin ? basePersona?.provider : (customAgent.provider ?? basePersona?.provider);
-  const model = isPlugin ? basePersona?.model : (customAgent.model ?? basePersona?.model);
-  if (!provider || !model) return undefined;
+  if (!basePersona?.provider || !basePersona?.model) return undefined;
   return {
-    id: `custom:${customAgent.id}`,
-    name: customAgent.name,
-    avatar: customAgent.avatar ?? basePersona?.avatar,
-    systemPrompt: customAgent.systemPrompt,
-    provider,
-    model,
-    baseUrl: isPlugin
-      ? basePersona?.baseUrl
-      : (customAgent.provider ? customAgent.baseUrl : (customAgent.baseUrl ?? basePersona?.baseUrl)),
-    reasoningEffort: isPlugin ? basePersona?.reasoningEffort : (customAgent.reasoningEffort ?? basePersona?.reasoningEffort),
-    temperature: isPlugin ? basePersona?.temperature : (customAgent.temperature ?? basePersona?.temperature),
-    maxSteps: isPlugin
-      ? Math.min(Math.max(1, customAgent.maxSteps ?? MAX_SUBAGENT_STEPS_DEFAULT), 20)
-      : (customAgent.maxSteps ?? basePersona?.maxSteps ?? MAX_SUBAGENT_STEPS_DEFAULT),
-    enabledTools: customAgent.enabledTools,
-    enabledSkills: customAgent.enabledSkills,
-    enabledMcpServerIds: customAgent.enabledMcpServerIds,
-    createdAt: customAgent.createdAt,
-    updatedAt: customAgent.updatedAt,
+    id: `plugin:${pluginAgent.id}`,
+    name: pluginAgent.name,
+    avatar: pluginAgent.avatar ?? basePersona.avatar,
+    systemPrompt: pluginAgent.systemPrompt,
+    provider: basePersona.provider,
+    model: basePersona.model,
+    baseUrl: basePersona.baseUrl,
+    reasoningEffort: basePersona.reasoningEffort,
+    temperature: basePersona.temperature,
+    maxSteps: Math.min(Math.max(1, pluginAgent.maxSteps ?? MAX_SUBAGENT_STEPS_DEFAULT), MAX_SUBAGENT_STEPS_CAP),
+    enabledTools: pluginAgent.enabledTools,
+    enabledSkills: pluginAgent.enabledSkills,
+    enabledMcpServerIds: pluginAgent.enabledMcpServerIds,
+    createdAt: pluginAgent.createdAt,
+    updatedAt: pluginAgent.updatedAt,
+  };
+}
+
+export function buildEphemeralSubAgentPersona(
+  basePersona: Persona | undefined,
+  spec: {
+    runId: string;
+    role: string;
+    systemPrompt: string;
+    enabledTools: string[];
+    maxSteps: number;
+  },
+): Persona | undefined {
+  if (!basePersona) return undefined;
+  const now = Date.now();
+  return {
+    id: `subagent:${spec.runId}`,
+    name: spec.role,
+    avatar: basePersona.avatar,
+    systemPrompt: spec.systemPrompt,
+    provider: basePersona.provider,
+    model: basePersona.model,
+    baseUrl: basePersona.baseUrl,
+    reasoningEffort: basePersona.reasoningEffort,
+    temperature: basePersona.temperature,
+    maxSteps: Math.min(Math.max(1, spec.maxSteps), MAX_SUBAGENT_STEPS_CAP),
+    enabledTools: spec.enabledTools,
+    enabledSkills: basePersona.enabledSkills,
+    enabledMcpServerIds: [],
+    createdAt: now,
+    updatedAt: now,
   };
 }
 
@@ -156,11 +207,10 @@ export async function resolveModelForPersona(
   options: PersonalAgentOptions,
   persona: Persona | undefined,
   signal: AbortSignal,
-  customAgent?: CustomAgent,
+  pluginAgent?: PluginAgent,
 ): Promise<LanguageModel> {
   if (
-    customAgent?.source === 'plugin'
-    && customAgent.modelProfile === 'utility'
+    pluginAgent?.modelProfile === 'utility'
     && !options.resolveModel
   ) {
     if (!options.settings) {

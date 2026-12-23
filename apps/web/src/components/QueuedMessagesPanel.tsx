@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentKind, Artifact, CustomAgent, QueuedMessage } from '@l2y/shared';
+import type { AgentKind, Artifact, PluginAgent, QueuedMessage } from '@l2y/shared';
 import { ArrowRight, Check, ChevronDown, Paperclip, Pencil, Trash2, X } from 'lucide-react';
 
 interface Props {
@@ -7,7 +7,7 @@ interface Props {
   isRunning: boolean;
   runningAgent?: AgentKind;
   artifacts: Artifact[];
-  customAgents: CustomAgent[];
+  pluginAgents: PluginAgent[];
   onSendNow: (queuedId: string) => Promise<void>;
   onEdit: (queuedId: string, content: string) => Promise<void>;
   onDelete: (queuedId: string) => Promise<void>;
@@ -24,7 +24,7 @@ export function QueuedMessagesPanel({
   isRunning,
   runningAgent,
   artifacts,
-  customAgents,
+  pluginAgents,
   onSendNow,
   onEdit,
   onDelete,
@@ -142,16 +142,16 @@ export function QueuedMessagesPanel({
       <ol className="m-0 flex max-h-[196px] list-none flex-col gap-0.5 overflow-y-auto px-1.5 pb-1.5 pt-0.5">
         {items.map((item) => {
           const isEditing = editingId === item.id;
-          const customAgent = item.customAgentId
-            ? customAgents.find((a) => a.id === item.customAgentId)
+          const pluginAgent = item.customAgentId
+            ? pluginAgents.find((a) => a.id === item.customAgentId)
             : undefined;
           const showBuiltInTag = Boolean(
             item.targetAgent
             && item.targetAgent !== 'personal'
             && !startsWithMention(item.content, item.targetAgent),
           );
-          const showCustomTag = Boolean(
-            customAgent && !startsWithMention(item.content, customAgent.slug),
+          const showPluginTag = Boolean(
+            pluginAgent && !startsWithMention(item.content, pluginAgent.slug),
           );
           const attachedTitles = item.inputArtifactIds.map(
             (id) => artifacts.find((a) => a.id === id)?.title ?? id,
@@ -220,9 +220,9 @@ export function QueuedMessagesPanel({
                         @{item.targetAgent}
                       </span>
                     )}
-                    {!showBuiltInTag && showCustomTag && customAgent && (
+                    {!showBuiltInTag && showPluginTag && pluginAgent && (
                       <span className="agent-tag shrink-0" data-agent="personal">
-                        @{customAgent.slug}
+                        @{pluginAgent.slug}
                       </span>
                     )}
                     <span className="line-clamp-2 min-w-0 flex-1 whitespace-pre-wrap break-words text-[13.5px] leading-[1.45] text-ink-primary">

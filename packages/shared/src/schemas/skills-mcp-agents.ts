@@ -2,8 +2,6 @@ import { z } from 'zod';
 import {
   MAX_PERSONAL_MAX_STEPS,
   MIN_PERSONAL_MAX_STEPS,
-  ProviderKindSchema,
-  ReasoningEffortSchema,
 } from './common.js';
 
 // --- Skills ---
@@ -218,11 +216,11 @@ export const ImportMcpJsonInputSchema = z.object({
   overwrite: z.boolean().default(true),
 });
 
-// --- Custom Agents ---
+// --- Plugin Agents ---
 
 export const RESERVED_AGENT_SLUGS = new Set(['personal', 'codex', 'agy']);
 
-export const CustomAgentSlugSchema = z
+export const PluginAgentSlugSchema = z
   .string()
   .trim()
   .toLowerCase()
@@ -231,25 +229,20 @@ export const CustomAgentSlugSchema = z
     message: 'Slug cannot be a built-in agent name (personal, codex, agy).',
   });
 
-export const CustomAgentSchema = z.object({
+export const PluginAgentSchema = z.object({
   id: z.string().min(1),
-  slug: CustomAgentSlugSchema,
+  slug: PluginAgentSlugSchema,
   name: z.string().min(1).max(64),
   avatar: z.string().max(128).optional(),
   description: z.string().max(400).default(''),
   systemPrompt: z.string(),
-  provider: ProviderKindSchema.optional(),
-  model: z.string().min(1).optional(),
-  baseUrl: z.string().optional(),
-  reasoningEffort: ReasoningEffortSchema.optional(),
-  temperature: z.number().min(0).max(2).optional(),
   maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).optional(),
   enabledTools: z.array(z.string()).default([]),
   enabledSkills: z.array(z.string()).optional(),
   enabledMcpServerIds: z.array(z.string()).optional(),
   enabled: z.boolean().default(true),
-  source: z.enum(['db', 'plugin']).default('db'),
-  pluginId: z.string().min(1).optional(),
+  source: z.literal('plugin').default('plugin'),
+  pluginId: z.string().min(1),
   pluginName: z.string().min(1).optional(),
   pluginVersion: z.string().min(1).optional(),
   modelProfile: z.enum(['room_persona', 'utility']).optional(),
@@ -257,40 +250,4 @@ export const CustomAgentSchema = z.object({
   conflictReason: z.string().optional(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
-});
-
-export const CreateCustomAgentInputSchema = z.object({
-  slug: CustomAgentSlugSchema,
-  name: z.string().trim().min(1).max(64),
-  avatar: z.string().trim().max(128).optional(),
-  description: z.string().trim().max(400).default(''),
-  systemPrompt: z.string().default(''),
-  provider: ProviderKindSchema.optional(),
-  model: z.string().trim().min(1).optional(),
-  baseUrl: z.string().trim().optional(),
-  reasoningEffort: ReasoningEffortSchema.optional(),
-  temperature: z.number().min(0).max(2).optional(),
-  maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).optional(),
-  enabledTools: z.array(z.string()).default(['read_file', 'list_dir', 'find_files', 'search_text', 'git_status_diff', 'recall_memory']),
-  enabledSkills: z.array(z.string()).optional(),
-  enabledMcpServerIds: z.array(z.string()).optional(),
-  enabled: z.boolean().default(true),
-});
-
-export const UpdateCustomAgentInputSchema = z.object({
-  slug: CustomAgentSlugSchema.optional(),
-  name: z.string().trim().min(1).max(64).optional(),
-  avatar: z.string().trim().max(128).nullable().optional(),
-  description: z.string().trim().max(400).optional(),
-  systemPrompt: z.string().optional(),
-  provider: ProviderKindSchema.nullable().optional(),
-  model: z.string().trim().min(1).nullable().optional(),
-  baseUrl: z.string().trim().nullable().optional(),
-  reasoningEffort: z.union([ReasoningEffortSchema, z.literal('')]).nullable().optional(),
-  temperature: z.number().min(0).max(2).nullable().optional(),
-  maxSteps: z.number().int().min(MIN_PERSONAL_MAX_STEPS).max(MAX_PERSONAL_MAX_STEPS).nullable().optional(),
-  enabledTools: z.array(z.string()).optional(),
-  enabledSkills: z.array(z.string()).nullable().optional(),
-  enabledMcpServerIds: z.array(z.string()).nullable().optional(),
-  enabled: z.boolean().optional(),
 });

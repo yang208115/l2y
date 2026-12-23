@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { TranslationStatusEntry } from '../../useSession.js';
+import { DelegatedSubagentBar } from './DelegatedSubagentBar.js';
 import { SubagentActivityBar, resolveSubagentDisplayLabel } from './SubagentActivityBar.js';
 import { seconds, toolStatusLabel, type TraceViewMode } from './helpers.js';
 
@@ -463,19 +464,21 @@ export function ToolsTrace({
   const visibleCalls = toolCalls?.filter((call) => call.toolName !== 'exit_plan_mode') ?? [];
   if (!visibleCalls.length) return null;
   const rootCalls = visibleCalls.filter((call) => !isSubagentToolCall(call));
+  const delegatedCalls = rootCalls.filter((call) => call.toolName === 'delegate_agent');
+  const standardCalls = rootCalls.filter((call) => call.toolName !== 'delegate_agent');
   const subagentCalls = visibleCalls.filter((call) => isSubagentToolCall(call));
-  const anyHasOutput = rootCalls.some((call) => Boolean(call.outputSummary));
+  const anyHasOutput = standardCalls.some((call) => Boolean(call.outputSummary));
 
   return (
     <>
-      {rootCalls.length > 0 && (
+      {standardCalls.length > 0 && (
         <details
           data-seg="trace"
           className="group/trace my-1.5 mb-3 text-[13px] text-ink-muted [[data-seg=text]+&]:mt-2.5"
         >
           <summary className="inline-flex list-none items-center gap-[7px] rounded-[8px] bg-subtle px-2.5 py-1 text-[12.5px] font-medium text-ink-secondary hover:bg-hover hover:text-ink-primary [&::-webkit-details-marker]:hidden">
             <Wrench size={14} aria-hidden="true" />
-            <span>{rootCalls.length} 次工具调用</span>
+            <span>{standardCalls.length} 次工具调用</span>
             <ChevronRight
               size={14}
               className="transition-transform duration-[140ms] ease-[ease] group-open/trace:rotate-90"
@@ -483,7 +486,7 @@ export function ToolsTrace({
             />
           </summary>
           <div className="mt-2 flex flex-col gap-1 rounded-[10px] border border-border bg-surface px-2.5 py-2">
-            {rootCalls.map((call) => (
+            {standardCalls.map((call) => (
               <ToolCallRow
                 key={call.toolCallId}
                 call={call}
@@ -496,6 +499,15 @@ export function ToolsTrace({
             ))}
           </div>
         </details>
+      )}
+      {delegatedCalls.length > 0 && (
+        <DelegatedSubagentBar
+          calls={delegatedCalls}
+          liveNow={liveNow}
+          agent={agent}
+          onInspectToolCall={onInspectToolCall}
+          onOpenTeamwork={onOpenTeamwork}
+        />
       )}
       {subagentCalls.length > 0 && (
         <SubagentActivityBar

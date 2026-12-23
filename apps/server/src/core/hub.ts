@@ -5,8 +5,8 @@ import type {
   AskBtwInput,
   BtwState,
   ChatMessage,
-  CustomAgent,
   EditMessageInput,
+  PluginAgent,
   QueuedMessage,
   Room,
   SendMessageInput,
@@ -53,7 +53,7 @@ import {
   formatTaskError,
   getDraftOp,
   isRoomBusyOp,
-  resolveCustomAgentTargetOp,
+  resolvePluginAgentTargetOp,
   resolveTargetAgentOp,
   type HubContext,
   type SendQueuedNowResult,
@@ -109,13 +109,13 @@ export class RoomHub {
     return resolveTargetAgentOp(content, explicitTarget);
   }
 
-  resolveCustomAgentTarget(
+  resolvePluginAgentTarget(
     content: string,
     explicitTarget?: AgentKind,
     explicitCustomAgentId?: string,
     room?: Room,
-  ): CustomAgent | undefined {
-    return resolveCustomAgentTargetOp(this.ctx, content, explicitTarget, explicitCustomAgentId, room);
+  ): PluginAgent | undefined {
+    return resolvePluginAgentTargetOp(this.ctx, content, explicitTarget, explicitCustomAgentId, room);
   }
 
   verifyHookToken(taskId: string, token: string | undefined): boolean {
@@ -215,7 +215,7 @@ export class RoomHub {
   resolveExternalTarget(
     room: Room,
     content: string,
-  ): { targetAgent: AgentKind; customAgent?: CustomAgent } | undefined {
+  ): { targetAgent: AgentKind; pluginAgent?: PluginAgent } | undefined {
     return resolveExternalTargetOp(this.ctx, room, content);
   }
 

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type {
-  CustomAgent,
+  PluginAgent,
   McpServer,
   Persona,
   PluginAgentSnapshot,
@@ -12,7 +12,6 @@ import type {
   Skill,
 } from '@l2y/shared';
 import type {
-  CustomAgentRepo,
   McpServerRepo,
   PluginRepo,
   SkillRepo,
@@ -21,7 +20,7 @@ import { discoverFilesystemSkills } from '../../skills/loader.js';
 import {
   buildRuntimeDeclaredMcpServer,
   buildRuntimePluginAgent,
-  filterCustomAgentsByAllowlist,
+  filterPluginAgentsByAllowlist,
   filterServersByAllowlist,
   pluginToSkills,
 } from './allowlists-and-builders.js';
@@ -30,10 +29,9 @@ import { detectPluginEnableConflicts } from './conflict-detection.js';
 export interface ResolvePersonalCapabilitiesInput {
   workspacePath?: string;
   persona?: Persona;
-  customAgent?: CustomAgent;
+  pluginAgent?: PluginAgent;
   repos: {
     skills?: SkillRepo;
-    customAgents?: CustomAgentRepo;
     mcpServers?: McpServerRepo;
     plugins?: PluginRepo;
   };
@@ -46,8 +44,8 @@ export interface ResolvedPersonalCapabilities {
   workspacePath: string;
   skills: Skill[];
   allSkills: Skill[];
-  customAgents: CustomAgent[];
-  allCustomAgents: CustomAgent[];
+  pluginAgents: PluginAgent[];
+  allPluginAgents: PluginAgent[];
   /** Allowed MCP servers only — NEVER connects or calls collectTools(). */
   mcpServers: McpServer[];
   allMcpServers: McpServer[];
@@ -74,9 +72,6 @@ export function resolvePersonalCapabilities(
   const fsSkills = includeFs
     ? discoverFilesystemSkills(input.dataDir, resolvedWs || undefined)
     : [];
-  const dbAgents = input.repos.customAgents
-    ? input.repos.customAgents.list({ enabledOnly: false })
-    : [];
   const dbMcpServers = input.repos.mcpServers
     ? input.repos.mcpServers.list({ enabledOnly: false })
     : [];
@@ -97,8 +92,8 @@ export function resolvePersonalCapabilities(
 
   const activePluginSkills: Skill[] = [];
   const inactivePluginSkills: Skill[] = [];
-  const activePluginAgents: CustomAgent[] = [];
-  const inactivePluginAgents: CustomAgent[] = [];
+  const activePluginAgents: PluginAgent[] = [];
+  const inactivePluginAgents: PluginAgent[] = [];
   const activePluginDeclaredMcp: McpServer[] = [];
   const inactivePluginDeclaredMcp: McpServer[] = [];
   const activePluginPanels: ResolvedPluginPanel[] = [];
@@ -178,7 +173,6 @@ export function resolvePersonalCapabilities(
         pluginPanels: plugin.panels,
         dbSkills,
         fsSkills,
-        dbAgents,
         dbMcpServers,
         otherActivePluginSkills: otherSkills,
         otherActivePluginAgents: allActiveAgentEntries,
@@ -317,8 +311,8 @@ export function resolvePersonalCapabilities(
     ...nonPluginMerged.filter((s) => s.enabled && !pausedSlugs.has(s.slug.toLowerCase())),
     ...activePluginSkills.filter((s) => !pausedSlugs.has(s.slug.toLowerCase())),
   ];
-  const skillAllowlist = input.customAgent
-    ? input.customAgent.enabledSkills
+  const skillAllowlist = input.pluginAgent
+    ? input.pluginAgent.enabledSkills
     : input.persona?.enabledSkills;
   if (skillAllowlist !== undefined) {
     const allowed = new Set(skillAllowlist.map((item) => item.trim().toLowerCase()).filter(Boolean));
@@ -327,23 +321,17 @@ export function resolvePersonalCapabilities(
     );
   }
 
-  const annotatedDbAgents = dbAgents.map((agent) => {
-    const reason = agentConflictReasonBySlug.get(agent.slug.toLowerCase());
-    return reason ? { ...agent, conflictReason: `因与已启用插件冲突已暂停：${reason}` } : agent;
-  });
-  const allCustomAgents: CustomAgent[] = [
-    ...annotatedDbAgents,
+  const allPluginAgents: PluginAgent[] = [
     ...activePluginAgents,
     ...inactivePluginAgents,
   ];
 
-  const mergedEnabledAgents: CustomAgent[] = [
-    ...dbAgents.filter((a) => a.enabled && !pausedAgentSlugs.has(a.slug.toLowerCase())),
-    ...activePluginAgents.filter((a) => a.enabled && !pausedAgentSlugs.has(a.slug.toLowerCase())),
-  ];
-  const customAgents = input.customAgent
+  const mergedEnabledAgents: PluginAgent[] = activePluginAgents.filter(
+    (a) => a.enabled && !pausedAgentSlugs.has(a.slug.toLowerCase()),
+  );
+  const pluginAgents = input.pluginAgent
     ? []
-    : filterCustomAgentsByAllowlist(mergedEnabledAgents, input.persona?.enabledAgentIds);
+    : filterPluginAgentsByAllowlist(mergedEnabledAgents, input.persona?.enabledAgentIds);
 
   const annotatedDbMcp = dbMcpServers.map((server) => {
     const reason = mcpConflictReasonBySlug.get(server.slug.toLowerCase());
@@ -358,8 +346,8 @@ export function resolvePersonalCapabilities(
     ...dbMcpServers.filter((s) => s.enabled && !pausedMcpSlugs.has(s.slug.toLowerCase())),
     ...activePluginDeclaredMcp.filter((s) => s.enabled && !pausedMcpSlugs.has(s.slug.toLowerCase())),
   ];
-  const mcpAllowlist = input.customAgent
-    ? input.customAgent.enabledMcpServerIds
+  const mcpAllowlist = input.pluginAgent
+    ? input.pluginAgent.enabledMcpServerIds
     : input.persona?.enabledMcpServerIds;
   const mcpServers = filterServersByAllowlist(mergedEnabledMcp, mcpAllowlist);
 
@@ -375,8 +363,8 @@ export function resolvePersonalCapabilities(
     workspacePath: resolvedWs,
     skills: activeSkills,
     allSkills,
-    customAgents,
-    allCustomAgents,
+    pluginAgents,
+    allPluginAgents,
     mcpServers,
     allMcpServers,
     panels,

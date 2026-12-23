@@ -17,7 +17,6 @@ import {
   setDefaultPersona,
   updateSettings,
 } from '../api/client.js';
-import { CustomAgentManager } from './CustomAgentManager.js';
 import { McpManager } from './McpManager.js';
 import { MemoryManager } from './MemoryManager.js';
 import { Modal } from './Modal.js';
@@ -452,15 +451,6 @@ export function SettingsModal({
                     tools={health?.tools ?? []}
                     toolDefinitions={health?.toolDefinitions}
                     onDelete={onDeletePersona}
-                  />
-                )}
-                {tab === 'Agents' && (
-                  <CustomAgentManager
-                    workspacePath={workspacePath}
-                    tools={health?.tools ?? []}
-                    toolDefinitions={health?.toolDefinitions}
-                    onChanged={onExtensionsChanged}
-                    onSubViewChange={setSubView}
                   />
                 )}
                 {tab === 'Collaborators' && (

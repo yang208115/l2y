@@ -100,7 +100,6 @@ export function createHarness(t: TestContext, opts?: { onDiskDb?: boolean; allow
   const pluginService = new PluginService({
     plugins: repos.plugins,
     skills: repos.skills,
-    customAgents: repos.customAgents,
     mcpServers: repos.mcpServers,
     mcpManager,
     rooms: repos.rooms,

@@ -405,28 +405,8 @@ test('chatgpt-oauth routes Codex profiles to /codex/responses with required Code
   ]);
 });
 
-test('PersonalAgentAdapter accumulates multi-step and custom subagent token usage without overwriting parent contextUsed', async (t) => {
-  const db = initDatabase({
-    dataDir: os.tmpdir(),
-    artifactsDir: os.tmpdir(),
-    dbPath: ':memory:',
-    host: '127.0.0.1',
-    port: 4321,
-    defaultModel: 'test',
-    defaultProvider: 'openai',
-  });
-  t.after(() => db.close());
-  const repos = createRepositories(db);
-  const subAgent = repos.customAgents.create({
-    slug: 'reviewer',
-    name: 'Reviewer',
-    description: 'Reviews code',
-    systemPrompt: 'Review carefully.',
-    enabledTools: [],
-  });
-
+test('PersonalAgentAdapter accumulates multi-step and ephemeral subagent token usage without overwriting parent contextUsed', async (t) => {
   const { ctx, events } = setup(t, ['delegate_agent']);
-  ctx.persona!.enabledAgentIds = [subAgent.id];
 
   const parentModel = new MockLanguageModelV4({
     doStream: [
@@ -436,7 +416,7 @@ test('PersonalAgentAdapter accumulates multi-step and custom subagent token usag
             type: 'tool-call',
             toolName: 'delegate_agent',
             toolCallId: 'del-1',
-            input: JSON.stringify({ agent: 'reviewer', task: 'check src' }),
+            input: JSON.stringify({ role: 'Reviewer', task: 'check src', tools: [] }),
           },
           {
             type: 'finish',
@@ -488,10 +468,9 @@ test('PersonalAgentAdapter accumulates multi-step and custom subagent token usag
 
   let callCount = 0;
   await new PersonalAgentAdapter({
-    customAgents: repos.customAgents,
     resolveModel: (selected) => {
       callCount++;
-      if (selected?.id === `custom:${subAgent.id}`) return subModel;
+      if (selected?.id?.startsWith('subagent:')) return subModel;
       return parentModel;
     },
   }).run(ctx);
