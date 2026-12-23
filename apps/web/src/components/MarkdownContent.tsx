@@ -4,8 +4,9 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-import { Check, Copy, Download, ExternalLink } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Maximize2 } from 'lucide-react';
 import { buildLocalFileUrl, openLocalFile, type ApiRequestError } from '../api/client.js';
+import { DiagramPreviewModal } from './DiagramPreviewModal.js';
 import {
   markdownUrlTransform,
   normalizeMarkdownLocalFileLinks,
@@ -18,6 +19,7 @@ let diagramId = 0;
 function Diagram({ source, dark }: { source: string; dark: boolean }) {
   const [svg, setSvg] = useState('');
   const [failed, setFailed] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   useEffect(() => {
     let disposed = false;
@@ -46,9 +48,44 @@ function Diagram({ source, dark }: { source: string; dark: boolean }) {
     };
   }, [source, dark]);
 
+  const handleDiagramClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    const target = event.target;
+    if (target instanceof Element && target.closest('a')) {
+      return;
+    }
+    if (window.getSelection()?.toString().trim()) {
+      return;
+    }
+    setPreviewOpen(true);
+  }, []);
+
   if (failed) return <CodeBlock language="mermaid" source={source} />;
   return svg ? (
-    <div className="diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+    <>
+      <div className="diagram">
+        <div
+          className="diagram-canvas"
+          onClick={handleDiagramClick}
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+        <button
+          type="button"
+          className="diagram-zoom-trigger"
+          aria-label="放大预览图表"
+          title="放大预览"
+          onClick={() => setPreviewOpen(true)}
+        >
+          <Maximize2 size={13} aria-hidden="true" />
+          <span>点击放大</span>
+        </button>
+      </div>
+      {previewOpen && (
+        <DiagramPreviewModal svg={svg} onClose={() => setPreviewOpen(false)} />
+      )}
+    </>
   ) : (
     <pre className="preview">{source}</pre>
   );

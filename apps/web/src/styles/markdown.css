@@ -163,16 +163,249 @@
 }
 
 .diagram {
-  overflow: auto;
-  text-align: center;
-  padding: 12px;
+  position: relative;
+  overflow: hidden;
   border-radius: 10px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
+  transition: border-color 0.15s ease;
+}
+
+.diagram:hover {
+  border-color: var(--border-strong);
+}
+
+.diagram-canvas {
+  overflow: auto;
+  text-align: center;
+  padding: 12px;
+  cursor: zoom-in;
 }
 
 .diagram svg {
   margin: auto;
+}
+
+.diagram-zoom-trigger {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  opacity: 0;
+  pointer-events: auto;
+  transition: opacity 0.15s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.diagram:hover .diagram-zoom-trigger,
+.diagram:focus-within .diagram-zoom-trigger,
+.diagram-zoom-trigger:focus-visible {
+  opacity: 1;
+}
+
+.diagram-zoom-trigger:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+@media (hover: none) {
+  .diagram-zoom-trigger {
+    opacity: 0.88;
+  }
+}
+
+/* Mermaid Diagram Fullscreen Preview Dialog */
+dialog.diagram-preview-modal {
+  width: min(94vw, 1440px);
+  height: min(90dvh, 960px);
+  max-width: 96vw;
+  max-height: 92dvh;
+  overflow: hidden;
+}
+
+dialog.diagram-preview-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.diagram-preview-modal .dialog-shell {
+  padding: 14px 18px 16px;
+  overflow: hidden;
+}
+
+dialog.diagram-preview-modal .dialog-head {
+  align-items: center;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.diagram-preview-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  touch-action: manipulation;
+}
+
+.diagram-preview-tool-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--ink-secondary);
+}
+
+.diagram-preview-scale {
+  min-width: 48px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.diagram-preview-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border-strong);
+}
+
+.diagram-preview-reset-btn {
+  height: 28px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.diagram-preview-reset-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.diagram-preview-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--border-strong) 50%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 20px 20px;
+  contain: layout paint;
+  cursor: grab;
+}
+
+.diagram-preview-viewport[data-dragging='true'] {
+  cursor: grabbing;
+}
+
+.diagram-preview-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.diagram-preview-stage[data-ready='false'] {
+  visibility: hidden;
+}
+
+.diagram-preview-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.diagram-preview-svg svg {
+  display: block;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.diagram-preview-hint {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--ink-muted);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.diagram-preview-hint-touch {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .diagram-preview-hint-desktop {
+    display: none;
+  }
+
+  .diagram-preview-hint-touch {
+    display: inline;
+  }
+}
+
+@media (max-width: 640px) {
+  dialog.diagram-preview-modal {
+    width: 96vw;
+    height: 90dvh;
+    border-radius: 14px;
+  }
+
+  dialog.diagram-preview-modal .dialog-shell {
+    padding: 10px 12px 12px;
+  }
+
+  dialog.diagram-preview-modal .dialog-head {
+    gap: 8px;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+  }
+
+  .diagram-preview-reset-btn {
+    width: 28px;
+    padding: 0;
+  }
+
+  .diagram-preview-reset-label {
+    display: none;
+  }
 }
 
 .table-scroll,
