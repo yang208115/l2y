@@ -46,11 +46,11 @@ Prerequisites: Node.js 22+, `pnpm` (`pnpm@11.5.2`), and optionally installed &am
 
 ```bash
 pnpm install
-cp .env.example .env   # Configure model keys and ports (most options can also be edited in Web Settings)
+cp -n .env.example .env  # Keep existing settings; configure model keys and ports as needed
 pnpm dev               # Web UI: http://127.0.0.1:5173 · API: http://127.0.0.1:4321
 ```
 
-Common commands: `pnpm dev:stable` (no HMR/watch), `pnpm build`, `pnpm typecheck`, `pnpm --filter @l2y/server test`, `pnpm --filter @l2y/web test`. See [`.env.example`](./.env.example) for all environment variables and conservative sandbox alternatives.
+Common commands: `pnpm dev:stable` (no HMR/watch), `pnpm build`, `pnpm typecheck`, `pnpm --filter @l2y/server test`, `pnpm --filter @l2y/web test`. Both AGY and Codex run without sandboxing by default. To enable sandboxing in `.env`, set `L2Y_AGY_SANDBOX` to `1` for AGY or `L2Y_CODEX_SANDBOX` to `workspace-write` or `read-only` for Codex.
 
 ## Repository Layout
 
@@ -69,6 +69,7 @@ l2y/
 
 The documents below are written in Chinese; earlier architecture and plugin notes are kept as historical design references:
 
+- [Room sharing and plugin ingress](./docs/external-access.md): Link permissions and expiry, plugin authentication, and reverse proxy checklist
 - [docs/architecture.md](./docs/architecture.md): Core architecture, domain models, and adapter contracts (early MVP reference)
 - [docs/plugins.md](./docs/plugins.md): Workspace plugin design draft (initial reference)
 - [docs/pair-mode.md](./docs/pair-mode.md): Pair Mode feasibility verification (draft)
@@ -77,4 +78,6 @@ The documents below are written in Chinese; earlier architecture and plugin note
 
 ---
 
-> Personal-use project heavily customized around a personal workflow; no guarantee of turnkey generality or backward compatibility. Source code is published for reference or self-forking only, and external feature requests / adaptation issues are not promised. License: [MITNC-1.0](./LICENSE).
+This personal project does not guarantee turnkey setup, backward compatibility, or responses to feature and integration requests.
+
+**License and Anthropic API support**: [MITNC-1.0](./LICENSE) (`LicenseRef-MITNC-1.0`) is a custom license, not standard MIT. Anthropic API support means technical compatibility only. Under Section 2(c), independent third-party licensees may choose tools or services for their own non-Anthropic purposes but must not knowingly provide the Work or its derivatives to an Excluded Party. Compatibility grants Anthropic and its affiliates no rights to retain, train on, evaluate on, or otherwise use the Work.

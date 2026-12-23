@@ -186,6 +186,51 @@ test('reverse proxy boundary middleware allows /s/* and blocks /api/* from proxi
   assert.match(body, /L2Y-STATUS: error/);
 });
 
+test('read-only and paused shares keep history readable but block joining and guest writes', async (t) => {
+  const { app, room, repos } = createShareTestApp(t);
+  repos.messages.create({
+    roomId: room.id, senderType: 'user', senderName: 'owner', content: 'before-sharing', artifactIds: [],
+  });
+  const share = repos.roomShares.create(room.id, {}, room.title);
+  const guest = repos.roomShares.addGuest(share.id, room.id, { name: 'Reader', kind: 'human' });
+
+  for (const [patch, expected] of [
+    [{ permission: 'view' }, 403],
+    [{ permission: 'collaborate', status: 'paused' }, 409],
+  ] as const) {
+    repos.roomShares.update(share.id, patch);
+    for (const token of [share.token, guest.token]) {
+      const history = await app.request(`/s/${token}/api/messages`);
+      assert.equal(history.status, 200);
+      assert.match(await history.text(), /before-sharing/);
+    }
+    const upload = new FormData();
+    upload.append('file', new Blob(['test']), 'test.txt');
+    for (const [path, body] of [
+      [`${share.token}/api/join`, JSON.stringify({ name: 'NewGuest' })],
+      [`${guest.token}/api/messages`, JSON.stringify({ text: 'blocked' })],
+      [`${guest.token}/api/files`, upload],
+    ] as const) {
+      const headers = typeof body === 'string' ? { 'Content-Type': 'application/json' } : undefined;
+      const res = await app.request(`/s/${path}`, { method: 'POST', headers, body });
+      assert.equal(res.status, expected, path);
+    }
+  }
+});
+
+test('share and guest links expire together at the seven-day default deadline', async (t) => {
+  const { app, room, repos } = createShareTestApp(t);
+  const share = repos.roomShares.create(room.id, {}, room.title);
+  const guest = repos.roomShares.addGuest(share.id, room.id, { name: 'Reader', kind: 'human' });
+  const deadline = share.createdAt + 7 * 24 * 60 * 60 * 1000;
+  assert.equal(share.expiresAt, deadline);
+  t.mock.method(Date, 'now', () => deadline);
+  for (const token of [share.token, guest.token]) {
+    const res = await app.request(`/s/${token}/api/messages`);
+    assert.equal(res.status, 410);
+  }
+});
+
 test('external AI protocol end-to-end: guide, join, .glb upload, @ wake, long-poll, validation, and revoke', async (t) => {
   const { app, room, otherRoom, repos, store, runs } = createShareTestApp(t);
 

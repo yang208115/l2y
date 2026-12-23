@@ -46,11 +46,11 @@
 
 ```bash
 pnpm install
-cp .env.example .env   # 填入模型密钥与基础端口配置（多数项亦可在 Web 设置页修改）
+cp -n .env.example .env  # 不覆盖已有配置；按需填写模型密钥和端口
 pnpm dev               # Web UI: http://127.0.0.1:5173 · API: http://127.0.0.1:4321
 ```
 
-常用命令：`pnpm dev:stable`（禁用 HMR/watch 稳定模式）、`pnpm build`、`pnpm typecheck`、`pnpm --filter @l2y/server test`、`pnpm --filter @l2y/web test`。完整环境变量参见 [`.env.example`](./.env.example)。
+常用命令：`pnpm dev:stable`（禁用 HMR/watch 稳定模式）、`pnpm build`、`pnpm typecheck`、`pnpm --filter @l2y/server test`、`pnpm --filter @l2y/web test`。AGY 和 Codex 默认均不开启沙箱。如需启用，在 `.env` 中将 `L2Y_AGY_SANDBOX` 设为 `1`，或将 `L2Y_CODEX_SANDBOX` 设为 `workspace-write` 或 `read-only`。
 
 ## 仓库结构
 
@@ -67,6 +67,7 @@ l2y/
 
 ## 文档索引
 
+- [房间分享与插件外部入口](./docs/external-access.md)：链接权限与过期、插件鉴权、反向代理检查表
 - [docs/architecture.md](./docs/architecture.md)：核心架构、领域模型与适配器契约
 - [docs/plugins.md](./docs/plugins.md)：工作区插件设计文档
 - [docs/pair-mode.md](./docs/pair-mode.md)：Pair Mode 接入可行性验证（草案）
@@ -75,4 +76,6 @@ l2y/
 
 ---
 
-> 个人自用项目，围绕个人工作流高度自定义，不保证通用开箱体验与向后兼容；代码公开仅供浏览参考或自行 Fork，暂不承诺响应外部功能请求与适配 Issue。协议：[MITNC-1.0](./LICENSE)。
+个人自用项目，不保证开箱即用或向后兼容，也不承诺响应外部功能请求与适配 Issue。
+
+**许可与 Anthropic 接口**：本项目采用自定义许可 [MITNC-1.0](./LICENSE)（`LicenseRef-MITNC-1.0`），不是标准 MIT。支持 Anthropic API 仅表示技术兼容。按第 2(c) 条，独立第三方被许可人可为自身非 Anthropic 目的选用工具或服务，但不得明知对方属于排除对象仍向其提供本作品或衍生作品。接口兼容不授予 Anthropic 或其关联方保留、训练、评估或使用本作品的权利。
