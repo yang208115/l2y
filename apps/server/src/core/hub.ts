@@ -18,6 +18,7 @@ import type {
 } from '@l2y/shared';
 import type { AdapterRegistry } from '../adapters/types.js';
 import type { Repositories } from '../db/repos.js';
+import type { AgyQuotaGuard } from './agy-quota-guard.js';
 import type { ApprovalGate } from './approvals.js';
 import type { ArtifactStore } from './artifacts.js';
 import { Continuations } from './collab/continuations.js';
@@ -78,6 +79,7 @@ export class RoomHub {
     utilityAi?: UtilityAiService,
     safetyGuard?: SafetyGuardService,
     dataDir?: string,
+    agyQuotaGuard?: AgyQuotaGuard,
   ) {
     const ctx: HubContext = {
       repos,
@@ -90,6 +92,7 @@ export class RoomHub {
       utilityAi,
       safetyGuard,
       dataDir,
+      agyQuotaGuard,
       continuations: new Continuations(repos),
       runningTasks: new Map(),
       roomBtwThreads: new Map(),

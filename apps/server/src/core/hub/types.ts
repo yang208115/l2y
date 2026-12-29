@@ -16,6 +16,7 @@ import type {
 import type { AdapterRegistry, AdapterRunContext } from '../../adapters/types.js';
 import type { Repositories } from '../../db/repos.js';
 import { extractSlashSkillInvocation } from '../../skills/loader.js';
+import type { AgyQuotaGuard } from '../agy-quota-guard.js';
 import type { ApprovalGate } from '../approvals.js';
 import type { ArtifactStore } from '../artifacts.js';
 import type { Continuations, SteerReceipts } from '../collab/continuations.js';
@@ -74,6 +75,7 @@ export interface HubContext {
   readonly utilityAi?: UtilityAiService;
   readonly safetyGuard?: SafetyGuardService;
   readonly dataDir?: string;
+  readonly agyQuotaGuard?: AgyQuotaGuard;
   readonly continuations: Continuations;
   readonly runningTasks: Map<string, RunningTaskHandle>;
   readonly roomBtwThreads: Map<string, Map<string, BtwThreadEntry>>;

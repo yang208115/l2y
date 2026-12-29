@@ -362,12 +362,24 @@ export class AgyUsageService {
     return agyQuotaRefreshMs(snapshot.groups);
   }
 
-  async read(options: { refresh?: boolean } = {}): Promise<AgyUsageSnapshot> {
+  peekCache(): { snapshot: AgyUsageSnapshot; fresh: boolean } | undefined {
+    if (!this.cached) return undefined;
+    const fresh = !this.staleCache && this.now() - this.cached.fetchedAt < this.ttlFor(this.cached);
+    return { snapshot: structuredClone(this.cached), fresh };
+  }
+
+  async read(options: { refresh?: boolean; maxAgeMs?: number } = {}): Promise<AgyUsageSnapshot> {
     const refresh = Boolean(options.refresh);
 
     if (!refresh) {
-      if (this.cached && !this.staleCache && this.now() - this.cached.fetchedAt < this.ttlFor(this.cached)) {
-        return structuredClone(this.cached);
+      if (this.cached && !this.staleCache) {
+        const baseTtl = this.ttlFor(this.cached);
+        const effectiveTtl = options.maxAgeMs !== undefined
+          ? Math.min(baseTtl, Math.max(0, options.maxAgeMs))
+          : baseTtl;
+        if (this.now() - this.cached.fetchedAt < effectiveTtl) {
+          return structuredClone(this.cached);
+        }
       }
       if (this.lastFailure && this.now() < this.lastFailure.retryAt) {
         return structuredClone(this.lastFailure.snapshot);

@@ -503,7 +503,17 @@ export function editAndResendMessageOp(
   }, target);
 }
 
-export async function cancelTaskOp(hub: HubContext, taskId: string): Promise<Task | undefined> {
+export interface CancelTaskOptions {
+  error?: string;
+  systemMessage?: string;
+  systemSenderName?: string;
+}
+
+export async function cancelTaskOp(
+  hub: HubContext,
+  taskId: string,
+  options?: CancelTaskOptions,
+): Promise<Task | undefined> {
   const handle = hub.runningTasks.get(taskId);
   const task = hub.repos.tasks.getById(taskId);
   if (!task || !handle) return task;
@@ -516,10 +526,22 @@ export async function cancelTaskOp(hub: HubContext, taskId: string): Promise<Tas
 
   const updated = hub.repos.tasks.updateIfNonTerminal(taskId, {
     status: 'cancelled',
+    ...(options?.error ? { error: options.error } : {}),
     finishedAt: Date.now(),
   });
   if (updated?.transitioned) {
     hub.bus.emit(updated.task.roomId, { type: 'task_updated', task: updated.task });
+    if (options?.systemMessage) {
+      const msg = hub.repos.messages.create({
+        roomId: updated.task.roomId,
+        senderType: 'system',
+        senderName: options.systemSenderName ?? 'system',
+        content: options.systemMessage,
+        taskId,
+        artifactIds: [],
+      });
+      hub.bus.emit(updated.task.roomId, { type: 'message_created', message: msg });
+    }
   }
   return updated?.task;
 }

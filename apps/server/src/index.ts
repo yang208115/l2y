@@ -5,10 +5,12 @@ import { Hono } from 'hono';
 import { ZodError } from 'zod';
 import { AcpSessionPool } from './adapters/acp-session-pool.js';
 import { AgyAcpAdapter, applyAgySessionTitleUpdate } from './adapters/agy-acp.js';
+import { AgyUsageService } from './adapters/agy-usage.js';
 import { CodexAdapter, resolveCodexSandboxMode } from './adapters/codex.js';
 import { PersonalAgentAdapter } from './adapters/personal.js';
 import { AdapterRegistry } from './adapters/types.js';
 import { loadConfig } from './config.js';
+import { AgyQuotaGuard } from './core/agy-quota-guard.js';
 import { AgyTeamworkMonitor } from './core/agy-teamwork/index.js';
 import { ApprovalGate } from './core/approvals.js';
 import { ArtifactStore } from './core/artifacts.js';
@@ -120,11 +122,17 @@ const onBackgroundApproval = createBackgroundApprovalHandler({
   safetyGuard,
   utilityAi,
 });
+const agyUsageService = new AgyUsageService();
+const agyQuotaGuard = new AgyQuotaGuard({
+  usageService: agyUsageService,
+  settings: repos.settings,
+});
 const agyAdapter = new AgyAcpAdapter({
   mode: process.env.L2Y_AGY_MODE,
   sandbox: process.env.L2Y_AGY_SANDBOX === '1',
   settings: repos.settings,
   acpMessages: repos.acpMessages,
+  usageService: agyUsageService,
   sessionPool: acpSessionPool,
   onBackgroundApproval,
   onSessionBound: (roomId, sessionId) => teamworkMonitor.notifyActivity(roomId, sessionId),
@@ -233,6 +241,7 @@ const hub = new RoomHub(
   utilityAi,
   safetyGuard,
   config.dataDir,
+  agyQuotaGuard,
 );
 const shareService = new ShareService(repos, bus, hub, artifacts);
 

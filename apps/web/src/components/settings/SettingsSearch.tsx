@@ -7,6 +7,7 @@ import type {
 } from '@l2y/shared';
 import { ArrowRight, SearchX } from 'lucide-react';
 import type { AgentsHealthState } from './CollaboratorsPanel.js';
+import { AgyQuotaCircuitBreakerControl } from './AgyQuotaCircuitBreakerControl.js';
 import {
   DefaultApprovalModeSettingControl,
   DefaultPersonaSettingControl,
@@ -209,6 +210,14 @@ export function SettingsSearch({
               onProviderStatusUpdated(next);
               void onRefreshHealth();
             }}
+          />
+        );
+      case 'agy_quota_circuit_breaker':
+        return (
+          <AgyQuotaCircuitBreakerControl
+            compact
+            status={providerStatus}
+            onStatusUpdated={onProviderStatusUpdated}
           />
         );
       case 'max_handoffs':

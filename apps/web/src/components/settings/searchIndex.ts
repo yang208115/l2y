@@ -10,6 +10,7 @@ export type SearchResultKind =
   | 'openai_base_url'
   | 'anthropic_key'
   | 'google_key'
+  | 'agy_quota_circuit_breaker'
   | 'max_handoffs'
   | 'jump';
 
@@ -226,6 +227,28 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     description: '配置头像、系统提示词、服务商/模型、采样参数及分组工具权限',
     keywords: ['人设', '提示词', 'prompt', '模型', 'temperature', '工具', '权限', 'persona'],
     kind: 'jump',
+  },
+  {
+    id: 'collab-agy-quota-breaker',
+    tab: 'Collaborators',
+    categoryLabel: '协作者',
+    title: 'Antigravity 5 小时额度熔断',
+    description: '当 @agy 对应模型分组的 5 小时剩余额度低于阈值时自动掐断当前任务（默认 5%）',
+    keywords: [
+      'agy',
+      'antigravity',
+      '熔断',
+      '额度',
+      '5h',
+      '5小时',
+      '掐断',
+      '自动停止',
+      '限额',
+      'quota',
+      'circuit',
+      'breaker',
+    ],
+    kind: 'agy_quota_circuit_breaker',
   },
   {
     id: 'collab-handoffs',

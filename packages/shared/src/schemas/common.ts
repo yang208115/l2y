@@ -216,6 +216,11 @@ export const DEFAULT_MAX_HANDOFFS = 3;
 export const MIN_MAX_HANDOFFS = 0;
 export const MAX_MAX_HANDOFFS = 20;
 
+export const DEFAULT_AGY_QUOTA_CIRCUIT_BREAKER_ENABLED = true;
+export const DEFAULT_AGY_QUOTA_CIRCUIT_BREAKER_MIN_5H_PERCENT = 5;
+export const MIN_AGY_QUOTA_CIRCUIT_BREAKER_PERCENT = 1;
+export const MAX_AGY_QUOTA_CIRCUIT_BREAKER_PERCENT = 50;
+
 export const ProviderSettingsSchema = z.object({
   openaiApiKey: z.string().trim().optional(),
   openaiBaseUrl: z.string().trim().optional(),
@@ -226,6 +231,13 @@ export const ProviderSettingsSchema = z.object({
 export const UpdateProviderSettingsInputSchema = ProviderSettingsSchema.extend({
   maxHandoffs: z.number().int().min(MIN_MAX_HANDOFFS).max(MAX_MAX_HANDOFFS).optional(),
   defaultApprovalMode: ApprovalModeSchema.optional(),
+  agyQuotaCircuitBreakerEnabled: z.boolean().optional(),
+  agyQuotaCircuitBreakerMin5hPercent: z
+    .number()
+    .int()
+    .min(MIN_AGY_QUOTA_CIRCUIT_BREAKER_PERCENT)
+    .max(MAX_AGY_QUOTA_CIRCUIT_BREAKER_PERCENT)
+    .optional(),
 }).strict();
 
 export const SettingValueSourceSchema = z.enum(['local', 'env', 'none']);
@@ -240,6 +252,12 @@ export const ProviderSettingsStatusSchema = z.object({
   googleApiKeyHint: z.string(),
   maxHandoffs: z.number().int().min(MIN_MAX_HANDOFFS).max(MAX_MAX_HANDOFFS),
   defaultApprovalMode: ApprovalModeSchema,
+  agyQuotaCircuitBreakerEnabled: z.boolean(),
+  agyQuotaCircuitBreakerMin5hPercent: z
+    .number()
+    .int()
+    .min(MIN_AGY_QUOTA_CIRCUIT_BREAKER_PERCENT)
+    .max(MAX_AGY_QUOTA_CIRCUIT_BREAKER_PERCENT),
   openaiApiKeySource: SettingValueSourceSchema.optional(),
   openaiBaseUrlSource: SettingValueSourceSchema.optional(),
   anthropicApiKeySource: SettingValueSourceSchema.optional(),

@@ -25,13 +25,25 @@ export function createSettingsRoutes(settings: SettingsRepo, utilityAi?: Utility
   app.patch('/', async (c) => {
     const input = UpdateProviderSettingsInputSchema.safeParse(await c.req.json());
     if (!input.success) return c.json({ error: 'Invalid provider settings' }, 400);
-    const { maxHandoffs, defaultApprovalMode, ...rest } = input.data;
+    const {
+      maxHandoffs,
+      defaultApprovalMode,
+      agyQuotaCircuitBreakerEnabled,
+      agyQuotaCircuitBreakerMin5hPercent,
+      ...rest
+    } = input.data;
     const entries: Record<string, string | undefined> = { ...rest };
     if (maxHandoffs !== undefined) {
       entries.maxHandoffs = String(maxHandoffs);
     }
     if (defaultApprovalMode !== undefined) {
       entries.defaultApprovalMode = defaultApprovalMode;
+    }
+    if (agyQuotaCircuitBreakerEnabled !== undefined) {
+      entries.agyQuotaCircuitBreakerEnabled = String(agyQuotaCircuitBreakerEnabled);
+    }
+    if (agyQuotaCircuitBreakerMin5hPercent !== undefined) {
+      entries.agyQuotaCircuitBreakerMin5hPercent = String(agyQuotaCircuitBreakerMin5hPercent);
     }
     settings.setMany(entries);
     return c.json(providerStatus(settings));

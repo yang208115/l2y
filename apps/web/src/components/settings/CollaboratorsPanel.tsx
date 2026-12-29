@@ -9,6 +9,7 @@ import { Check, Copy, RefreshCw } from 'lucide-react';
 import { copyTextToClipboard } from '../../lib/clipboard.js';
 import { AgyUsageCard } from '../AgyUsageCard.js';
 import { AgentAvatar } from '../Avatar.js';
+import { AgyQuotaCircuitBreakerControl } from './AgyQuotaCircuitBreakerControl.js';
 import { MaxHandoffsControl } from './MaxHandoffsControl.js';
 
 export interface AgentsHealthState {
@@ -141,6 +142,11 @@ export function CollaboratorsPanel({
           />
         </section>
       )}
+
+      <AgyQuotaCircuitBreakerControl
+        status={providerStatus}
+        onStatusUpdated={onProviderStatusUpdated}
+      />
 
       <MaxHandoffsControl
         status={providerStatus}

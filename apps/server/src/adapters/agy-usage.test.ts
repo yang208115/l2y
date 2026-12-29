@@ -206,3 +206,42 @@ test('AgyUsageService supports adaptive TTL cache, refresh bypass, invalidateCac
   await failService.read();
   assert.equal(calls, 6);
 });
+
+test('AgyUsageService supports peekCache and maxAgeMs cache cap', async () => {
+  let now = 100_000;
+  let calls = 0;
+  const service = new AgyUsageService({
+    now: () => now,
+    execUsage: async () => {
+      calls += 1;
+      return { stdout: SAMPLE_AGY_USAGE_JSON, stderr: '' };
+    },
+  });
+
+  assert.equal(service.peekCache(), undefined);
+
+  await service.read();
+  assert.equal(calls, 1);
+
+  const freshPeek = service.peekCache();
+  assert.ok(freshPeek);
+  assert.equal(freshPeek.fresh, true);
+  assert.equal(freshPeek.snapshot.available, true);
+
+  // Within adaptive 30s TTL and within maxAgeMs 15s -> reuse cache
+  now += 10_000;
+  await service.read({ maxAgeMs: 15_000 });
+  assert.equal(calls, 1);
+
+  // Still within adaptive 30s TTL (age 20s) but exceeds maxAgeMs 15s -> re-fetch
+  now += 10_000;
+  await service.read({ maxAgeMs: 15_000 });
+  assert.equal(calls, 2);
+
+  // invalidateCache marks cached entry as stale while preserving snapshot for inspection
+  service.invalidateCache();
+  const stalePeek = service.peekCache();
+  assert.ok(stalePeek);
+  assert.equal(stalePeek.fresh, false);
+  assert.equal(stalePeek.snapshot.available, true);
+});

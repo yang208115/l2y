@@ -7,6 +7,7 @@ import { evaluateHandoffBrake } from '../collab/handoff-guard.js';
 import { resolvePersonalCapabilities } from '../personal-capabilities.js';
 import { TaskTelemetryTracker } from '../task-telemetry.js';
 import { resolveHandoffContext, resolveHistoryOverflowRefs } from './handoff-context.js';
+import { cancelTaskOp } from './messaging-and-hooks.js';
 import { createTaskStreamHandlers, type TaskRunOutcomeState } from './task-runner-stream.js';
 import { createTaskTranslationHelpers } from './task-runner-translations.js';
 import {
@@ -17,6 +18,15 @@ import {
   type HubContext,
   type RunningTaskHandle,
 } from './types.js';
+
+function isAgyUsageOnlyPrompt(task: Task): boolean {
+  if (task.agent !== 'agy' || task.inputArtifactIds.length > 0) return false;
+  const normalized = task.prompt
+    .trim()
+    .replace(/^@agy(?:\s+|[：:]\s*|[,，]\s*)/i, '')
+    .trim();
+  return /^\/usage(?:\s|$)/i.test(normalized);
+}
 
 export function executeTaskOp(
   hub: HubContext,
@@ -154,7 +164,18 @@ async function runTaskOp(
 
   let runCtx: AdapterRunContext | undefined;
   let handle: RunningTaskHandle | undefined;
+  let stopQuotaMonitor: (() => void) | undefined;
+  let runtimeConfirmedModel: string | undefined;
   const adapter = hub.adapters.get(task.agent);
+  const shouldGuardAgyQuota =
+    task.agent === 'agy' && Boolean(hub.agyQuotaGuard) && !isAgyUsageOnlyPrompt(task);
+  const getLiveAgyModel = () =>
+    runtimeConfirmedModel
+      ? { modelName: runtimeConfirmedModel }
+      : {
+          modelName: adapter.resolveActiveModel?.(normalizedWorkspace)?.model,
+          modelValue: hub.repos.settings.get('agyModel') || undefined,
+        };
   const initialModel =
     task.agent === 'personal'
       ? (persona ? { model: persona.model, provider: persona.provider } : undefined)
@@ -214,7 +235,10 @@ async function runTaskOp(
       telemetry: {
         markRequestStart: (at) => telemetryTracker.markRequestStart(at ?? Date.now()),
         markModelActivity: (at) => telemetryTracker.markModelActivity(at ?? Date.now()),
-        setModel: (model, provider) => telemetryTracker.setModel(model, provider),
+        setModel: (model, provider) => {
+          if (model) runtimeConfirmedModel = model;
+          telemetryTracker.setModel(model, provider);
+        },
       },
       emit,
       reportRetry: (detail) => emitSystemFeedback(hub, task.roomId, detail, task.id),
@@ -236,6 +260,34 @@ async function runTaskOp(
     };
     handle = createdHandle;
     hub.runningTasks.set(taskId, createdHandle);
+    if (shouldGuardAgyQuota && !signal.aborted) {
+      const preflightTrip = await hub.agyQuotaGuard!.checkPreflight({
+        ...getLiveAgyModel(),
+        signal,
+      });
+      if (preflightTrip && !signal.aborted) {
+        controller.abort();
+        outcomeState.settled = true;
+        const updated = hub.repos.tasks.updateIfNonTerminal(taskId, {
+          status: 'cancelled',
+          error: preflightTrip.reason,
+          finishedAt: Date.now(),
+        });
+        if (updated?.transitioned) {
+          hub.bus.emit(task.roomId, { type: 'task_updated', task: updated.task });
+          const notice = hub.repos.messages.create({
+            roomId: task.roomId,
+            senderType: 'system',
+            senderName: '额度熔断',
+            content: preflightTrip.message,
+            taskId,
+            artifactIds: [],
+          });
+          hub.bus.emit(task.roomId, { type: 'message_created', message: notice });
+        }
+        return;
+      }
+    }
     if (normalizedWorkspace) {
       const baseline = await hub.artifacts.snapshotWorkspace(normalizedWorkspace);
       runCtx.baseline = baseline;
@@ -245,6 +297,25 @@ async function runTaskOp(
       });
     }
     if (!signal.aborted) {
+      if (shouldGuardAgyQuota) {
+        stopQuotaMonitor = hub.agyQuotaGuard!.startTaskMonitor({
+          getModel: getLiveAgyModel,
+          signal,
+          onTripped: (trip) => {
+            if (signal.aborted || outcomeState.settled || handle?.closing) return;
+            void cancelTaskOp(hub, taskId, {
+              error: trip.reason,
+              systemMessage: trip.message,
+              systemSenderName: '额度熔断',
+            }).catch((err) => {
+              console.error(
+                `[l2y-server] Failed to abort task on AGY quota breach (task=${taskId}):`,
+                err,
+              );
+            });
+          },
+        });
+      }
       telemetryTracker.markStarted(Date.now());
       await adapter.run(runCtx);
     }
@@ -279,6 +350,7 @@ async function runTaskOp(
       });
     }
   } finally {
+    stopQuotaMonitor?.();
     if (signal.aborted && !outcomeState.settled) {
       const partialMsg = persistPartialDraft('cancelled');
       refreshLazyAdapterModel();
