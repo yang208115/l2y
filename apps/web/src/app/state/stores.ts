@@ -7,9 +7,12 @@ import type {
 } from '@l2y/shared';
 import type { PetSessionSignal } from '../../pets/store.js';
 import {
+  persistAgentBySession,
   persistCollapsedWorkspaces,
+  readAgentBySession,
   readCollapsedWorkspaces,
 } from '../storage.js';
+import { queueUiPreferencesPatch } from '../ui-preferences-sync.js';
 
 export const IDLE_PET_SIGNAL: PetSessionSignal = {
   mood: 'idle',
@@ -312,16 +315,27 @@ export const resetPetSignal = petSignalStore.reset;
 export const subscribePetSignal = petSignalStore.subscribe;
 export const getPetSignalSnapshot = petSignalStore.getSnapshot;
 
+export function isWorkspaceCollapsed(
+  state: Record<string, boolean>,
+  workspacePath: string,
+): boolean {
+  return state[workspacePath] !== false;
+}
+
 export interface CollapsedWorkspacesStore {
   getSnapshot: () => Record<string, boolean>;
   subscribe: (listener: () => void) => () => void;
   expand: (workspacePath: string) => void;
   toggle: (workspacePath: string) => void;
+  collapseAll: (workspacePaths: string[]) => void;
+  expandAll: (workspacePaths: string[]) => void;
+  hydrate: (serverMap: Record<string, boolean>, dirtyKeys?: ReadonlySet<string>) => void;
 }
 
 export function createCollapsedWorkspacesStore(
   read: () => Record<string, boolean>,
   persist: (next: Record<string, boolean>) => void,
+  onPatch?: (patch: Record<string, boolean>) => void,
 ): CollapsedWorkspacesStore {
   let state: Record<string, boolean> | undefined;
   const listeners = new Set<() => void>();
@@ -350,14 +364,71 @@ export function createCollapsedWorkspacesStore(
     expand: (workspacePath) => {
       if (!workspacePath) return;
       const current = ensureState();
-      if (!current[workspacePath]) return;
+      if (current[workspacePath] === false) return;
       state = { ...current, [workspacePath]: false };
       persist(state);
+      onPatch?.({ [workspacePath]: false });
       notify();
     },
     toggle: (workspacePath) => {
+      if (!workspacePath) return;
       const current = ensureState();
-      state = { ...current, [workspacePath]: !current[workspacePath] };
+      const nextVal = !isWorkspaceCollapsed(current, workspacePath);
+      state = { ...current, [workspacePath]: nextVal };
+      persist(state);
+      onPatch?.({ [workspacePath]: nextVal });
+      notify();
+    },
+    collapseAll: (workspacePaths) => {
+      const current = ensureState();
+      let changed = false;
+      const next = { ...current };
+      const patch: Record<string, boolean> = {};
+      for (const workspacePath of workspacePaths) {
+        if (!workspacePath || next[workspacePath] === true) continue;
+        next[workspacePath] = true;
+        patch[workspacePath] = true;
+        changed = true;
+      }
+      if (!changed) return;
+      state = next;
+      persist(state);
+      onPatch?.(patch);
+      notify();
+    },
+    expandAll: (workspacePaths) => {
+      const current = ensureState();
+      let changed = false;
+      const next = { ...current };
+      const patch: Record<string, boolean> = {};
+      for (const workspacePath of workspacePaths) {
+        if (!workspacePath || next[workspacePath] === false) continue;
+        next[workspacePath] = false;
+        patch[workspacePath] = false;
+        changed = true;
+      }
+      if (!changed) return;
+      state = next;
+      persist(state);
+      onPatch?.(patch);
+      notify();
+    },
+    hydrate: (serverMap, dirtyKeys) => {
+      const current = ensureState();
+      const next: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(serverMap)) {
+        if (!dirtyKeys?.has(k)) {
+          next[k] = v;
+        }
+      }
+      if (dirtyKeys) {
+        for (const k of dirtyKeys) {
+          if (k in current) {
+            next[k] = current[k];
+          }
+        }
+      }
+      state = next;
       persist(state);
       notify();
     },
@@ -367,8 +438,99 @@ export function createCollapsedWorkspacesStore(
 export const collapsedWorkspacesStore = createCollapsedWorkspacesStore(
   readCollapsedWorkspaces,
   persistCollapsedWorkspaces,
+  (patch) => queueUiPreferencesPatch({ collapsedWorkspaces: patch }),
 );
 export const expandWorkspace = collapsedWorkspacesStore.expand;
 export const toggleWorkspace = collapsedWorkspacesStore.toggle;
+export const collapseAllWorkspaces = collapsedWorkspacesStore.collapseAll;
+export const expandAllWorkspaces = collapsedWorkspacesStore.expandAll;
 export const subscribeCollapsedWorkspaces = collapsedWorkspacesStore.subscribe;
 export const getCollapsedWorkspacesSnapshot = collapsedWorkspacesStore.getSnapshot;
+
+export interface AgentBySessionStore {
+  getSnapshot: () => Record<string, AgentKind>;
+  subscribe: (listener: () => void) => () => void;
+  set: (sessionKey: string, agent: AgentKind) => void;
+  remove: (sessionKey: string) => void;
+  hydrate: (serverMap: Record<string, AgentKind>, dirtyKeys?: ReadonlySet<string>) => void;
+}
+
+export function createAgentBySessionStore(
+  read: () => Record<string, AgentKind>,
+  persist: (next: Record<string, AgentKind>) => void,
+  onPatch?: (patch: Record<string, AgentKind | null>) => void,
+): AgentBySessionStore {
+  let state: Record<string, AgentKind> | undefined;
+  const listeners = new Set<() => void>();
+
+  const ensureState = (): Record<string, AgentKind> => {
+    if (state === undefined) {
+      state = read();
+    }
+    return state;
+  };
+
+  const notify = () => {
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  return {
+    getSnapshot: ensureState,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set: (sessionKey, agent) => {
+      if (!sessionKey) return;
+      const current = ensureState();
+      if (current[sessionKey] === agent) return;
+      state = { ...current, [sessionKey]: agent };
+      persist(state);
+      onPatch?.({ [sessionKey]: agent });
+      notify();
+    },
+    remove: (sessionKey) => {
+      if (!sessionKey) return;
+      const current = ensureState();
+      if (!(sessionKey in current)) return;
+      const { [sessionKey]: _removed, ...rest } = current;
+      state = rest;
+      persist(state);
+      onPatch?.({ [sessionKey]: null });
+      notify();
+    },
+    hydrate: (serverMap, dirtyKeys) => {
+      const current = ensureState();
+      const next: Record<string, AgentKind> = {};
+      for (const [k, v] of Object.entries(serverMap)) {
+        if (!dirtyKeys?.has(k)) {
+          next[k] = v;
+        }
+      }
+      if (dirtyKeys) {
+        for (const k of dirtyKeys) {
+          if (k in current) {
+            next[k] = current[k];
+          }
+        }
+      }
+      state = next;
+      persist(state);
+      notify();
+    },
+  };
+}
+
+export const agentBySessionStore = createAgentBySessionStore(
+  readAgentBySession,
+  persistAgentBySession,
+  (patch) => queueUiPreferencesPatch({ agentBySession: patch }),
+);
+export const setSessionAgentInStore = agentBySessionStore.set;
+export const removeSessionAgentInStore = agentBySessionStore.remove;
+export const subscribeAgentBySession = agentBySessionStore.subscribe;
+export const getAgentBySessionSnapshot = agentBySessionStore.getSnapshot;

@@ -30,6 +30,7 @@ const {
   deriveSafetyGuardReady,
   deriveSelectedAgent,
   deriveSessionKey,
+  isWorkspaceCollapsed,
   resolveEffectivePetSignal,
 } = await import('../src/app/state/stores.ts');
 
@@ -114,7 +115,7 @@ test('resolveEffectivePetSignal overrides idle signal on error and preserves act
   }
 });
 
-test('createCollapsedWorkspacesStore lazy-reads, toggles, persists, and avoids no-op expands', () => {
+test('createCollapsedWorkspacesStore defaults unseen workspaces to collapsed, expands, toggles, and batches', () => {
   let readCount = 0;
   const persisted: Record<string, boolean>[] = [];
   let notifications = 0;
@@ -136,29 +137,60 @@ test('createCollapsedWorkspacesStore lazy-reads, toggles, persists, and avoids n
   assert.deepEqual(store.getSnapshot(), { '/repo/a': true });
   assert.equal(readCount, 1);
 
+  // Unseen workspaces default to collapsed
+  assert.equal(isWorkspaceCollapsed(store.getSnapshot(), '/repo/a'), true);
+  assert.equal(isWorkspaceCollapsed(store.getSnapshot(), '/repo/b'), true);
+
   store.expand('');
-  store.expand('/repo/b');
   assert.equal(persisted.length, 0);
   assert.equal(notifications, 0);
 
-  store.expand('/repo/a');
-  assert.deepEqual(store.getSnapshot(), { '/repo/a': false });
-  assert.deepEqual(persisted, [{ '/repo/a': false }]);
-  assert.equal(notifications, 1);
-
-  store.expand('/repo/a');
+  // Expanding an unseen workspace persists false; repeating is a no-op
+  store.expand('/repo/b');
+  assert.deepEqual(store.getSnapshot(), { '/repo/a': true, '/repo/b': false });
+  assert.equal(isWorkspaceCollapsed(store.getSnapshot(), '/repo/b'), false);
   assert.equal(persisted.length, 1);
   assert.equal(notifications, 1);
 
-  store.toggle('/repo/a');
-  assert.deepEqual(store.getSnapshot(), { '/repo/a': true });
+  store.expand('/repo/b');
+  assert.equal(persisted.length, 1);
+  assert.equal(notifications, 1);
+
+  // Expanding an explicitly collapsed workspace flips it to false
+  store.expand('/repo/a');
+  assert.deepEqual(store.getSnapshot(), { '/repo/a': false, '/repo/b': false });
   assert.equal(persisted.length, 2);
   assert.equal(notifications, 2);
 
-  store.toggle('/repo/c');
-  assert.deepEqual(store.getSnapshot(), { '/repo/a': true, '/repo/c': true });
+  // Toggle flips expanded <-> collapsed on both seen and unseen paths
+  store.toggle('/repo/a');
+  assert.equal(isWorkspaceCollapsed(store.getSnapshot(), '/repo/a'), true);
   assert.equal(persisted.length, 3);
   assert.equal(notifications, 3);
+
+  store.toggle('/repo/c');
+  assert.equal(isWorkspaceCollapsed(store.getSnapshot(), '/repo/c'), false);
+  assert.equal(persisted.length, 4);
+  assert.equal(notifications, 4);
+
+  // Batch collapseAll / expandAll and no-op guards
+  store.collapseAll(['/repo/a', '/repo/b', '/repo/c']);
+  assert.deepEqual(store.getSnapshot(), { '/repo/a': true, '/repo/b': true, '/repo/c': true });
+  assert.equal(persisted.length, 5);
+  assert.equal(notifications, 5);
+
+  store.collapseAll(['/repo/a', '/repo/b', '/repo/c']);
+  assert.equal(persisted.length, 5);
+  assert.equal(notifications, 5);
+
+  store.expandAll(['/repo/a', '/repo/c']);
+  assert.deepEqual(store.getSnapshot(), { '/repo/a': false, '/repo/b': true, '/repo/c': false });
+  assert.equal(persisted.length, 6);
+  assert.equal(notifications, 6);
+
+  store.expandAll(['/repo/a', '/repo/c']);
+  assert.equal(persisted.length, 6);
+  assert.equal(notifications, 6);
 });
 
 test('deriveSafetyGuardReady handles explicit flag, apiKeySource fallback, and undefined', () => {

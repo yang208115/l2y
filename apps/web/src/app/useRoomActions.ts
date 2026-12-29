@@ -34,8 +34,8 @@ import {
   executeSaveWorkspaceModalAction,
   type WorkspaceModalTarget,
 } from './room-action-guards.js';
-import { expandWorkspace } from './state/stores.js';
-import { persistAgentBySession } from './storage.js';
+import { expandWorkspace, removeSessionAgentInStore } from './state/stores.js';
+import { clearStashedDraft, getStashedDraft } from './storage.js';
 
 interface UseRoomActionsParams {
   nav: NavigationController;
@@ -51,7 +51,6 @@ interface UseRoomActionsParams {
   clearDraftOverridesForKey: (targetKey: string) => void;
   defaultApprovalMode: ApprovalMode;
   agentBySession: Record<string, AgentKind>;
-  setAgentBySession: Dispatch<SetStateAction<Record<string, AgentKind>>>;
   selectedAgent: AgentKind;
   setSessionAgent: (key: string, next: AgentKind) => void;
   setShareModalOpen: Dispatch<SetStateAction<boolean>>;
@@ -83,7 +82,6 @@ export function useRoomActions(p: UseRoomActionsParams) {
     clearDraftOverridesForKey,
     defaultApprovalMode,
     agentBySession,
-    setAgentBySession,
     selectedAgent,
     setSessionAgent,
     setShareModalOpen,
@@ -179,12 +177,10 @@ export function useRoomActions(p: UseRoomActionsParams) {
       const remaining = roomsRef.current.filter((r) => r.id !== target.id);
       removeRoomState(target.id);
       nav.markRoomDeleted(target.id);
-      setAgentBySession((prev) => {
-        if (!(target.id in prev)) return prev;
-        const { [target.id]: _removed, ...rest } = prev;
-        persistAgentBySession(rest);
-        return rest;
-      });
+      removeSessionAgentInStore(target.id);
+      if (getStashedDraft(target.id)) {
+        clearStashedDraft(target.id);
+      }
       const nextTarget = resolveRoomDeletionTarget({
         deletedRoom: target,
         remainingRooms: remaining,

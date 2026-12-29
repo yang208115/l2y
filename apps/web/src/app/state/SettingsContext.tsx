@@ -23,8 +23,22 @@ import {
   setDefaultPersona,
   updatePersona,
 } from '../../api/client.js';
+import { hydratePetsSettings, readRawStoredPetsSettings } from '../../pets/store.js';
+import { hydrateSoundEnabled, readRawStoredSoundEnabled } from '../../sound.js';
+import { hydrateColorScheme, readRawStoredColorScheme } from '../../theme.js';
+import {
+  hydrateStashedDrafts,
+  readAgentBySession,
+  readCollapsedWorkspaces,
+  readRawStashedDrafts,
+} from '../storage.js';
+import { hydrateUiPreferences } from '../ui-preferences-sync.js';
 import { useAppUiActions } from './ShellUiContext.js';
-import { deriveSafetyGuardReady } from './stores.js';
+import {
+  agentBySessionStore,
+  collapsedWorkspacesStore,
+  deriveSafetyGuardReady,
+} from './stores.js';
 
 export interface SettingsContextValue {
   personas: Persona[];
@@ -74,6 +88,26 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         if (!disposed) setDefaultApprovalMode(next.defaultApprovalMode);
       })
       .catch(() => {});
+    void hydrateUiPreferences({
+      readLocal: () => ({
+        colorScheme: readRawStoredColorScheme(),
+        soundEnabled: readRawStoredSoundEnabled(),
+        pets: readRawStoredPetsSettings() ?? undefined,
+        collapsedWorkspaces: readCollapsedWorkspaces(),
+        agentBySession: readAgentBySession(),
+        stashedDrafts: readRawStashedDrafts(),
+      }),
+      applyColorScheme: hydrateColorScheme,
+      applySoundEnabled: hydrateSoundEnabled,
+      applyPets: hydratePetsSettings,
+      applyCollapsedWorkspaces: (serverMap, dirtyKeys) => {
+        collapsedWorkspacesStore.hydrate(serverMap, dirtyKeys);
+      },
+      applyAgentBySession: (serverMap, dirtyKeys) => {
+        agentBySessionStore.hydrate(serverMap, dirtyKeys);
+      },
+      applyStashedDrafts: hydrateStashedDrafts,
+    });
     return () => {
       disposed = true;
     };

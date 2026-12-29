@@ -5,6 +5,7 @@ import {
   UpdateProviderSettingsInputSchema,
   UpdateRemoteAccessInputSchema,
   UpdateShareSettingsInputSchema,
+  UpdateUiPreferencesInputSchema,
   UpdateUtilityAiSettingsInputSchema,
   UtilityAiModelsRequestSchema,
   UtilityAiTestRequestSchema,
@@ -21,6 +22,7 @@ import {
   validateSharePublicBaseUrl,
 } from '../core/share-service.js';
 import { isAllowedLocalOrTrustedRequest } from '../core/trusted-origins.js';
+import { getUiPreferences, updateUiPreferences } from '../core/ui-preferences.js';
 import { UtilityAiService } from '../core/utility-ai.js';
 import type { SettingsRepo } from '../db/repos.js';
 
@@ -175,6 +177,21 @@ export function createSettingsRoutes(
       const msg = err instanceof Error ? err.message : '更新远程访问配置失败';
       return c.json({ error: msg }, 400);
     }
+  });
+
+  app.get('/ui-preferences', (c) => {
+    return c.json(getUiPreferences(settings));
+  });
+
+  app.patch('/ui-preferences', async (c) => {
+    if (!isAllowedLocalOrTrustedRequest(c.req.header('origin'), c.req.header('sec-fetch-site'))) {
+      return c.json({ error: '禁止跨站修改界面偏好配置', code: 'FORBIDDEN_ORIGIN' }, 403);
+    }
+    const parsed = UpdateUiPreferencesInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: '界面偏好配置格式无效' }, 400);
+    }
+    return c.json(updateUiPreferences(settings, parsed.data));
   });
 
   return app;

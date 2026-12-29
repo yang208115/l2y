@@ -483,6 +483,58 @@ export const UpdateRemoteAccessInputSchema = z.strictObject({
   trustedOrigins: z.array(z.string().trim().max(500)).max(32).optional(),
 });
 
+export const UiColorSchemeSchema = z.enum(['light', 'dark']);
+
+export const PetSizeSchema = z.enum(['sm', 'md', 'lg', 'xl']);
+
+export const CustomPetTemplateSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(24),
+  tagline: z.string().max(60),
+  imageDataUrl: z
+    .string()
+    .max(500_000)
+    .refine((s) => s.startsWith('data:image/'), 'Invalid image data URL'),
+  createdAt: z.number().finite(),
+});
+
+export const PetInstanceConfigSchema = z.object({
+  id: z.string().min(1).max(64),
+  speciesId: z.string().min(1).max(64),
+  name: z.string().min(1).max(24),
+  linkedAgent: AgentKindSchema.optional(),
+});
+
+export const UiPetsSettingsSchema = z.object({
+  enabled: z.boolean(),
+  paused: z.boolean(),
+  size: PetSizeSchema,
+  showBubbles: z.boolean(),
+  reactToSession: z.boolean(),
+  followCursor: z.boolean(),
+  showVortexOrb: z.boolean(),
+  activePets: z.array(PetInstanceConfigSchema).max(8),
+  customTemplates: z.array(CustomPetTemplateSchema).max(6),
+});
+
+export const UiPreferencesSchema = z.object({
+  colorScheme: UiColorSchemeSchema.optional(),
+  soundEnabled: z.boolean().optional(),
+  pets: UiPetsSettingsSchema.optional(),
+  collapsedWorkspaces: z.record(z.string(), z.boolean()).optional(),
+  agentBySession: z.record(z.string(), AgentKindSchema).optional(),
+  stashedDrafts: z.record(z.string(), z.string()).optional(),
+});
+
+export const UpdateUiPreferencesInputSchema = z.strictObject({
+  colorScheme: UiColorSchemeSchema.optional(),
+  soundEnabled: z.boolean().optional(),
+  pets: UiPetsSettingsSchema.optional(),
+  collapsedWorkspaces: z.record(z.string(), z.boolean().nullable()).optional(),
+  agentBySession: z.record(z.string(), AgentKindSchema.nullable()).optional(),
+  stashedDrafts: z.record(z.string(), z.string().max(200_000).nullable()).optional(),
+});
+
 export const ImportArtifactToWorkspaceInputSchema = z.object({
   relativePath: z.string().trim().min(1).max(400),
   overwrite: z.boolean().default(false),

@@ -15,9 +15,11 @@ import type {
   StreamingDraft,
   TranslateDraftInput,
   TranslateMessageInput,
+  UiPreferences,
   UpdatePersonaInput,
   UpdateProviderSettingsInput,
   UpdateRemoteAccessInput,
+  UpdateUiPreferencesInput,
   UpdateUtilityAiSettingsInput,
   UtilityAiModelsRequest,
   UtilityAiSettingsStatus,
@@ -86,6 +88,19 @@ export function updateRemoteAccessSettings(
   input: UpdateRemoteAccessInput,
 ): Promise<RemoteAccessStatus> {
   return requestJson<RemoteAccessStatus>('/api/settings/remote-access', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function getUiPreferences(): Promise<UiPreferences> {
+  return requestJson<UiPreferences>('/api/settings/ui-preferences');
+}
+
+export function updateUiPreferences(
+  input: UpdateUiPreferencesInput,
+): Promise<UiPreferences> {
+  return requestJson<UiPreferences>('/api/settings/ui-preferences', {
     method: 'PATCH',
     body: JSON.stringify(input),
   });

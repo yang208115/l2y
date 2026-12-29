@@ -1,9 +1,11 @@
 import type { AgentKind } from '@l2y/shared';
+import { queueUiPreferencesPatch, STASH_DRAFT_PREFIX } from './ui-preferences-sync.js';
 
 export const BASE_TITLE = 'l2y — 个人智能体工作室';
 export const COLLAPSED_WS_KEY = 'l2y.collapsedWorkspaces';
 export const AGENT_BY_SESSION_KEY = 'l2y.agentBySession';
 export const WORKBENCH_OPEN_KEY = 'l2y.workbench.open';
+export { STASH_DRAFT_PREFIX };
 
 export function readInitialWorkbenchOpen(): boolean {
   try {
@@ -73,5 +75,102 @@ export function persistCollapsedWorkspaces(next: Record<string, boolean>): void 
     localStorage.setItem(COLLAPSED_WS_KEY, JSON.stringify(next));
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+let stashedDraftsCache: Map<string, string> | null = null;
+
+function ensureStashedDraftsCache(): Map<string, string> {
+  if (stashedDraftsCache !== null) return stashedDraftsCache;
+  const map = new Map<string, string>();
+  const raw = readRawStashedDrafts();
+  for (const [k, v] of Object.entries(raw)) {
+    map.set(k, v);
+  }
+  stashedDraftsCache = map;
+  return map;
+}
+
+export function readRawStashedDrafts(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(STASH_DRAFT_PREFIX)) continue;
+      const stashId = key.slice(STASH_DRAFT_PREFIX.length);
+      if (!stashId) continue;
+      const value = localStorage.getItem(key);
+      if (value) out[stashId] = value;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return out;
+}
+
+export function getStashedDraft(stashId: string): string {
+  if (!stashId) return '';
+  return ensureStashedDraftsCache().get(stashId) ?? '';
+}
+
+export function setStashedDraft(stashId: string, content: string): void {
+  if (!stashId) return;
+  const cache = ensureStashedDraftsCache();
+  cache.set(stashId, content);
+  try {
+    localStorage.setItem(`${STASH_DRAFT_PREFIX}${stashId}`, content);
+  } catch {
+    // Ignore storage quota errors
+  }
+  queueUiPreferencesPatch({ stashedDrafts: { [stashId]: content } });
+}
+
+export function clearStashedDraft(stashId: string): void {
+  if (!stashId) return;
+  const cache = ensureStashedDraftsCache();
+  cache.delete(stashId);
+  try {
+    localStorage.removeItem(`${STASH_DRAFT_PREFIX}${stashId}`);
+  } catch {
+    // Ignore storage access errors
+  }
+  queueUiPreferencesPatch({ stashedDrafts: { [stashId]: null } });
+}
+
+export function hydrateStashedDrafts(
+  serverMap: Record<string, string>,
+  dirtyKeys: ReadonlySet<string>,
+): void {
+  const current = ensureStashedDraftsCache();
+  const next = new Map<string, string>();
+  for (const [k, v] of Object.entries(serverMap)) {
+    if (!dirtyKeys.has(k) && v) {
+      next.set(k, v);
+    }
+  }
+  for (const dirtyKey of dirtyKeys) {
+    const val = current.get(dirtyKey);
+    if (val) next.set(dirtyKey, val);
+  }
+  stashedDraftsCache = next;
+
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(STASH_DRAFT_PREFIX)) continue;
+      const stashId = key.slice(STASH_DRAFT_PREFIX.length);
+      if (!dirtyKeys.has(stashId) && !next.has(stashId)) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      localStorage.removeItem(key);
+    }
+    for (const [stashId, val] of next.entries()) {
+      localStorage.setItem(`${STASH_DRAFT_PREFIX}${stashId}`, val);
+    }
+  } catch {
+    // Ignore storage access errors
   }
 }

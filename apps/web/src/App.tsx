@@ -11,7 +11,11 @@ import {
   useCollapsedWorkspaces,
   useSidebarUi,
 } from './app/state/ShellUiContext.js';
-import { toggleWorkspace } from './app/state/stores.js';
+import {
+  collapseAllWorkspaces,
+  expandAllWorkspaces,
+  toggleWorkspace,
+} from './app/state/stores.js';
 import { PluginConsoleView } from './components/PluginConsoleView.js';
 import { Sidebar } from './components/Sidebar.js';
 import { usePetsSettings } from './pets/store.js';
@@ -68,6 +72,8 @@ function AppSidebar() {
         hasRuntimePlugins={runtimePluginSummary.total > 0}
         onNavigateComplete={collapseSidebarOnMobile}
         onToggleWorkspace={toggleWorkspace}
+        onCollapseAllWorkspaces={collapseAllWorkspaces}
+        onExpandAllWorkspaces={expandAllWorkspaces}
         onToggleTheme={toggleTheme}
         onToggleSound={toggleSound}
         onTogglePets={togglePetsEnabled}

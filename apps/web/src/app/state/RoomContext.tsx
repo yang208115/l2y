@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -37,7 +38,6 @@ import {
 } from '../../router/navigation.js';
 import { useAppRoute, useNavigation } from '../../router/useNavigation.js';
 import type { WorkspaceModalTarget } from '../room-action-guards.js';
-import { persistAgentBySession, readAgentBySession } from '../storage.js';
 import { useRoomActions } from '../useRoomActions.js';
 import { useSettings } from './SettingsContext.js';
 import { useAppUiActions } from './ShellUiContext.js';
@@ -50,6 +50,9 @@ import {
   deriveSessionKey,
   deriveSessionViewKey,
   expandWorkspace,
+  getAgentBySessionSnapshot,
+  setSessionAgentInStore,
+  subscribeAgentBySession,
 } from './stores.js';
 
 interface DraftOverrides {
@@ -141,8 +144,10 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   const [roomsLoadState, setRoomsLoadState] = useState<RoomsLoadState>('loading');
   const [roomsLoadError, setRoomsLoadError] = useState('');
   const [draftOverrides, setDraftOverrides] = useState<DraftOverrides | null>(null);
-  const [agentBySession, setAgentBySession] = useState<Record<string, AgentKind>>(
-    readAgentBySession,
+  const agentBySession = useSyncExternalStore(
+    subscribeAgentBySession,
+    getAgentBySessionSnapshot,
+    getAgentBySessionSnapshot,
   );
   const [online, setOnline] = useState(false);
   const [shareRefreshSeq, setShareRefreshSeq] = useState(0);
@@ -261,12 +266,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   );
 
   const setSessionAgent = useCallback((key: string, next: AgentKind) => {
-    setAgentBySession((prev) => {
-      if (prev[key] === next) return prev;
-      const updated = { ...prev, [key]: next };
-      persistAgentBySession(updated);
-      return updated;
-    });
+    setSessionAgentInStore(key, next);
   }, []);
 
   const reloadRooms = useCallback(async () => {
@@ -450,7 +450,6 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     clearDraftOverridesForKey,
     defaultApprovalMode,
     agentBySession,
-    setAgentBySession,
     selectedAgent,
     setSessionAgent,
     setShareModalOpen,

@@ -59,6 +59,8 @@ export {
   updateSettings,
   getRemoteAccessSettings,
   updateRemoteAccessSettings,
+  getUiPreferences,
+  updateUiPreferences,
   getUtilityAiSettings,
   updateUtilityAiSettings,
   fetchUtilityAiModels,

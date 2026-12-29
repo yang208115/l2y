@@ -9,6 +9,7 @@ import {
 import type { AgentKind, AgentSlashCommand } from '@l2y/shared';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { clearStashedDraft, getStashedDraft, setStashedDraft } from '../app/storage.js';
 import {
   detectActiveSlashInvocation,
   formatCommandDisplay,
@@ -110,7 +111,7 @@ export function MessageComposer({
   } = useComposerFiles(busy, setHint);
 
   const bound = Boolean(workspacePath);
-  const stashKey = 'l2y.draft.' + (room?.id ?? (workspacePath ? `ws:${workspacePath}` : 'new'));
+  const stashId = room?.id ?? (workspacePath ? `ws:${workspacePath}` : 'new');
   const enabledSkills = skills.filter((s) => s.enabled);
   const enabledPluginAgents = pluginAgents.filter((a) => a.enabled);
   const builtInMention = /^@(codex|agy|personal)\b/i.exec(content.trim())?.[1].toLowerCase() as
@@ -268,14 +269,14 @@ export function MessageComposer({
 
   function stash() {
     if (content.trim()) {
-      localStorage.setItem(stashKey, content);
+      setStashedDraft(stashId, content);
       setContent('');
       setHint('草稿已暂存，输入框为空时按 Ctrl+S 可恢复');
     } else {
-      const draft = localStorage.getItem(stashKey);
+      const draft = getStashedDraft(stashId);
       if (draft) {
         setContent(draft);
-        localStorage.removeItem(stashKey);
+        clearStashedDraft(stashId);
         setHint('');
       } else {
         setHint('当前会话没有暂存的草稿');

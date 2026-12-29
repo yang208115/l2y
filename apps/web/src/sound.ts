@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { queueUiPreferencesPatch } from './app/ui-preferences-sync.js';
 
 export type NotificationSoundKind = 'approval' | 'question' | 'done' | 'error';
 export const DEFAULT_SOUND_ENABLED = true;
@@ -57,6 +58,23 @@ function writeStoredSoundEnabled(enabled: boolean): void {
     localStorage.setItem(STORAGE_KEY, enabled ? 'true' : 'false');
   } catch {
     // Ignore storage errors when site data is blocked.
+  }
+}
+
+export function readRawStoredSoundEnabled(): boolean | undefined {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw === null) return undefined;
+    return raw !== 'false';
+  } catch {
+    return undefined;
+  }
+}
+
+export function hydrateSoundEnabled(next: boolean): void {
+  writeStoredSoundEnabled(next);
+  for (const listener of soundListeners) {
+    listener(next);
   }
 }
 
@@ -307,6 +325,7 @@ export function useSoundEnabled(): {
 
   const setEnabled = useCallback((next: boolean, options?: { playPreview?: boolean }) => {
     writeStoredSoundEnabled(next);
+    queueUiPreferencesPatch({ soundEnabled: next });
     if (next && options?.playPreview !== false) {
       unlockAudio();
       playNotificationSound('approval', { force: true });

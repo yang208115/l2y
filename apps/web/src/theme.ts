@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { queueUiPreferencesPatch } from './app/ui-preferences-sync.js';
 
 export type ColorScheme = 'light' | 'dark';
 export const DEFAULT_COLOR_SCHEME: ColorScheme = 'light';
@@ -35,9 +36,26 @@ function syncMeta(scheme: ColorScheme): void {
   document.documentElement.classList.toggle('dark', scheme === 'dark');
 }
 
+export function readRawStoredColorScheme(): ColorScheme | undefined {
+  try {
+    return localStorage.getItem(STORAGE_KEY) === 'dark' ? 'dark' : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function hydrateColorScheme(next: ColorScheme): void {
+  writeStoredScheme(next);
+  syncMeta(next);
+  for (const listener of schemeListeners) {
+    listener(next);
+  }
+}
+
 function applyScheme(next: ColorScheme): void {
   writeStoredScheme(next);
   syncMeta(next);
+  queueUiPreferencesPatch({ colorScheme: next });
   for (const listener of schemeListeners) {
     listener(next);
   }

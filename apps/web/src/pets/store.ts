@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AgentKind } from '@l2y/shared';
+import { queueUiPreferencesPatch } from '../app/ui-preferences-sync.js';
 import { BUILTIN_SPECIES_MAP, isBuiltinSpeciesId } from './sprites.js';
 
 export type PetSize = 'sm' | 'md' | 'lg' | 'xl';
@@ -87,6 +88,7 @@ export const DEFAULT_PETS_SETTINGS: PetsSettings = {
 
 const settingsListeners = new Set<(next: PetsSettings) => void>();
 const commandListeners = new Set<(cmd: PetCommand) => void>();
+let cachedSettings: PetsSettings | undefined;
 
 function cloneDefaultSettings(): PetsSettings {
   return {
@@ -181,42 +183,61 @@ function sanitizeActivePets(
   return out;
 }
 
-export function readStoredPetsSettings(): PetsSettings {
-  if (typeof window === 'undefined') return cloneDefaultSettings();
-  try {
-    const raw = localStorage.getItem(PETS_STORAGE_KEY);
-    if (!raw) return cloneDefaultSettings();
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return cloneDefaultSettings();
-    }
-    const obj = parsed as Record<string, unknown>;
-    const customTemplates = sanitizeCustomTemplates(obj.customTemplates);
-    const activePets = sanitizeActivePets(obj.activePets, customTemplates);
-    return {
-      enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_PETS_SETTINGS.enabled,
-      paused: typeof obj.paused === 'boolean' ? obj.paused : DEFAULT_PETS_SETTINGS.paused,
-      size: isPetSize(obj.size) ? obj.size : DEFAULT_PETS_SETTINGS.size,
-      showBubbles:
-        typeof obj.showBubbles === 'boolean' ? obj.showBubbles : DEFAULT_PETS_SETTINGS.showBubbles,
-      reactToSession:
-        typeof obj.reactToSession === 'boolean'
-          ? obj.reactToSession
-          : DEFAULT_PETS_SETTINGS.reactToSession,
-      followCursor:
-        typeof obj.followCursor === 'boolean'
-          ? obj.followCursor
-          : DEFAULT_PETS_SETTINGS.followCursor,
-      showVortexOrb:
-        typeof obj.showVortexOrb === 'boolean'
-          ? obj.showVortexOrb
-          : DEFAULT_PETS_SETTINGS.showVortexOrb,
-      activePets,
-      customTemplates,
-    };
-  } catch {
+function sanitizePetsSettingsObject(parsed: unknown): PetsSettings {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return cloneDefaultSettings();
   }
+  const obj = parsed as Record<string, unknown>;
+  const customTemplates = sanitizeCustomTemplates(obj.customTemplates);
+  const activePets = sanitizeActivePets(obj.activePets, customTemplates);
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_PETS_SETTINGS.enabled,
+    paused: typeof obj.paused === 'boolean' ? obj.paused : DEFAULT_PETS_SETTINGS.paused,
+    size: isPetSize(obj.size) ? obj.size : DEFAULT_PETS_SETTINGS.size,
+    showBubbles:
+      typeof obj.showBubbles === 'boolean' ? obj.showBubbles : DEFAULT_PETS_SETTINGS.showBubbles,
+    reactToSession:
+      typeof obj.reactToSession === 'boolean'
+        ? obj.reactToSession
+        : DEFAULT_PETS_SETTINGS.reactToSession,
+    followCursor:
+      typeof obj.followCursor === 'boolean'
+        ? obj.followCursor
+        : DEFAULT_PETS_SETTINGS.followCursor,
+    showVortexOrb:
+      typeof obj.showVortexOrb === 'boolean'
+        ? obj.showVortexOrb
+        : DEFAULT_PETS_SETTINGS.showVortexOrb,
+    activePets,
+    customTemplates,
+  };
+}
+
+export function readRawStoredPetsSettings(): PetsSettings | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(PETS_STORAGE_KEY);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return sanitizePetsSettingsObject(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function readStoredPetsSettings(): PetsSettings {
+  if (cachedSettings !== undefined) return cachedSettings;
+  if (typeof window === 'undefined') return cloneDefaultSettings();
+  const fromStorage = readRawStoredPetsSettings();
+  cachedSettings = fromStorage ?? cloneDefaultSettings();
+  return cachedSettings;
+}
+
+export function hydratePetsSettings(raw: unknown): void {
+  const next = sanitizePetsSettingsObject(raw);
+  cachedSettings = next;
+  writeStoredPetsSettings(next);
+  broadcastPetsSettings(next);
 }
 
 export function writeStoredPetsSettings(
@@ -289,6 +310,7 @@ export function usePetsSettings() {
 
     const onStorage = (event: StorageEvent) => {
       if (event.key === PETS_STORAGE_KEY || event.key === null) {
+        cachedSettings = undefined;
         const next = readStoredPetsSettings();
         broadcastPetsSettings(next);
       }
@@ -303,11 +325,9 @@ export function usePetsSettings() {
   const commit = useCallback((updater: (prev: PetsSettings) => PetsSettings): boolean => {
     const prev = readStoredPetsSettings();
     const next = updater(prev);
-    const result = writeStoredPetsSettings(next);
-    if (!result.ok) {
-      setLastStorageError(result.error ?? '保存宠物设置失败');
-      return false;
-    }
+    cachedSettings = next;
+    writeStoredPetsSettings(next);
+    queueUiPreferencesPatch({ pets: next });
     setLastStorageError('');
     broadcastPetsSettings(next);
     return true;

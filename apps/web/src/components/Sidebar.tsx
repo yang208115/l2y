@@ -3,6 +3,8 @@ import { Link } from '@tanstack/react-router';
 import {
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   ChevronUp,
   Cpu,
   Folder,
@@ -22,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { Room, Workspace } from '@l2y/shared';
 import { formatRelativeTime, workspaceDisplayLabels } from '../format.js';
+import { isWorkspaceCollapsed } from '../app/state/stores.js';
 import type { ActiveAppView } from '../router/navigation.js';
 import { isUnmodifiedPrimaryClick } from '../router/useNavigation.js';
 import { cn } from '@/lib/utils';
@@ -44,6 +47,8 @@ interface Props {
   hasRuntimePlugins: boolean;
   onNavigateComplete: () => void;
   onToggleWorkspace: (path: string) => void;
+  onCollapseAllWorkspaces?: (paths: string[]) => void;
+  onExpandAllWorkspaces?: (paths: string[]) => void;
   onToggleTheme: () => void;
   onToggleSound: () => void;
   onTogglePets: () => void;
@@ -387,15 +392,43 @@ export function Sidebar(props: Props) {
               <span>工作区</span>
               <span className="text-[11px] tabular-nums opacity-[0.78]">{visibleGroups.length}</span>
             </span>
-            <button
-              type="button"
-              className="size-[22px] rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
-              title="添加本地工作区"
-              aria-label="添加本地工作区"
-              onClick={props.onAddWorkspace}
-            >
-              <Plus size={13} />
-            </button>
+            <div className="inline-flex items-center gap-0.5">
+              {!q && visibleGroups.length > 0 && (props.onCollapseAllWorkspaces || props.onExpandAllWorkspaces) && (() => {
+                const hasExpandedWorkspace = visibleGroups.some(
+                  (group) => !isWorkspaceCollapsed(collapsedWorkspaces, group.path),
+                );
+                const paths = visibleGroups.map((group) => group.path);
+                return (
+                  <button
+                    type="button"
+                    className="size-[22px] rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
+                    title={hasExpandedWorkspace ? '全部折叠工作区' : '全部展开工作区'}
+                    aria-label={hasExpandedWorkspace ? '全部折叠工作区' : '全部展开工作区'}
+                    onClick={() => {
+                      if (hasExpandedWorkspace) {
+                        props.onCollapseAllWorkspaces?.(paths);
+                      } else {
+                        props.onExpandAllWorkspaces?.(paths);
+                      }
+                    }}
+                  >
+                    {hasExpandedWorkspace ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
+                  </button>
+                );
+              })()}
+              <button
+                type="button"
+                className="size-[22px] rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary [@media(pointer:coarse)]:size-7"
+                title="添加本地工作区"
+                aria-label="添加本地工作区"
+                onClick={() => {
+                  props.onAddWorkspace();
+                  props.onNavigateComplete();
+                }}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
           </div>
 
           {visibleGroups.length === 0 && !q && (
@@ -411,7 +444,7 @@ export function Sidebar(props: Props) {
 
           {visibleGroups.map((group) => {
             const isDraftHere = props.isDraft && activeWorkspacePath === group.path;
-            const isCollapsed = q ? false : Boolean(collapsedWorkspaces[group.path]);
+            const isCollapsed = q ? false : isWorkspaceCollapsed(collapsedWorkspaces, group.path);
             return (
               <div key={group.path} className="flex flex-col">
                 <div

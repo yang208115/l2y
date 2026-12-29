@@ -160,6 +160,13 @@ import type {
   RemoteAccessConfigSourceSchema,
   RemoteAccessStatusSchema,
   UpdateRemoteAccessInputSchema,
+  UiColorSchemeSchema,
+  PetSizeSchema,
+  CustomPetTemplateSchema,
+  PetInstanceConfigSchema,
+  UiPetsSettingsSchema,
+  UiPreferencesSchema,
+  UpdateUiPreferencesInputSchema,
   ImportArtifactToWorkspaceInputSchema,
   ImportArtifactToWorkspaceResultSchema,
   ScannedSkillPreviewSchema,
@@ -420,6 +427,13 @@ export type RemoteAccessInterface = z.infer<typeof RemoteAccessInterfaceSchema>;
 export type RemoteAccessConfigSource = z.infer<typeof RemoteAccessConfigSourceSchema>;
 export type RemoteAccessStatus = z.infer<typeof RemoteAccessStatusSchema>;
 export type UpdateRemoteAccessInput = z.infer<typeof UpdateRemoteAccessInputSchema>;
+export type UiColorScheme = z.infer<typeof UiColorSchemeSchema>;
+export type PetSize = z.infer<typeof PetSizeSchema>;
+export type CustomPetTemplate = z.infer<typeof CustomPetTemplateSchema>;
+export type PetInstanceConfig = z.infer<typeof PetInstanceConfigSchema>;
+export type UiPetsSettings = z.infer<typeof UiPetsSettingsSchema>;
+export type UiPreferences = z.infer<typeof UiPreferencesSchema>;
+export type UpdateUiPreferencesInput = z.infer<typeof UpdateUiPreferencesInputSchema>;
 export type ImportArtifactToWorkspaceInput = z.input<typeof ImportArtifactToWorkspaceInputSchema>;
 export type ImportArtifactToWorkspaceResult = z.infer<typeof ImportArtifactToWorkspaceResultSchema>;
 
