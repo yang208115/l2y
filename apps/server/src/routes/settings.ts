@@ -1,7 +1,9 @@
+import type { HttpBindings } from '@hono/node-server';
 import {
   TranslateDraftInputSchema,
   TranslateMessageInputSchema,
   UpdateProviderSettingsInputSchema,
+  UpdateRemoteAccessInputSchema,
   UpdateShareSettingsInputSchema,
   UpdateUtilityAiSettingsInputSchema,
   UtilityAiModelsRequestSchema,
@@ -10,14 +12,23 @@ import {
 import { Hono } from 'hono';
 import { providerStatus } from '../core/provider-settings.js';
 import {
+  RemoteAccessServer,
+  RemoteAccessValidationError,
+} from '../core/remote-access.js';
+import {
   getShareSettingsStatus,
   SETTING_KEY_SHARE_PUBLIC_BASE_URL,
   validateSharePublicBaseUrl,
 } from '../core/share-service.js';
+import { isAllowedLocalOrTrustedRequest } from '../core/trusted-origins.js';
 import { UtilityAiService } from '../core/utility-ai.js';
 import type { SettingsRepo } from '../db/repos.js';
 
-export function createSettingsRoutes(settings: SettingsRepo, utilityAi?: UtilityAiService): Hono {
+export function createSettingsRoutes(
+  settings: SettingsRepo,
+  utilityAi?: UtilityAiService,
+  remoteAccess?: RemoteAccessServer,
+): Hono {
   const app = new Hono();
   const resolveUtilityAi = () => utilityAi ?? new UtilityAiService({ settings });
 
@@ -103,6 +114,65 @@ export function createSettingsRoutes(settings: SettingsRepo, utilityAi?: Utility
       return c.json(getShareSettingsStatus(settings));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Invalid share public URL';
+      return c.json({ error: msg }, 400);
+    }
+  });
+
+  app.get('/remote-access', (c) => {
+    const server = remoteAccess ?? new RemoteAccessServer({
+      settings,
+      mainHost: '127.0.0.1',
+      mainPort: 4321,
+      webPort: 5173,
+      fetch: () => new Response('Not found', { status: 404 }),
+      onUpgrade: () => false,
+    });
+    return c.json(server.getStatus());
+  });
+
+  app.patch('/remote-access', async (c) => {
+    if (!isAllowedLocalOrTrustedRequest(c.req.header('origin'), c.req.header('sec-fetch-site'))) {
+      return c.json({ error: '禁止跨站修改远程访问配置', code: 'FORBIDDEN_ORIGIN' }, 403);
+    }
+    if (!remoteAccess) {
+      return c.json({ error: '当前实例未启用远程访问管理服务' }, 503);
+    }
+    const parsed = UpdateRemoteAccessInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: '远程访问配置格式无效' }, 400);
+    }
+    try {
+      const pendingCloses: Array<() => Promise<void>> = [];
+      const status = await remoteAccess.configure(parsed.data, {
+        deferOldClose: (closer) => {
+          pendingCloses.push(closer);
+        },
+      });
+      if (pendingCloses.length > 0) {
+        const closeAll = () => Promise.allSettled(pendingCloses.map((fn) => fn()));
+        const outgoing = (c.env as Partial<HttpBindings> | undefined)?.outgoing;
+        if (outgoing) {
+          let started = false;
+          const runClose = () => {
+            if (started) return;
+            started = true;
+            clearTimeout(timer);
+            void closeAll();
+          };
+          const timer = setTimeout(runClose, 1000);
+          timer.unref?.();
+          outgoing.once('finish', runClose);
+          outgoing.once('close', runClose);
+        } else {
+          await closeAll();
+        }
+      }
+      return c.json(status);
+    } catch (err) {
+      if (err instanceof RemoteAccessValidationError) {
+        return c.json({ error: err.message }, err.status);
+      }
+      const msg = err instanceof Error ? err.message : '更新远程访问配置失败';
       return c.json({ error: msg }, 400);
     }
   });

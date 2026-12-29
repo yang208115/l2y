@@ -4,6 +4,7 @@ import type {
   Persona,
   ProviderModelOption,
   ProviderSettingsStatus,
+  RemoteAccessStatus,
   Room,
   SiwcAuthStatus,
   SiwcLoginInput,
@@ -16,6 +17,7 @@ import type {
   TranslateMessageInput,
   UpdatePersonaInput,
   UpdateProviderSettingsInput,
+  UpdateRemoteAccessInput,
   UpdateUtilityAiSettingsInput,
   UtilityAiModelsRequest,
   UtilityAiSettingsStatus,
@@ -71,6 +73,19 @@ export function getSettings() {
 
 export function updateSettings(input: UpdateProviderSettingsInput) {
   return requestJson<ProviderSettingsStatus>('/api/settings', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function getRemoteAccessSettings(): Promise<RemoteAccessStatus> {
+  return requestJson<RemoteAccessStatus>('/api/settings/remote-access');
+}
+
+export function updateRemoteAccessSettings(
+  input: UpdateRemoteAccessInput,
+): Promise<RemoteAccessStatus> {
+  return requestJson<RemoteAccessStatus>('/api/settings/remote-access', {
     method: 'PATCH',
     body: JSON.stringify(input),
   });

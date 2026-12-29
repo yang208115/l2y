@@ -18,6 +18,7 @@ import { DEFAULT_COLOR_SCHEME, useColorScheme, type ColorScheme } from '../../th
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { PetSettingsControl } from './PetSettingsControl.js';
+import { RemoteAccessSettingsControl } from './RemoteAccessSettingsControl.js';
 
 export function ThemeSettingControl({ compact = false }: { compact?: boolean }) {
   const { override, setScheme } = useColorScheme();
@@ -492,6 +493,18 @@ export function GeneralSettings({
           onChange={onChangeDefaultApprovalMode}
           onOpenUtilityAiSettings={onOpenUtilityAiSettings}
         />
+      </section>
+
+      <section className="settings-row">
+        <div className="settings-row-head">
+          <div>
+            <h2 className="settings-row-title">私有网直连（Tailscale / Headscale）</h2>
+            <p className="settings-row-desc">
+              将配置保存在本地数据库中，保存后即时生效，无需修改 .env 或重启服务。后端主服务仍保持监听 127.0.0.1，仅在指定私有网卡上开放工作台；若组网内含他人设备，请配合 ACL 限制访问。
+            </p>
+          </div>
+        </div>
+        <RemoteAccessSettingsControl />
       </section>
 
       <section className="settings-row">

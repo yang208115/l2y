@@ -9,6 +9,7 @@ import {
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import type { RoomEventBus } from '../core/events.js';
+import { getTrustedOriginSet } from '../core/trusted-origins.js';
 import type { RoomRepo, TaskRepo } from '../db/repos.js';
 import {
   buildPluginRoomTaskStatsSnapshot,
@@ -236,18 +237,23 @@ export function createPluginRoutes(
   app.all('/:id/console-api', forwardConsoleApi);
   app.all('/:id/console-api/*', forwardConsoleApi);
 
-  const PLUGIN_UI_CSP = [
-    "default-src 'none'",
-    'script-src http://127.0.0.1:* http://localhost:* http://[::1]:*',
-    "style-src http://127.0.0.1:* http://localhost:* http://[::1]:* 'unsafe-inline'",
-    'img-src http://127.0.0.1:* http://localhost:* http://[::1]:* data: blob: https: http:',
-    'font-src http://127.0.0.1:* http://localhost:* http://[::1]:* data:',
-    "connect-src 'none'",
-    "form-action 'none'",
-    "object-src 'none'",
-    "base-uri 'none'",
-    "frame-ancestors 'self'",
-  ].join('; ');
+  const buildPluginUiCsp = (): string => {
+    const trusted = [...getTrustedOriginSet()];
+    const extra = trusted.length > 0 ? ` ${trusted.join(' ')}` : '';
+    const allowedSources = `http://127.0.0.1:* http://localhost:* http://[::1]:*${extra}`;
+    return [
+      "default-src 'none'",
+      `script-src ${allowedSources}`,
+      `style-src ${allowedSources} 'unsafe-inline'`,
+      `img-src ${allowedSources} data: blob: https: http:`,
+      `font-src ${allowedSources} data:`,
+      "connect-src 'none'",
+      "form-action 'none'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "frame-ancestors 'self'",
+    ].join('; ');
+  };
 
   app.get('/:id/ui', (c) => {
     if (!allowLocalFs) return rejectNonLoopback(c);
@@ -324,7 +330,7 @@ export function createPluginRoutes(
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
         'X-Frame-Options': 'SAMEORIGIN',
-        'Content-Security-Policy': PLUGIN_UI_CSP,
+        'Content-Security-Policy': buildPluginUiCsp(),
       },
     });
   });

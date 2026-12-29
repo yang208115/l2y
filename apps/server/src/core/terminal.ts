@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
-import { isLoopbackHost } from '../siwc/constants.js';
+import { isAllowedLocalOrTrustedRequest } from './trusted-origins.js';
 
 const MAX_SCROLLBACK_CHARS = 128 * 1024;
 const DEFAULT_COLS = 96;
@@ -309,19 +309,10 @@ function resolveTerminalCwd(workspacePath?: string): { cwd: string; normalizedWo
 }
 
 function isAllowedUpgradeOrigin(req: IncomingMessage): boolean {
-  const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
-  if (secFetchSite === 'cross-site') return false;
-
-  const origin = String(req.headers.origin ?? '').trim();
-  if (origin) {
-    try {
-      const parsed = new URL(origin);
-      if (!isLoopbackHost(parsed.hostname)) return false;
-    } catch {
-      return false;
-    }
-  }
-  return true;
+  return isAllowedLocalOrTrustedRequest(
+    String(req.headers.origin ?? ''),
+    String(req.headers['sec-fetch-site'] ?? ''),
+  );
 }
 
 function toSummary(session: TerminalSession): TerminalSessionSummary {

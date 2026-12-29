@@ -56,6 +56,8 @@ export {
   deletePersona,
   getSettings,
   updateSettings,
+  getRemoteAccessSettings,
+  updateRemoteAccessSettings,
   getUtilityAiSettings,
   updateUtilityAiSettings,
   fetchUtilityAiModels,

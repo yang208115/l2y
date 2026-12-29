@@ -154,6 +154,11 @@ import type {
   UpdateRoomShareInputSchema,
   ShareSettingsStatusSchema,
   UpdateShareSettingsInputSchema,
+  RemoteAccessInterfaceKindSchema,
+  RemoteAccessInterfaceSchema,
+  RemoteAccessConfigSourceSchema,
+  RemoteAccessStatusSchema,
+  UpdateRemoteAccessInputSchema,
   ImportArtifactToWorkspaceInputSchema,
   ImportArtifactToWorkspaceResultSchema,
   ScannedSkillPreviewSchema,
@@ -408,6 +413,11 @@ export type CreateRoomShareInput = z.input<typeof CreateRoomShareInputSchema>;
 export type UpdateRoomShareInput = z.infer<typeof UpdateRoomShareInputSchema>;
 export type ShareSettingsStatus = z.infer<typeof ShareSettingsStatusSchema>;
 export type UpdateShareSettingsInput = z.infer<typeof UpdateShareSettingsInputSchema>;
+export type RemoteAccessInterfaceKind = z.infer<typeof RemoteAccessInterfaceKindSchema>;
+export type RemoteAccessInterface = z.infer<typeof RemoteAccessInterfaceSchema>;
+export type RemoteAccessConfigSource = z.infer<typeof RemoteAccessConfigSourceSchema>;
+export type RemoteAccessStatus = z.infer<typeof RemoteAccessStatusSchema>;
+export type UpdateRemoteAccessInput = z.infer<typeof UpdateRemoteAccessInputSchema>;
 export type ImportArtifactToWorkspaceInput = z.input<typeof ImportArtifactToWorkspaceInputSchema>;
 export type ImportArtifactToWorkspaceResult = z.infer<typeof ImportArtifactToWorkspaceResultSchema>;
 

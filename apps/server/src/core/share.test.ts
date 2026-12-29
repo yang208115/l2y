@@ -186,6 +186,76 @@ test('reverse proxy boundary middleware allows /s/* and blocks /api/* from proxi
   assert.match(body, /L2Y-STATUS: error/);
 });
 
+test('reverse proxy boundary middleware allows trusted origins while blocking proto mismatch, untrusted hosts, and share host', async (t) => {
+  const { app } = createShareTestApp(t);
+  const prev = process.env.L2Y_TRUSTED_ORIGINS;
+  process.env.L2Y_TRUSTED_ORIGINS = 'http://100.64.0.2:5173,http://arch.hs.internal,https://share.example.com';
+  try {
+    const patchRes = await app.request('/api/settings/share', {
+      method: 'PATCH',
+      headers: { Host: '127.0.0.1:4321', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sharePublicBaseUrl: 'https://share.example.com' }),
+    });
+    assert.equal(patchRes.status, 200);
+
+    // Trusted proxy host + matching proto allowed for /api/*
+    const ipRes = await app.request('/api/workbench/tree', {
+      headers: {
+        Host: '127.0.0.1:4321',
+        'X-Forwarded-Host': '100.64.0.2:5173',
+        'X-Forwarded-Proto': 'http',
+        'X-Forwarded-For': '100.64.0.9',
+      },
+    });
+    assert.equal(ipRes.status, 200);
+
+    const dnsRes = await app.request('/api/fs/list', {
+      headers: {
+        Host: 'arch.hs.internal',
+        'X-Forwarded-Host': 'arch.hs.internal',
+        'X-Forwarded-Proto': 'http',
+      },
+    });
+    assert.equal(dnsRes.status, 200);
+
+    // Protocol mismatch still blocked (403)
+    const protoMismatch = await app.request('/api/fs/list', {
+      headers: {
+        Host: 'arch.hs.internal',
+        'X-Forwarded-Host': 'arch.hs.internal',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    assert.equal(protoMismatch.status, 403);
+
+    // Untrusted proxy host still blocked (403)
+    const evilRes = await app.request('/api/fs/list', {
+      headers: {
+        Host: 'evil.example.org',
+        'X-Forwarded-Host': 'evil.example.org',
+        'X-Forwarded-Proto': 'http',
+      },
+    });
+    assert.equal(evilRes.status, 403);
+
+    // Public share host ALWAYS blocked (404) even if also listed in L2Y_TRUSTED_ORIGINS
+    const shareHostRes = await app.request('/api/settings/share', {
+      headers: {
+        Host: 'share.example.com',
+        'X-Forwarded-Host': 'share.example.com',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    assert.equal(shareHostRes.status, 404);
+  } finally {
+    if (prev === undefined) {
+      delete process.env.L2Y_TRUSTED_ORIGINS;
+    } else {
+      process.env.L2Y_TRUSTED_ORIGINS = prev;
+    }
+  }
+});
+
 test('read-only and paused shares keep history readable but block joining and guest writes', async (t) => {
   const { app, room, repos } = createShareTestApp(t);
   repos.messages.create({

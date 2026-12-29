@@ -292,3 +292,39 @@ test('createFsRoutes serves local files safely and opens local paths with loopba
   assert.equal(failedOpenRes.status, 500);
   assert.equal(((await failedOpenRes.json()) as { code: string }).code, 'OPEN_FAILED');
 });
+
+test('createFsRoutes allows configured L2Y_TRUSTED_ORIGINS while still rejecting untrusted and cross-site requests', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-fs-trusted-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const filePath = path.join(root, 'note.txt');
+  fs.writeFileSync(filePath, 'hello', 'utf8');
+
+  const app = createFsRoutes({ available: true });
+  const prev = process.env.L2Y_TRUSTED_ORIGINS;
+  process.env.L2Y_TRUSTED_ORIGINS = 'http://100.64.0.2:5173,http://arch.hs.internal';
+  try {
+    const trustedRes = await app.request(`/file?path=${encodeURIComponent(filePath)}`, {
+      headers: { Origin: 'http://100.64.0.2:5173', 'Sec-Fetch-Site': 'same-origin' },
+    });
+    assert.equal(trustedRes.status, 200);
+    assert.equal(await trustedRes.text(), 'hello');
+
+    const crossSiteRes = await app.request(`/file?path=${encodeURIComponent(filePath)}`, {
+      headers: { Origin: 'http://100.64.0.2:5173', 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(crossSiteRes.status, 403);
+    assert.equal(((await crossSiteRes.json()) as { code: string }).code, 'FORBIDDEN_ORIGIN');
+
+    const evilRes = await app.request(`/file?path=${encodeURIComponent(filePath)}`, {
+      headers: { Origin: 'http://evil.example.org', 'Sec-Fetch-Site': 'same-origin' },
+    });
+    assert.equal(evilRes.status, 403);
+    assert.equal(((await evilRes.json()) as { code: string }).code, 'FORBIDDEN_ORIGIN');
+  } finally {
+    if (prev === undefined) {
+      delete process.env.L2Y_TRUSTED_ORIGINS;
+    } else {
+      process.env.L2Y_TRUSTED_ORIGINS = prev;
+    }
+  }
+});

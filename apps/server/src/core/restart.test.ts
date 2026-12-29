@@ -87,3 +87,51 @@ test('busy, duplicate and stale requests cannot trigger another restart', () => 
   assert.equal(next.request(request)?.status, 409);
   assert.equal(next.pending, false);
 });
+
+test('localCors and ServerRestart accept configured L2Y_TRUSTED_ORIGINS without relaxing cross-site or loopback binding', async () => {
+  const prev = process.env.L2Y_TRUSTED_ORIGINS;
+  process.env.L2Y_TRUSTED_ORIGINS = 'http://100.64.0.2:5173,http://arch.hs.internal';
+  try {
+    const app = new Hono().use('*', localCors);
+    const preflight = (origin: string) => app.request('/api/server/restart', {
+      method: 'OPTIONS',
+      headers: {
+        origin,
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'x-l2y-instance',
+      },
+    });
+    assert.equal((await preflight('http://100.64.0.2:5173')).headers.get('access-control-allow-origin'), 'http://100.64.0.2:5173');
+    assert.equal((await preflight('http://arch.hs.internal')).headers.get('access-control-allow-origin'), 'http://arch.hs.internal');
+    assert.equal((await preflight('https://arch.hs.internal')).headers.get('access-control-allow-origin'), null);
+    assert.equal((await preflight('http://100.64.0.2:5174')).headers.get('access-control-allow-origin'), null);
+
+    const server = new ServerRestart('127.0.0.1', true, () => false);
+    const makeReq = (origin: string, secFetchSite?: string) => {
+      const h = new Headers({ 'x-l2y-instance': server.instanceId });
+      if (origin) h.set('origin', origin);
+      if (secFetchSite) h.set('sec-fetch-site', secFetchSite);
+      return h;
+    };
+    assert.equal(server.request(makeReq('http://arch.hs.internal', 'cross-site'))?.status, 403);
+    assert.equal(server.request(makeReq('https://arch.hs.internal'))?.status, 403);
+    assert.equal(server.request(makeReq('http://100.64.0.2:5174'))?.status, 403);
+    assert.equal(server.request(makeReq(''))?.status, 403);
+    assert.equal(server.request(makeReq('http://arch.hs.internal')), null);
+
+    const exposed = new ServerRestart('0.0.0.0', true, () => false);
+    assert.equal(
+      exposed.request(new Headers({
+        origin: 'http://arch.hs.internal',
+        'x-l2y-instance': exposed.instanceId,
+      }))?.status,
+      403,
+    );
+  } finally {
+    if (prev === undefined) {
+      delete process.env.L2Y_TRUSTED_ORIGINS;
+    } else {
+      process.env.L2Y_TRUSTED_ORIGINS = prev;
+    }
+  }
+});

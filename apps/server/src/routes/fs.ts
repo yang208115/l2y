@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { Hono, type Context } from 'hono';
 import { inferMimeType } from '../core/artifacts.js';
-import { isLoopbackHost } from '../siwc/constants.js';
+import { isAllowedLocalOrTrustedRequest } from '../core/trusted-origins.js';
 
 export interface DirectoryEntry {
   name: string;
@@ -90,19 +90,10 @@ function detectNativeOpener(): NativeOpenerKind | null {
 }
 
 function isAllowedLocalRequest(c: Context): boolean {
-  const secFetchSite = c.req.header('sec-fetch-site')?.trim().toLowerCase();
-  if (secFetchSite === 'cross-site') return false;
-
-  const origin = c.req.header('origin')?.trim();
-  if (origin) {
-    try {
-      const parsed = new URL(origin);
-      if (!isLoopbackHost(parsed.hostname)) return false;
-    } catch {
-      return false;
-    }
-  }
-  return true;
+  return isAllowedLocalOrTrustedRequest(
+    c.req.header('origin'),
+    c.req.header('sec-fetch-site'),
+  );
 }
 
 function resolveStrictLocalPath(rawPath?: string): string | null {

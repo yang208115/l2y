@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isLoopbackHost } from '../siwc/constants.js';
+import { isTrustedOrigin } from './trusted-origins.js';
 
 export const RESTART_EXIT_CODE = 75;
 
@@ -14,10 +15,12 @@ export class ServerRestart {
   ) {}
 
   request(headers: Headers) {
-    const origin = URL.parse(headers.get('origin') ?? '');
-    if (!isLoopbackHost(this.host) || !origin || !isLoopbackHost(origin.hostname)
-      || !['http:', 'https:'].includes(origin.protocol) || headers.get('sec-fetch-site') === 'cross-site') {
-      return { status: 403, error: '只能从本机网页重启本地后端。' } as const;
+    if (
+      !isLoopbackHost(this.host)
+      || !isTrustedOrigin(headers.get('origin'))
+      || headers.get('sec-fetch-site')?.trim().toLowerCase() === 'cross-site'
+    ) {
+      return { status: 403, error: '只能从受信任的网页来源重启本地后端。' } as const;
     }
     if (!this.supervised) {
       return { status: 503, error: '当前启动方式不支持重启，请用 pnpm dev、pnpm dev:stable 或服务端的 pnpm start 启动。' } as const;

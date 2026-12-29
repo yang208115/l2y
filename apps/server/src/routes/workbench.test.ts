@@ -564,3 +564,39 @@ test('workbench TerminalManager rejects malformed upgrade paths with 400 and evi
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('workbench routes allow configured L2Y_TRUSTED_ORIGINS and block untrusted or cross-site origins', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'l2y-workbench-trusted-'));
+  const terminals = new TerminalManager({ available: true });
+  const prev = process.env.L2Y_TRUSTED_ORIGINS;
+  process.env.L2Y_TRUSTED_ORIGINS = 'http://arch.hs.internal,http://100.64.0.2:5173';
+  try {
+    const app = new Hono();
+    app.route('/api/workbench', createWorkbenchRoutes({ available: true, terminals }));
+    const url = `/api/workbench/tree?workspacePath=${encodeURIComponent(tmpRoot)}`;
+
+    assert.equal(
+      (await app.request(url, { headers: { Origin: 'http://arch.hs.internal', 'Sec-Fetch-Site': 'same-origin' } })).status,
+      200,
+    );
+    const crossSite = await app.request(url, {
+      headers: { Origin: 'http://arch.hs.internal', 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(crossSite.status, 403);
+    assert.equal(((await crossSite.json()) as { code: string }).code, 'FORBIDDEN_ORIGIN');
+
+    const untrusted = await app.request(url, {
+      headers: { Origin: 'https://arch.hs.internal', 'Sec-Fetch-Site': 'same-origin' },
+    });
+    assert.equal(untrusted.status, 403);
+    assert.equal(((await untrusted.json()) as { code: string }).code, 'FORBIDDEN_ORIGIN');
+  } finally {
+    if (prev === undefined) {
+      delete process.env.L2Y_TRUSTED_ORIGINS;
+    } else {
+      process.env.L2Y_TRUSTED_ORIGINS = prev;
+    }
+    terminals.closeAll();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Context } from 'hono';
 import type { TerminalManager } from '../../core/terminal.js';
-import { isLoopbackHost } from '../../siwc/constants.js';
+import { isAllowedLocalOrTrustedRequest } from '../../core/trusted-origins.js';
 
 export const MAX_FILE_READ_BYTES = 2 * 1024 * 1024;
 export const MAX_UNTRACKED_DIFF_BYTES = 256 * 1024;
@@ -84,19 +84,10 @@ export interface WorkbenchRoutesOptions {
 }
 
 export function isAllowedLocalRequest(c: Context): boolean {
-  const secFetchSite = c.req.header('sec-fetch-site')?.trim().toLowerCase();
-  if (secFetchSite === 'cross-site') return false;
-
-  const origin = c.req.header('origin')?.trim();
-  if (origin) {
-    try {
-      const parsed = new URL(origin);
-      if (!isLoopbackHost(parsed.hostname)) return false;
-    } catch {
-      return false;
-    }
-  }
-  return true;
+  return isAllowedLocalOrTrustedRequest(
+    c.req.header('origin'),
+    c.req.header('sec-fetch-site'),
+  );
 }
 
 export function isLikelyBinaryBuffer(buf: Buffer): boolean {

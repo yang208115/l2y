@@ -21,9 +21,11 @@ import { createBackgroundApprovalHandler } from './core/hub/background-approval.
 import { ProfileMemoryService } from './core/profile-memory.js';
 import { InstanceLock, recoverInterruptedState } from './core/recovery.js';
 import { RESTART_EXIT_CODE, ServerRestart } from './core/restart.js';
+import { RemoteAccessServer } from './core/remote-access.js';
 import { SafetyGuardService } from './core/safety-engine.js';
 import { createShareBoundaryMiddleware, ShareService } from './core/share-service.js';
 import { TerminalManager } from './core/terminal.js';
+import { setTrustedOriginsProvider } from './core/trusted-origins.js';
 import { UtilityAiService } from './core/utility-ai.js';
 import { createRepositories } from './db/repos.js';
 import { initDatabase } from './db/sqlite.js';
@@ -246,6 +248,23 @@ const hub = new RoomHub(
 const shareService = new ShareService(repos, bus, hub, artifacts);
 
 const app = new Hono<{ Bindings: HttpBindings }>();
+const handleUpgrade = (
+  req: import('node:http').IncomingMessage,
+  socket: import('node:stream').Duplex,
+  head: Buffer,
+) =>
+  terminalManager.handleUpgrade(req, socket, head)
+  || pluginRuntimeManager.handleUpgrade(req, socket, head);
+const remoteAccess = new RemoteAccessServer({
+  settings: repos.settings,
+  mainHost: config.host,
+  mainPort: config.port,
+  webPort: config.webPort ?? 5173,
+  available: isLoopbackHost(config.host),
+  fetch: app.fetch,
+  onUpgrade: handleUpgrade,
+});
+setTrustedOriginsProvider(() => remoteAccess.getEffectiveTrustedOrigins());
 const supervised = process.connected && process.argv.includes('--supervised');
 let activeWrites = 0;
 const restart = new ServerRestart(config.host, supervised, () =>
@@ -305,7 +324,7 @@ app.use('/api/*', async (c, next) => {
   }
 });
 
-app.route('/api/settings', createSettingsRoutes(repos.settings, utilityAi));
+app.route('/api/settings', createSettingsRoutes(repos.settings, utilityAi, remoteAccess));
 app.route('/api/personas', createPersonaRoutes(repos.personas, repos.settings));
 app.route(
   '/api/memories',
@@ -403,14 +422,12 @@ const server = serve(
     console.log(`[l2y-server] listening on http://${info.address}:${info.port}`);
     void pluginRuntimeManager.startEnabledOnBoot();
     void pluginIngress.startIfEnabled();
+    void remoteAccess.startIfEnabled();
   },
 );
 
 server.on('upgrade', (req, socket, head) => {
-  if (
-    !terminalManager.handleUpgrade(req, socket, head)
-    && !pluginRuntimeManager.handleUpgrade(req, socket, head)
-  ) {
+  if (!handleUpgrade(req, socket, head)) {
     socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
     socket.destroy();
   }
@@ -434,6 +451,7 @@ function shutdown(signal: string, exitCode = 0): void {
   void Promise.allSettled([
     closed,
     agyAdapter.closeAll(),
+    remoteAccess.stop(),
     pluginIngress.stop(),
     pluginRuntimeManager.stopAll(),
     mcpManager.closeAll(),

@@ -43,3 +43,23 @@ L2Y_PLUGIN_INGRESS_PORT=4322
 2. 分享域名只转发 `/s/` 下的请求，保留路径前缀；其他路径一律拒绝。不要公开整个主服务、开发服务器或插件端口。固定上游 `Host`、`X-Forwarded-Host` 和 `X-Forwarded-Proto` 为实际对外主机及协议，清理客户端传入的转发头。应用的 Host 检查不能替代代理白名单。
 3. 禁用共享缓存，关闭或脱敏包含路径、查询参数和凭据的访问日志，给分享页加 `Referrer-Policy: no-referrer`。按需限制请求速率和请求体大小，上传时留出 multipart 开销。
 4. 用临时房间验收：只读链接能看历史但不能加入；分享域名的 `/api/health` 不可访问；撤回后重新请求分享和访客地址均返回 `410`。插件域名只应接受已授权的指定回调。
+
+## 私有网直连（Tailscale / Headscale）
+
+主服务没有内置登录校验。只有在私有组网（如自建 Headscale / Tailscale）且 ACL 限制为仅本人可信设备时，才推荐直接通过浏览器打开完整工作台，并**始终保持 `L2Y_HOST=127.0.0.1`**（不要改成 `0.0.0.0`）。
+
+### 推荐方式：网页直接配置（存入数据库，免重启热生效）
+
+打开「设置 → 通用 → 私有网直连（Tailscale / Headscale）」：
+
+1. 点击自动检测到的 Tailscale / Headscale 网卡地址（`100.64.x.x`，可继续使用 `5173` 端口，不会与本机 `127.0.0.1:5173` 冲突）；
+2. 若同时使用 MagicDNS 域名或 `tailscale serve` 反代，在「受信任来源白名单」中补充精确的 `http://` 或 `https://` Origin（不要带路径）；
+3. 点击「保存并开启」。配置会保存到本地 SQLite 数据库 `settings` 表（键名 `remoteAccess`），并立即热启停独立监听、刷新 CORS / 来源校验 / 终端 WebSocket / 网页重启与代理头白名单，**无需修改 `.env` 或重启服务**。
+
+仍保持拒绝 `Sec-Fetch-Site: cross-site` 与未授权 `Host`（防 DNS 重绑定），且不会放宽 `sharePublicBaseUrl` 分享域名对 `/api/*` 的隔离。纯 HTTP 下前端复制按钮会自动回退到 `execCommand`。
+
+### 可选回退：环境变量
+
+仅当数据库尚未保存本地配置时，`L2Y_TRUSTED_ORIGINS`（逗号分隔的精确 Origin）会作为回退读取；通过网页保存后，本地数据库配置始终优先。
+
+若你的 Headscale 网络内包含其他人的设备，请务必配置 Headscale ACL，仅允许你自己的设备访问宿主机对应端口。

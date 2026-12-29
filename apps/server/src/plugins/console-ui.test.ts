@@ -10,6 +10,7 @@ import type { ToolSet } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { Hono } from 'hono';
 import { WebSocket } from 'ws';
+import { setTrustedOriginsProvider } from '../core/trusted-origins.js';
 import { createRepositories } from '../db/repos.js';
 import { initDatabase } from '../db/sqlite.js';
 import { createPluginRoutes } from '../routes/plugins.js';
@@ -253,7 +254,26 @@ test('UI static routes enforce CSP/traversal/loopback guards and ingress isolate
     const csp = res.headers.get('content-security-policy') || '';
     assert.ok(csp.includes("connect-src 'none'"));
     assert.ok(csp.includes("frame-ancestors 'self'"));
+    assert.ok(!csp.includes('http://100.64.0.2:5173'));
   }
+
+  // Dynamic trusted origins are included in plugin UI CSP directives
+  setTrustedOriginsProvider(() => new Set(['http://100.64.0.2:5173']));
+  try {
+    const trustedUiRes = await loopbackApp.request('/api/plugins/onebot-v11/ui/index.html');
+    assert.equal(trustedUiRes.status, 200);
+    const csp = trustedUiRes.headers.get('content-security-policy') || '';
+    for (const directive of ['script-src', 'style-src', 'img-src', 'font-src']) {
+      const part = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith(`${directive} `));
+      assert.ok(part?.includes('http://100.64.0.2:5173'), `Expected ${directive} to allow trusted origin`);
+    }
+    assert.ok(csp.includes("connect-src 'none'"));
+    assert.ok(csp.includes("frame-ancestors 'self'"));
+  } finally {
+    setTrustedOriginsProvider(null);
+  }
+  const restoredUiRes = await loopbackApp.request('/api/plugins/onebot-v11/ui/index.html');
+  assert.ok(!(restoredUiRes.headers.get('content-security-policy') || '').includes('http://100.64.0.2:5173'));
 
   // Traversal attempts rejected
   for (const badPath of [

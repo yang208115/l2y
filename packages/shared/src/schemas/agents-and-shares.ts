@@ -423,6 +423,38 @@ export const UpdateShareSettingsInputSchema = z.strictObject({
   sharePublicBaseUrl: z.string().trim().max(500),
 });
 
+export const RemoteAccessInterfaceKindSchema = z.enum(['tailscale', 'lan', 'other']);
+
+export const RemoteAccessInterfaceSchema = z.object({
+  address: z.string(),
+  interfaceName: z.string(),
+  kind: RemoteAccessInterfaceKindSchema,
+});
+
+export const RemoteAccessConfigSourceSchema = z.enum(['local', 'env', 'default']);
+
+export const RemoteAccessStatusSchema = z.object({
+  enabled: z.boolean(),
+  running: z.boolean(),
+  host: z.string(),
+  port: z.number().int().min(1).max(65535),
+  trustedOrigins: z.array(z.string()),
+  effectiveTrustedOrigins: z.array(z.string()),
+  source: RemoteAccessConfigSourceSchema,
+  listeningAddress: z.string().optional(),
+  listeningPort: z.number().int().min(1).max(65535).optional(),
+  accessUrls: z.array(z.string()).default([]),
+  detectedInterfaces: z.array(RemoteAccessInterfaceSchema).default([]),
+  lastError: z.string().optional(),
+});
+
+export const UpdateRemoteAccessInputSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  host: z.string().trim().min(1).max(255).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  trustedOrigins: z.array(z.string().trim().max(500)).max(32).optional(),
+});
+
 export const ImportArtifactToWorkspaceInputSchema = z.object({
   relativePath: z.string().trim().min(1).max(400),
   overwrite: z.boolean().default(false),

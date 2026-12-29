@@ -16,6 +16,7 @@ import type { ArtifactStore } from './artifacts.js';
 import type { RoomEventBus } from './events.js';
 import type { RoomHub } from './hub.js';
 import { resolvePersonalCapabilities } from './personal-capabilities.js';
+import { isTrustedProxyHost } from './trusted-origins.js';
 
 export const SETTING_KEY_SHARE_PUBLIC_BASE_URL = 'sharePublicBaseUrl';
 const RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -130,8 +131,16 @@ export function createShareBoundaryMiddleware(settings: SettingsRepo): Middlewar
       || c.req.header('x-forwarded-for')
       || c.req.header('cf-connecting-ip'),
     );
+    const effectiveRawHost =
+      (fwdHostHeader?.split(',')[0]?.trim()) || (hostHeader?.split(',')[0]?.trim()) || '';
+    const effectiveProto = c.req.header('x-forwarded-proto');
     const effectiveHost = fwdHostOnly || hostOnly;
-    if (hasProxyHeader && effectiveHost && !isLoopbackHost(effectiveHost)) {
+    if (
+      hasProxyHeader
+      && effectiveHost
+      && !isLoopbackHost(effectiveHost)
+      && !isTrustedProxyHost(effectiveRawHost, effectiveProto)
+    ) {
       return c.json({ error: 'External reverse proxy may only access /s/* routes.' }, 403);
     }
 
