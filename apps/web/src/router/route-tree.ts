@@ -14,6 +14,7 @@ export interface AppRouteComponents {
   NewChatComponent: RouteComponent;
   ChatRoomComponent: RouteComponent;
   PluginsLayoutComponent: RouteComponent;
+  UsageComponent?: RouteComponent;
 }
 
 export function buildRouteTree(components: AppRouteComponents) {
@@ -54,10 +55,18 @@ export function buildRouteTree(components: AppRouteComponents) {
     component: () => null,
   });
 
+  const usageRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/usage',
+    validateSearch: validatePluginsSearch,
+    component: components.UsageComponent ?? (() => null),
+  });
+
   return rootRoute.addChildren([
     indexRoute,
     chatRoomRoute,
     pluginsRoute.addChildren([pluginsIndexRoute, pluginDetailRoute]),
+    usageRoute,
   ]);
 }
 

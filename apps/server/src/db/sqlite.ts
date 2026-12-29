@@ -291,6 +291,24 @@ export function initDatabase(config: AppConfig): SqliteDb {
       FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_room_share_guests_share ON room_share_guests(share_id, joined_at ASC);
+
+    CREATE TABLE IF NOT EXISTS archived_task_stats (
+      task_id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      room_title TEXT NOT NULL DEFAULT '',
+      agent TEXT NOT NULL,
+      workspace_path TEXT NOT NULL DEFAULT '',
+      external_session_id TEXT,
+      usage_json TEXT,
+      telemetry_json TEXT,
+      status TEXT NOT NULL,
+      round INTEGER NOT NULL,
+      started_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      archived_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_archived_task_stats_started
+      ON archived_task_stats(started_at);
   `);
 
   db.transaction(() => {
@@ -568,6 +586,35 @@ export function initDatabase(config: AppConfig): SqliteDb {
     if (artifactColumns.length > 0 && !artifactColumns.some((column) => column.name === 'mime_type')) {
       db.exec('ALTER TABLE artifacts ADD COLUMN mime_type TEXT');
     }
+    // Archive lightweight task usage & telemetry snapshots before room deletion cascades to tasks.
+    db.exec(`
+      DROP TRIGGER IF EXISTS archive_room_task_stats_before_delete;
+      CREATE TRIGGER archive_room_task_stats_before_delete
+      BEFORE DELETE ON rooms
+      BEGIN
+        INSERT OR REPLACE INTO archived_task_stats (
+          task_id, room_id, room_title, agent, workspace_path, external_session_id,
+          usage_json, telemetry_json, status, round, started_at, finished_at, archived_at
+        )
+        SELECT
+          t.id,
+          t.room_id,
+          OLD.title,
+          t.agent,
+          t.workspace_path,
+          t.external_session_id,
+          t.usage_json,
+          t.telemetry_json,
+          t.status,
+          t.round,
+          t.started_at,
+          t.finished_at,
+          CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+        FROM tasks t
+        WHERE t.room_id = OLD.id;
+      END
+    `);
+
     // Some legacy tables predate the room FK. Keep their rowids and existing data intact.
     for (const table of [
       'messages', 'tasks', 'artifacts', 'approvals', 'queued_messages',

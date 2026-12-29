@@ -5,7 +5,7 @@ import type { AppRouter } from './route-tree.js';
 import { parsePluginRoomParam } from './search.js';
 import { parseSettingsUrlTab, settingsTabToUrl, type SettingsUrlTab } from './settings.js';
 
-export type ActiveAppView = 'chat' | 'plugin-console' | 'not-found';
+export type ActiveAppView = 'chat' | 'plugin-console' | 'usage' | 'not-found';
 export type RoomsLoadState = 'loading' | 'ready' | 'error';
 export type ChatRouteViewState = 'ready' | 'loading' | 'error' | 'not_found';
 export type PluginSourceRoomState = 'none' | 'loading' | 'found' | 'missing' | 'error';
@@ -20,6 +20,7 @@ export type NavigationIdentity =
   | { kind: 'draft'; draftWorkspacePath: string; draftToken: string }
   | { kind: 'room'; roomId: string }
   | { kind: 'plugin-console'; pluginId?: string; roomId?: string }
+  | { kind: 'usage'; roomId?: string }
   | { kind: 'other'; pathname: string };
 
 export type RoomDeletionTarget =
@@ -28,7 +29,7 @@ export type RoomDeletionTarget =
   | null;
 
 interface RouteSnapshot {
-  kind: 'draft' | 'room' | 'plugins' | 'plugin-detail' | 'not-found';
+  kind: 'draft' | 'room' | 'plugins' | 'plugin-detail' | 'usage' | 'not-found';
   pathname: string;
   hash: string;
   searchStr: string;
@@ -36,6 +37,7 @@ interface RouteSnapshot {
   roomId?: string;
   pluginId?: string;
   pluginRoomId?: string;
+  usageRoomId?: string;
   draftWorkspacePath: string;
   draftToken: string;
   settingsOpenedInApp: boolean;
@@ -349,6 +351,23 @@ function readRouteSnapshot(router: AppRouter): RouteSnapshot {
     };
   }
 
+  const usageMatch = matches.find((m) => m.routeId === '/usage');
+  if (usageMatch) {
+    const usageSearch = usageMatch.search as Record<string, unknown> | undefined;
+    return {
+      kind: 'usage',
+      pathname: location.pathname,
+      hash: location.hash,
+      searchStr: location.searchStr,
+      settings,
+      usageRoomId: parsePluginRoomParam(usageSearch?.room),
+      draftWorkspacePath: '',
+      draftToken: '',
+      settingsOpenedInApp,
+      tsrIndex,
+    };
+  }
+
   const indexMatch = matches.find((m) => m.routeId === '/');
   if (indexMatch) {
     return {
@@ -396,6 +415,12 @@ export function extractNavigationIdentity(router: AppRouter): NavigationIdentity
       ...(snap.pluginRoomId ? { roomId: snap.pluginRoomId } : {}),
     };
   }
+  if (snap.kind === 'usage') {
+    return {
+      kind: 'usage',
+      ...(snap.usageRoomId ? { roomId: snap.usageRoomId } : {}),
+    };
+  }
   return { kind: 'other', pathname: snap.pathname };
 }
 
@@ -412,6 +437,9 @@ export function isSameNavigationIdentity(
   }
   if (a.kind === 'plugin-console' && b.kind === 'plugin-console') {
     return a.pluginId === b.pluginId && a.roomId === b.roomId;
+  }
+  if (a.kind === 'usage' && b.kind === 'usage') {
+    return a.roomId === b.roomId;
   }
   if (a.kind === 'other' && b.kind === 'other') {
     return a.pathname === b.pathname;
@@ -598,6 +626,7 @@ export interface NavigationController {
   replaceWithDraft: (workspacePath?: string) => void;
   setDraftWorkspace: (workspacePath: string) => void;
   openPluginConsole: (pluginId?: string, options?: { roomId?: string }) => void;
+  openUsageStats: (options?: { roomId?: string }) => void;
   selectPlugin: (pluginId: string, options?: { replace?: boolean }) => void;
   clearPluginRoom: () => void;
   backToChat: (resolvedRoomId?: string) => void;
@@ -671,6 +700,19 @@ export function createNavigationController(
         to: '/plugins',
         search: {
           room: snap.pluginRoomId,
+          ...settingsSearch,
+        },
+        state: toRouterState(settingsState),
+        replace: options.replace,
+      });
+      return;
+    }
+
+    if (snap.kind === 'usage') {
+      void router.navigate({
+        to: '/usage',
+        search: {
+          room: snap.usageRoomId,
           ...settingsSearch,
         },
         state: toRouterState(settingsState),
@@ -813,7 +855,9 @@ export function createNavigationController(
         ? snap.roomId
         : snap.kind === 'plugins' || snap.kind === 'plugin-detail'
           ? snap.pluginRoomId
-          : undefined);
+          : snap.kind === 'usage'
+            ? snap.usageRoomId
+            : undefined);
     const search = targetRoomId ? { room: targetRoomId } : {};
     runOrDeferAfterPendingBack(() => {
       if (pluginId) {
@@ -830,6 +874,27 @@ export function createNavigationController(
           state: toRouterState({ settingsOpenedInApp: false }),
         });
       }
+    });
+  }
+
+  function openUsageStats(options?: { roomId?: string }): void {
+    const snap = readRouteSnapshot(router);
+    const targetRoomId =
+      options?.roomId ??
+      (snap.kind === 'room'
+        ? snap.roomId
+        : snap.kind === 'plugins' || snap.kind === 'plugin-detail'
+          ? snap.pluginRoomId
+          : snap.kind === 'usage'
+            ? snap.usageRoomId
+            : undefined);
+    const search = targetRoomId ? { room: targetRoomId } : {};
+    runOrDeferAfterPendingBack(() => {
+      void router.navigate({
+        to: '/usage',
+        search,
+        state: toRouterState({ settingsOpenedInApp: false }),
+      });
     });
   }
 
@@ -936,6 +1001,7 @@ export function createNavigationController(
     replaceWithDraft,
     setDraftWorkspace,
     openPluginConsole,
+    openUsageStats,
     selectPlugin,
     clearPluginRoom,
     backToChat,

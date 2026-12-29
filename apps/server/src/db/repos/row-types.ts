@@ -208,6 +208,22 @@ export interface TaskRow {
   finished_at: number | null;
 }
 
+export interface TaskStatsRow {
+  task_id: string;
+  room_id: string;
+  room_title: string;
+  workspace_path: string;
+  agent: string;
+  external_session_id: string | null;
+  usage_json: string | null;
+  telemetry_json: string | null;
+  status: string;
+  round: number;
+  started_at: number;
+  finished_at: number | null;
+  archived: number;
+}
+
 export interface ArtifactRow {
   id: string;
   room_id: string;

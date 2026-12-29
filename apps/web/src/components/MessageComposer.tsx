@@ -63,6 +63,7 @@ export function MessageComposer({
   onDeleteQueued,
   onSettings,
   onOpenSessionSettings,
+  onOpenGlobalStats,
   contextRefreshSeq = 0,
   statsRefreshSeq,
   liveSpeed = null,
@@ -575,6 +576,7 @@ export function MessageComposer({
             runningAgent={runningAgent}
             liveSpeed={liveSpeed}
             onOpenSessionSettings={onOpenSessionSettings}
+            onOpenGlobalStats={onOpenGlobalStats}
             busy={busy}
             fileInputRef={fileInputRef}
             pendingFilesCount={pendingFiles.length}

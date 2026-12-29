@@ -127,6 +127,7 @@ export function RoomProvider({ children }: { children: ReactNode }) {
     isNewChatRoute,
     roomId: routeRoomId,
     pluginRoomId,
+    usageRoomId,
     draftWorkspacePath,
     draftToken,
   } = useAppRoute();
@@ -364,18 +365,19 @@ export function RoomProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const room = routeRoomId ? rooms.find((r) => r.id === routeRoomId) : undefined;
-  const pluginContextRoom = pluginRoomId ? rooms.find((r) => r.id === pluginRoomId) : undefined;
+  const sourceRoomId = pluginRoomId ?? usageRoomId;
+  const pluginContextRoom = sourceRoomId ? rooms.find((r) => r.id === sourceRoomId) : undefined;
   const chatRouteState = routeRoomId
     ? resolveChatRouteViewState({ roomExists: Boolean(room), loadState: roomsLoadState })
     : 'ready';
   const pluginSourceRoomState = resolvePluginSourceRoomState({
     roomId: pluginRoomId,
-    roomExists: Boolean(pluginContextRoom),
+    roomExists: Boolean(pluginRoomId && rooms.some((r) => r.id === pluginRoomId)),
     loadState: roomsLoadState,
   });
 
   const activeWorkspacePath =
-    activeView === 'plugin-console'
+    activeView === 'plugin-console' || activeView === 'usage'
       ? (pluginContextRoom?.workspacePath ?? '')
       : routeRoomId
         ? (room?.workspacePath ?? '')

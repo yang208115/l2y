@@ -390,6 +390,106 @@ export const RoomSessionStatsSchema = z.object({
   recentTasks: z.array(TaskTokenSummarySchema),
 });
 
+export const ModelTokenStatsSchema = z.object({
+  modelId: z.string().min(1),
+  model: z.string().min(1),
+  provider: z.string().optional(),
+  agents: z.array(AgentKindSchema),
+  turnCount: z.number().int().nonnegative(),
+  stepCount: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative(),
+  cacheHitPercent: z.number().min(0).max(100).optional(),
+  averageSpeedTokPerSec: z.number().nonnegative().optional(),
+  peakSpeedTokPerSec: z.number().nonnegative().optional(),
+  averageFirstTokenMs: z.number().nonnegative().optional(),
+  apiEquivalentUsd: z.number().nonnegative().optional(),
+  cacheSavingsUsd: z.number().nonnegative().optional(),
+});
+
+export const WorkspaceTokenStatsSchema = z.object({
+  workspacePath: z.string(),
+  roomCount: z.number().int().nonnegative(),
+  taskCount: z.number().int().nonnegative(),
+  stepCount: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative(),
+  cacheHitPercent: z.number().min(0).max(100).optional(),
+  apiEquivalentUsd: z.number().nonnegative().optional(),
+  lastActiveAt: z.number().int().nonnegative(),
+});
+
+export const RoomTokenLeaderboardItemSchema = z.object({
+  roomId: z.string().min(1),
+  title: z.string(),
+  workspacePath: z.string(),
+  archived: z.boolean(),
+  agents: z.array(AgentKindSchema),
+  taskCount: z.number().int().nonnegative(),
+  stepCount: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative(),
+  cacheHitPercent: z.number().min(0).max(100).optional(),
+  apiEquivalentUsd: z.number().nonnegative().optional(),
+  lastActiveAt: z.number().int().nonnegative(),
+});
+
+export const DailyTokenStatsPointSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  taskCount: z.number().int().nonnegative(),
+  stepCount: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative(),
+  apiEquivalentUsd: z.number().nonnegative().optional(),
+  byAgentTokens: z.object({
+    personal: z.number().int().nonnegative(),
+    codex: z.number().int().nonnegative(),
+    agy: z.number().int().nonnegative(),
+  }),
+});
+
+export const GlobalTokenStatsSchema = z.object({
+  generatedAt: z.number().int().nonnegative(),
+  sinceMs: z.number().int().nonnegative().optional(),
+  workspaceFilter: z.string().optional(),
+  availableWorkspaces: z.array(z.string()),
+  hasAnyGlobalActivity: z.boolean(),
+  totals: z.object({
+    roomCount: z.number().int().nonnegative(),
+    activeRoomCount: z.number().int().nonnegative(),
+    archivedRoomCount: z.number().int().nonnegative(),
+    workspaceCount: z.number().int().nonnegative(),
+    taskCount: z.number().int().nonnegative(),
+    recordedTaskCount: z.number().int().nonnegative(),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    totalTokens: z.number().int().nonnegative(),
+    cachedInputTokens: z.number().int().nonnegative(),
+    cacheWriteTokens: z.number().int().nonnegative(),
+    reasoningTokens: z.number().int().nonnegative(),
+    performance: SessionPerformanceStatsSchema.optional(),
+  }),
+  byAgent: z.array(AgentTokenStatsSchema),
+  byModel: z.array(ModelTokenStatsSchema),
+  byWorkspace: z.array(WorkspaceTokenStatsSchema),
+  topRooms: z.array(RoomTokenLeaderboardItemSchema),
+  daily: z.array(DailyTokenStatsPointSchema),
+});
+
 export const ContextCategoryKeySchema = z.enum([
   'messages',
   'system_prompt',

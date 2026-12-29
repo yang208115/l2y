@@ -46,6 +46,7 @@ import { PluginRuntimeManager } from './plugins/runtime-manager.js';
 import { PluginService } from './plugins/service.js';
 import { createPluginRoutes } from './routes/plugins.js';
 import { createRoomRoutes, createContextRoutes } from './routes/rooms.js';
+import { createStatsRoutes } from './routes/stats.js';
 import { createTeamworkRoutes } from './routes/teamwork.js';
 import { createPublicShareRoutes } from './routes/share-public.js';
 import { createRoomShareRoutes } from './routes/shares.js';
@@ -363,6 +364,7 @@ app.route(
 );
 app.route('/api/workspaces', createWorkspaceRoutes(repos, bus));
 app.route('/api/context', createContextRoutes(contextAnalysis));
+app.route('/api/stats', createStatsRoutes(contextAnalysis));
 app.route('/s', createPublicShareRoutes(shareService));
 app.route('/api/rooms', createRoomShareRoutes(repos, bus, shareService));
 app.route(

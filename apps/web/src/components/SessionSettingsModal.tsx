@@ -27,6 +27,7 @@ export function SessionSettingsModal({
   refreshKey = 0,
   initialSection,
   onClose,
+  onOpenGlobalStats,
   onBind,
   onRename,
   onSelectPersona,
@@ -220,6 +221,14 @@ export function SessionSettingsModal({
             loading={loading}
             error={error}
             tableCaptionId={tableCaptionId}
+            onOpenGlobalStats={
+              onOpenGlobalStats
+                ? () => {
+                    onClose();
+                    onOpenGlobalStats();
+                  }
+                : undefined
+            }
           />
 
           <RoomConfigSection

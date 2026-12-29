@@ -62,6 +62,7 @@ export interface MessageComposerProps {
   artifacts: Artifact[];
   onSettings: () => void;
   onOpenSessionSettings?: () => void;
+  onOpenGlobalStats?: () => void;
   contextRefreshSeq?: number;
   statsRefreshSeq?: number;
   liveSpeed?: LiveSpeedReading | null;

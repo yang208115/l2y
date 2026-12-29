@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import {
+  BarChart3,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -331,38 +332,59 @@ export function Sidebar(props: Props) {
         </button>
       </div>
 
-      <Link
-        to="/plugins"
-        search={props.pluginConsoleRoomId ? { room: props.pluginConsoleRoomId } : {}}
-        className={cn(
-          'mb-[10px] inline-flex h-[34px] w-full items-center justify-start gap-[7px] rounded-[9px] border border-border bg-surface px-[10px] text-[12.5px] font-[550] text-ink-secondary no-underline transition-[background-color,color,border-color,box-shadow] duration-[140ms] ease-out hover:border-border-strong hover:text-brand-ink',
-          props.activeView === 'plugin-console' &&
-            'border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-soft)_55%,var(--bg-surface))] text-brand-ink',
-        )}
-        aria-current={props.activeView === 'plugin-console' ? 'page' : undefined}
-        onClick={(event) => {
-          if (isUnmodifiedPrimaryClick(event)) {
-            props.onNavigateComplete();
-          }
-        }}
-      >
-        <Cpu size={14} />
-        <span className="truncate">插件控制台</span>
-        {props.hasRuntimePlugins && (
-          <span
-            className={cn(
-              'ml-auto rounded-full px-[7px] py-[1px] text-[10.5px] font-semibold whitespace-nowrap',
-              props.runningRuntimePluginCount > 0
-                ? 'bg-good-soft text-good'
-                : 'bg-subtle text-ink-muted',
-            )}
-          >
-            {props.runningRuntimePluginCount > 0
-              ? `${props.runningRuntimePluginCount} 运行中`
-              : '未运行'}
-          </span>
-        )}
-      </Link>
+      <div className="mb-[10px] flex flex-col gap-[6px]">
+        <Link
+          to="/plugins"
+          search={props.pluginConsoleRoomId ? { room: props.pluginConsoleRoomId } : {}}
+          className={cn(
+            'inline-flex h-[34px] w-full items-center justify-start gap-[7px] rounded-[9px] border border-border bg-surface px-[10px] text-[12.5px] font-[550] text-ink-secondary no-underline transition-[background-color,color,border-color,box-shadow] duration-[140ms] ease-out hover:border-border-strong hover:text-brand-ink',
+            props.activeView === 'plugin-console' &&
+              'border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-soft)_55%,var(--bg-surface))] text-brand-ink',
+          )}
+          aria-current={props.activeView === 'plugin-console' ? 'page' : undefined}
+          onClick={(event) => {
+            if (isUnmodifiedPrimaryClick(event)) {
+              props.onNavigateComplete();
+            }
+          }}
+        >
+          <Cpu size={14} />
+          <span className="truncate">插件控制台</span>
+          {props.hasRuntimePlugins && (
+            <span
+              className={cn(
+                'ml-auto rounded-full px-[7px] py-[1px] text-[10.5px] font-semibold whitespace-nowrap',
+                props.runningRuntimePluginCount > 0
+                  ? 'bg-good-soft text-good'
+                  : 'bg-subtle text-ink-muted',
+              )}
+            >
+              {props.runningRuntimePluginCount > 0
+                ? `${props.runningRuntimePluginCount} 运行中`
+                : '未运行'}
+            </span>
+          )}
+        </Link>
+
+        <Link
+          to="/usage"
+          search={props.pluginConsoleRoomId ? { room: props.pluginConsoleRoomId } : {}}
+          className={cn(
+            'inline-flex h-[34px] w-full items-center justify-start gap-[7px] rounded-[9px] border border-border bg-surface px-[10px] text-[12.5px] font-[550] text-ink-secondary no-underline transition-[background-color,color,border-color,box-shadow] duration-[140ms] ease-out hover:border-border-strong hover:text-brand-ink',
+            props.activeView === 'usage' &&
+              'border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-soft)_55%,var(--bg-surface))] text-brand-ink',
+          )}
+          aria-current={props.activeView === 'usage' ? 'page' : undefined}
+          onClick={(event) => {
+            if (isUnmodifiedPrimaryClick(event)) {
+              props.onNavigateComplete();
+            }
+          }}
+        >
+          <BarChart3 size={14} />
+          <span className="truncate">Token 用量</span>
+        </Link>
+      </div>
 
       {(rooms.length > 0 || workspaces.length > 0) && (
         <div className="relative mb-[10px]">

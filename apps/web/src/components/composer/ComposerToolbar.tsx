@@ -57,6 +57,7 @@ interface ComposerToolbarProps {
   runningAgent?: AgentKind;
   liveSpeed: LiveSpeedReading | null;
   onOpenSessionSettings?: () => void;
+  onOpenGlobalStats?: () => void;
   busy: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
   pendingFilesCount: number;
@@ -121,6 +122,7 @@ export function ComposerToolbar({
   runningAgent,
   liveSpeed,
   onOpenSessionSettings,
+  onOpenGlobalStats,
   busy,
   fileInputRef,
   pendingFilesCount,
@@ -277,6 +279,7 @@ export function ComposerToolbar({
             refreshSeq={statsRefreshSeq ?? contextRefreshSeq}
             liveSpeed={liveSpeed}
             onOpenMoreStats={onOpenSessionSettings}
+            onOpenGlobalStats={onOpenGlobalStats}
           />
         </div>
       </div>

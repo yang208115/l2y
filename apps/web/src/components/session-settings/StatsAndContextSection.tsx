@@ -15,6 +15,7 @@ import {
   formatTokenCount,
   formatUsdCost,
 } from '../../format.js';
+import { BarChart3 } from 'lucide-react';
 import { ContextBreakdownCard } from '../ContextBreakdownCard.js';
 import { AGENT_LABELS, TASK_STATUS_LABELS } from './helpers.js';
 
@@ -29,6 +30,7 @@ export function StatsAndContextSection({
   loading,
   error,
   tableCaptionId,
+  onOpenGlobalStats,
 }: {
   statsSectionRef: RefObject<HTMLElement | null>;
   room?: Room;
@@ -40,6 +42,7 @@ export function StatsAndContextSection({
   loading: boolean;
   error: string;
   tableCaptionId: string;
+  onOpenGlobalStats?: () => void;
 }) {
   const totals = stats?.totals;
   const perf = totals?.performance;
@@ -61,11 +64,23 @@ export function StatsAndContextSection({
             汇总当前会话内个人助手、Codex 与 Antigravity 的消耗、纯生成速度、耗时、首字延迟与等效费用。
           </p>
         </div>
-        {error && stats && (
-          <span role="alert" className="text-[12px]">
-            {error}
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {error && stats && (
+            <span role="alert" className="text-[12px]">
+              {error}
+            </span>
+          )}
+          {onOpenGlobalStats && (
+            <button
+              type="button"
+              className="btn-secondary shrink-0 px-2.5 py-1 text-[12px]"
+              onClick={onOpenGlobalStats}
+            >
+              <BarChart3 size={13} aria-hidden="true" />
+              <span>查看全局统计</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {!room ? (
@@ -77,16 +92,19 @@ export function StatsAndContextSection({
       ) : stats && totals ? (
         <>
           <div className="grid grid-cols-4 gap-[10px] max-[639px]:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]">
+            <div
+              className="flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-canvas px-3 py-[11px]"
+              title="多步模型请求累计消耗（含缓存读取），并非当前上下文窗口大小"
+            >
               <span className="text-[11.5px] font-[550] text-ink-muted">总计 Token</span>
               <strong
                 className="text-[19px] font-bold tracking-[-0.02em] tabular-nums text-ink-primary"
-                title={formatExactNumber(totals.totalTokens)}
+                title={`累计消耗 ${formatExactNumber(totals.totalTokens)} tokens（多步请求叠加，含缓存读取）`}
               >
                 {formatTokenCount(totals.totalTokens)}
               </strong>
               <span className="truncate text-[11px] tabular-nums text-ink-muted">
-                {formatExactNumber(totals.totalTokens)} tokens
+                累计 {formatExactNumber(totals.totalTokens)} tokens
               </span>
             </div>
 
@@ -389,6 +407,12 @@ export function StatsAndContextSection({
                           <span>模型 {formatDurationCompact(task.telemetry.modelTimeMs)}</span>
                           <span>工具 {formatDurationCompact(task.telemetry.toolTimeMs)}</span>
                           <span>首字 {formatLatencyMs(task.telemetry.firstTokenMs)}</span>
+                          {task.usage?.cachedInputTokens !== undefined && task.usage.cachedInputTokens > 0 && task.usage.inputTokens > 0 && (
+                            <span>缓存 {Math.round((task.usage.cachedInputTokens / task.usage.inputTokens) * 100)}%</span>
+                          )}
+                          {task.usage?.contextUsed !== undefined && task.usage.contextUsed > 0 && (
+                            <span>上下文 {formatTokenCount(task.usage.contextUsed)}</span>
+                          )}
                           {task.estimatedCostUsd !== undefined && (
                             <span>{formatUsdCost(task.estimatedCostUsd)}</span>
                           )}
@@ -398,7 +422,7 @@ export function StatsAndContextSection({
                     <div className="shrink-0 font-mono text-[11.5px] tabular-nums text-ink-primary">
                       {task.usage ? (
                         <span
-                          title={`输入 ${formatExactNumber(task.usage.inputTokens)} · 输出 ${formatExactNumber(task.usage.outputTokens)} · 总计 ${formatExactNumber(task.usage.totalTokens)}`}
+                          title={`累计输入 ${formatExactNumber(task.usage.inputTokens)}（缓存读 ${formatExactNumber(task.usage.cachedInputTokens ?? 0)}）| 累计输出 ${formatExactNumber(task.usage.outputTokens)} | 累计总计 ${formatExactNumber(task.usage.totalTokens)}`}
                         >
                           {formatTokenCount(task.usage.inputTokens)} /{' '}
                           {formatTokenCount(task.usage.outputTokens)} ·{' '}

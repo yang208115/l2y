@@ -2,12 +2,17 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   AgentContextAnalysis,
+  GlobalTokenStats,
   Persona,
   RoomContextAnalysis,
   RoomSessionStats,
 } from '@l2y/shared';
 import { analyzeAgyContext } from './context-analysis/agy-analyzer.js';
 import { analyzeCodexContext } from './context-analysis/codex-analyzer.js';
+import {
+  computeGlobalTokenStats,
+  type GlobalTokenStatsQuery,
+} from './context-analysis/global-stats-aggregator.js';
 import {
   analyzePersonalContext,
   previewPersonalDraftContext,
@@ -89,6 +94,20 @@ export class ContextAnalysisService {
       agyHome: this.resolveAgyHomeDir(),
       codexSessionsDir: this.resolveCodexSessionsDir(),
       codexPathCache: this.codexPathCache,
+    });
+  }
+
+  /**
+   * Computes global token & performance statistics across all live and archived rooms,
+   * supporting optional `sinceMs`, `workspacePath`, and `tzOffsetMinutes` filters.
+   */
+  getGlobalTokenStats(query?: GlobalTokenStatsQuery): GlobalTokenStats {
+    return computeGlobalTokenStats({
+      repos: this.options.repos,
+      agyHome: this.resolveAgyHomeDir(),
+      codexSessionsDir: this.resolveCodexSessionsDir(),
+      codexPathCache: this.codexPathCache,
+      query,
     });
   }
 

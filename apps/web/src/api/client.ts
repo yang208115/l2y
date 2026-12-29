@@ -14,6 +14,7 @@ export {
   removeWorkspace,
   listRooms,
   getRoomStats,
+  getGlobalStats,
   getRoomContext,
   previewDraftContext,
   createRoom,

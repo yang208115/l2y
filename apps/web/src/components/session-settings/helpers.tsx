@@ -24,6 +24,7 @@ export interface SessionSettingsModalProps {
   refreshKey?: number;
   initialSection?: 'sessions' | 'stats' | 'config';
   onClose: () => void;
+  onOpenGlobalStats?: () => void;
   onBind: () => void;
   onRename: (title: string) => Promise<void>;
   onSelectPersona: (personaId: string) => Promise<void> | void;

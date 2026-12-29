@@ -41,6 +41,7 @@ import {
   type RoomRow,
   type SkillRow,
   type TaskRow,
+  type TaskStatsRow,
   type WorkspaceRow,
 } from './row-types.js';
 
@@ -277,6 +278,56 @@ export function mapTask(row: TaskRow): Task {
     outputArtifactIds: JSON.parse(row.output_artifact_ids_json) as string[],
     startedAt: row.started_at,
     finishedAt: row.finished_at ?? undefined,
+  };
+}
+
+export interface TaskStatsRecord {
+  id: string;
+  roomId: string;
+  roomTitle: string;
+  workspacePath: string;
+  agent: AgentKind;
+  externalSessionId?: string;
+  usage?: TokenUsage;
+  telemetry?: TaskTelemetry;
+  status: TaskStatus;
+  round: number;
+  startedAt: number;
+  finishedAt?: number;
+  archived: boolean;
+}
+
+export function mapTaskStatsRecord(row: TaskStatsRow): TaskStatsRecord {
+  let usage: TokenUsage | undefined;
+  if (row.usage_json) {
+    try {
+      usage = JSON.parse(row.usage_json) as TokenUsage;
+    } catch {
+      usage = undefined;
+    }
+  }
+  let telemetry: TaskTelemetry | undefined;
+  if (row.telemetry_json) {
+    try {
+      telemetry = JSON.parse(row.telemetry_json) as TaskTelemetry;
+    } catch {
+      telemetry = undefined;
+    }
+  }
+  return {
+    id: row.task_id,
+    roomId: row.room_id,
+    roomTitle: row.room_title,
+    workspacePath: row.workspace_path,
+    agent: row.agent as AgentKind,
+    ...(row.external_session_id ? { externalSessionId: row.external_session_id } : {}),
+    ...(usage ? { usage } : {}),
+    ...(telemetry ? { telemetry } : {}),
+    status: row.status as TaskStatus,
+    round: row.round,
+    startedAt: row.started_at,
+    ...(row.finished_at != null ? { finishedAt: row.finished_at } : {}),
+    archived: row.archived === 1,
   };
 }
 

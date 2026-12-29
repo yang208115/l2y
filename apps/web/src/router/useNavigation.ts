@@ -22,6 +22,7 @@ export interface AppRouteState {
   roomId: string | undefined;
   pluginId: string | undefined;
   pluginRoomId: string | undefined;
+  usageRoomId: string | undefined;
   settingsTab: SettingsTab | undefined;
   draftWorkspacePath: string;
   draftToken: string;
@@ -39,6 +40,7 @@ export function useAppRoute(): AppRouteState {
   const chatMatch = useMatch({ from: '/chat/$roomId', shouldThrow: false });
   const pluginsMatch = useMatch({ from: '/plugins', shouldThrow: false });
   const pluginDetailMatch = useMatch({ from: '/plugins/$pluginId', shouldThrow: false });
+  const usageMatch = useMatch({ from: '/usage', shouldThrow: false });
   const rootSearch = useSearch({ from: rootRouteId });
   const loc = useLocation({
     select: (location) => {
@@ -61,6 +63,7 @@ export function useAppRoute(): AppRouteState {
       roomId: undefined,
       pluginId: undefined,
       pluginRoomId: undefined,
+      usageRoomId: undefined,
       settingsTab,
       draftWorkspacePath: '',
       draftToken: '',
@@ -70,9 +73,11 @@ export function useAppRoute(): AppRouteState {
 
   const activeView: ActiveAppView = pluginsMatch
     ? 'plugin-console'
-    : indexMatch || chatMatch
-      ? 'chat'
-      : 'not-found';
+    : usageMatch
+      ? 'usage'
+      : indexMatch || chatMatch
+        ? 'chat'
+        : 'not-found';
 
   return {
     activeView,
@@ -80,6 +85,7 @@ export function useAppRoute(): AppRouteState {
     roomId: chatMatch?.params.roomId,
     pluginId: pluginDetailMatch?.params.pluginId,
     pluginRoomId: parsePluginRoomParam(pluginsMatch?.search.room),
+    usageRoomId: parsePluginRoomParam(usageMatch?.search.room),
     settingsTab,
     draftWorkspacePath: indexMatch ? loc.draftWorkspacePath : '',
     draftToken: indexMatch ? loc.draftToken : '',

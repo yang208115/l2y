@@ -73,7 +73,7 @@ export function SessionView() {
   } = useAgentCapabilitiesContext();
 
   const { collapsed } = useSidebarUi();
-  const { openSettings } = useNavigation();
+  const { openSettings, openUsageStats } = useNavigation();
   const { expandSidebar, openFolderModal, openShareModal, report } = useAppUiActions();
   const { workbenchOpen, workbenchMaximized, toggleWorkbench, toggleWorkbenchMaximize } =
     useWorkbenchUi();
@@ -304,6 +304,7 @@ export function SessionView() {
             artifacts={artifacts}
             onSettings={() => openSettings('Personas')}
             onOpenSessionSettings={() => setSessionSettingsTarget('stats')}
+            onOpenGlobalStats={() => openUsageStats()}
             contextRefreshSeq={usageUpdateSeq + messages.length + extensionsRefreshSeq}
             statsRefreshSeq={usageUpdateSeq + taskUpdateSeq + messages.length}
             liveSpeed={liveSpeed}
@@ -431,6 +432,7 @@ export function SessionView() {
           refreshKey={taskUpdateSeq + usageUpdateSeq}
           initialSection={sessionSettingsTarget === 'stats' ? 'stats' : undefined}
           onClose={() => setSessionSettingsTarget(null)}
+          onOpenGlobalStats={() => openUsageStats()}
           onBind={handleBind}
           onRename={renameCurrentRoom}
           onSelectPersona={selectPersona}

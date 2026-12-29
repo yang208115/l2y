@@ -18,6 +18,7 @@ import {
 } from './app/state/stores.js';
 import { PluginConsoleView } from './components/PluginConsoleView.js';
 import { Sidebar } from './components/Sidebar.js';
+import { TokenUsageView } from './components/TokenUsageView.js';
 import { usePetsSettings } from './pets/store.js';
 import { useAppRoute, useNavigation } from './router/useNavigation.js';
 import { useSoundEnabled } from './sound.js';
@@ -34,7 +35,7 @@ function AppSidebar() {
     handleRemoveWorkspace,
   } = useRooms();
   const collapsedWorkspaces = useCollapsedWorkspaces();
-  const { activeView, isNewChatRoute, roomId, pluginRoomId } = useAppRoute();
+  const { activeView, isNewChatRoute, roomId, pluginRoomId, usageRoomId } = useAppRoute();
   const { openSettings } = useNavigation();
   const {
     collapseSidebar,
@@ -67,7 +68,7 @@ function AppSidebar() {
         petsEnabled={petsSettings.enabled}
         activeView={activeView}
         isDraft={isNewChatRoute}
-        pluginConsoleRoomId={roomId ?? pluginRoomId}
+        pluginConsoleRoomId={roomId ?? pluginRoomId ?? usageRoomId}
         runningRuntimePluginCount={runtimePluginSummary.running}
         hasRuntimePlugins={runtimePluginSummary.total > 0}
         onNavigateComplete={collapseSidebarOnMobile}
@@ -153,6 +154,23 @@ export function AppPluginConsole() {
       onBackToChat={() => backToChat(pluginContextRoom?.id)}
       onOpenPluginSettings={() => openSettings('Plugins')}
       onExtensionsChanged={() => void refreshExtensions()}
+    />
+  );
+}
+
+export function AppTokenUsageView() {
+  const { pluginContextRoom, rooms } = useRooms();
+  const { collapsed } = useSidebarUi();
+  const { expandSidebar } = useAppUiActions();
+  const { backToChat, openChat } = useNavigation();
+  const fallbackRoomId = pluginContextRoom?.id ?? rooms[0]?.id;
+
+  return (
+    <TokenUsageView
+      collapsed={collapsed}
+      onExpandSidebar={expandSidebar}
+      onBackToChat={() => backToChat(fallbackRoomId)}
+      onOpenRoom={openChat}
     />
   );
 }

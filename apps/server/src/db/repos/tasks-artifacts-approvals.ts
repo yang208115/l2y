@@ -19,8 +19,10 @@ import {
   type TaskTokenSummary,
 } from '@l2y/shared';
 import type { SqliteDb } from '../sqlite.js';
-import { mapApproval, mapArtifact, mapTask } from './mappers.js';
-import type { ApprovalRow, ArtifactRow, TaskRow } from './row-types.js';
+import { mapApproval, mapArtifact, mapTask, mapTaskStatsRecord, type TaskStatsRecord } from './mappers.js';
+import type { ApprovalRow, ArtifactRow, TaskRow, TaskStatsRow } from './row-types.js';
+
+export type { TaskStatsRecord };
 
 export interface UpdateTaskResult {
   task: Task;
@@ -231,6 +233,52 @@ export class TaskRepo {
       .prepare('SELECT * FROM tasks WHERE room_id = ? ORDER BY started_at ASC, rowid ASC')
       .all(roomId) as TaskRow[];
     return rows.map(mapTask);
+  }
+
+  /**
+   * Lists lightweight telemetry & token usage records across all live rooms and archived
+   * (deleted) rooms without reading large prompt/summary columns.
+   */
+  listAllStatsRecords(): TaskStatsRecord[] {
+    const rows = this.db
+      .prepare(`
+        SELECT
+          t.id AS task_id,
+          t.room_id AS room_id,
+          COALESCE(r.title, '') AS room_title,
+          t.workspace_path AS workspace_path,
+          t.agent AS agent,
+          t.external_session_id AS external_session_id,
+          t.usage_json AS usage_json,
+          t.telemetry_json AS telemetry_json,
+          t.status AS status,
+          t.round AS round,
+          t.started_at AS started_at,
+          t.finished_at AS finished_at,
+          0 AS archived
+        FROM tasks t
+        LEFT JOIN rooms r ON r.id = t.room_id
+        UNION ALL
+        SELECT
+          a.task_id AS task_id,
+          a.room_id AS room_id,
+          a.room_title AS room_title,
+          a.workspace_path AS workspace_path,
+          a.agent AS agent,
+          a.external_session_id AS external_session_id,
+          a.usage_json AS usage_json,
+          a.telemetry_json AS telemetry_json,
+          a.status AS status,
+          a.round AS round,
+          a.started_at AS started_at,
+          a.finished_at AS finished_at,
+          1 AS archived
+        FROM archived_task_stats a
+        WHERE NOT EXISTS (SELECT 1 FROM tasks t2 WHERE t2.id = a.task_id)
+        ORDER BY started_at ASC, task_id ASC
+      `)
+      .all() as TaskStatsRow[];
+    return rows.map(mapTaskStatsRecord);
   }
 
   getRoomSessionStats(roomId: string, currentWorkspacePath = ''): RoomSessionStats {

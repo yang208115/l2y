@@ -130,8 +130,13 @@ import type {
   ProviderSettingsSchema,
   ProviderSettingsStatusSchema,
   QueuedMessageSchema,
+  DailyTokenStatsPointSchema,
+  GlobalTokenStatsSchema,
+  ModelTokenStatsSchema,
   RoomSessionStatsSchema,
+  RoomTokenLeaderboardItemSchema,
   SessionPerformanceStatsSchema,
+  WorkspaceTokenStatsSchema,
   SettingValueSourceSchema,
   ReasoningEffortSchema,
   SafetyGuardActionSchema,
@@ -354,6 +359,11 @@ export type ExternalSessionBinding = z.infer<typeof ExternalSessionBindingSchema
 export type AgentTokenStats = z.infer<typeof AgentTokenStatsSchema>;
 export type TaskTokenSummary = z.infer<typeof TaskTokenSummarySchema>;
 export type RoomSessionStats = z.infer<typeof RoomSessionStatsSchema>;
+export type ModelTokenStats = z.infer<typeof ModelTokenStatsSchema>;
+export type WorkspaceTokenStats = z.infer<typeof WorkspaceTokenStatsSchema>;
+export type RoomTokenLeaderboardItem = z.infer<typeof RoomTokenLeaderboardItemSchema>;
+export type DailyTokenStatsPoint = z.infer<typeof DailyTokenStatsPointSchema>;
+export type GlobalTokenStats = z.infer<typeof GlobalTokenStatsSchema>;
 export type ContextCategoryKey = z.infer<typeof ContextCategoryKeySchema>;
 export type ContextBreakdownItem = z.infer<typeof ContextBreakdownItemSchema>;
 export type ContextCacheBreakdown = z.infer<typeof ContextCacheBreakdownSchema>;

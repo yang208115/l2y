@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   CreateRoomInput,
   EditMessageInput,
+  GlobalTokenStats,
   PausedHandoff,
   QueuedMessage,
   Room,
@@ -50,6 +51,28 @@ export async function listRooms(): Promise<Room[]> {
 
 export async function getRoomStats(roomId: string): Promise<RoomSessionStats> {
   const res = await requestJson<{ stats: RoomSessionStats }>(`/api/rooms/${roomId}/stats`);
+  return res.stats;
+}
+
+export async function getGlobalStats(params?: {
+  sinceMs?: number;
+  /** `'__independent__'` for independent rooms, or an absolute workspace path, or omit for all. */
+  workspace?: string;
+  tzOffsetMinutes?: number;
+}): Promise<GlobalTokenStats> {
+  const qs = new URLSearchParams();
+  if (params?.sinceMs !== undefined && params.sinceMs > 0) {
+    qs.set('sinceMs', String(Math.trunc(params.sinceMs)));
+  }
+  if (params?.workspace !== undefined && params.workspace.trim() !== '') {
+    qs.set('workspace', params.workspace.trim());
+  }
+  const tz = params?.tzOffsetMinutes ?? new Date().getTimezoneOffset();
+  qs.set('tzOffsetMinutes', String(Math.trunc(tz)));
+  const suffix = qs.toString();
+  const res = await requestJson<{ stats: GlobalTokenStats }>(
+    `/api/stats/global${suffix ? `?${suffix}` : ''}`,
+  );
   return res.stats;
 }
 

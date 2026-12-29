@@ -11,7 +11,7 @@ import type {
   RoomSessionStats,
   SessionPerformanceStats,
 } from '@l2y/shared';
-import { ChevronRight, Gauge, RefreshCw } from 'lucide-react';
+import { BarChart3, ChevronRight, Gauge, RefreshCw } from 'lucide-react';
 import { getRoomStats } from '../api/client.js';
 import {
   formatContextTokens,
@@ -35,6 +35,7 @@ interface SessionSpeedPopoverProps {
   refreshSeq: number;
   liveSpeed?: LiveSpeedReading | null;
   onOpenMoreStats?: () => void;
+  onOpenGlobalStats?: () => void;
 }
 
 type StatsScope = 'all' | AgentKind;
@@ -80,6 +81,7 @@ export function SessionSpeedPopover({
   refreshSeq,
   liveSpeed = null,
   onOpenMoreStats,
+  onOpenGlobalStats,
 }: SessionSpeedPopoverProps) {
   const tabRefs = useRef<Partial<Record<StatsScope, HTMLButtonElement | null>>>({});
   const reqSeqRef = useRef(0);
@@ -375,7 +377,10 @@ export function SessionSpeedPopover({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]" title={`${formatExactNumber(totalTokens)} tokens`}>
+                <div
+                  className="flex items-center justify-between gap-3 text-[12.5px] leading-[1.35]"
+                  title={`会话累计消耗 ${formatExactNumber(totalTokens)} tokens（多步请求叠加，含缓存读取）`}
+                >
                   <span className="min-w-0 whitespace-nowrap text-ink-muted">总 Token</span>
                   <span className="text-right font-[550] whitespace-nowrap tabular-nums text-ink-primary">
                     {formatContextTokens(totalTokens)}
@@ -446,19 +451,37 @@ export function SessionSpeedPopover({
                 </div>
               </div>
 
-              {onOpenMoreStats && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-auto w-full justify-between rounded-[9px] border-[light-dark(rgba(43,35,25,0.14),rgba(255,255,255,0.14))] bg-[light-dark(rgba(43,35,25,0.03),rgba(255,255,255,0.03))] px-2.5 py-[7px] text-[12.5px] font-[550] text-ink-primary transition-[border-color,background-color] duration-150 hover:border-[light-dark(#3b82f6,#60a5fa)] hover:bg-[light-dark(rgba(59,130,246,0.07),rgba(96,165,250,0.1))] focus-visible:border-[light-dark(#3b82f6,#60a5fa)]"
-                  onClick={() => {
-                    setOpen(false);
-                    onOpenMoreStats();
-                  }}
-                >
-                  <span>更多统计</span>
-                  <ChevronRight data-icon="inline-end" aria-hidden="true" />
-                </Button>
+              {(onOpenMoreStats || onOpenGlobalStats) && (
+                <div className="flex items-center gap-1.5">
+                  {onOpenMoreStats && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-auto min-w-0 flex-1 justify-between rounded-[9px] border-[light-dark(rgba(43,35,25,0.14),rgba(255,255,255,0.14))] bg-[light-dark(rgba(43,35,25,0.03),rgba(255,255,255,0.03))] px-2.5 py-[7px] text-[12.5px] font-[550] text-ink-primary transition-[border-color,background-color] duration-150 hover:border-[light-dark(#3b82f6,#60a5fa)] hover:bg-[light-dark(rgba(59,130,246,0.07),rgba(96,165,250,0.1))] focus-visible:border-[light-dark(#3b82f6,#60a5fa)]"
+                      onClick={() => {
+                        setOpen(false);
+                        onOpenMoreStats();
+                      }}
+                    >
+                      <span>更多统计</span>
+                      <ChevronRight data-icon="inline-end" aria-hidden="true" />
+                    </Button>
+                  )}
+                  {onOpenGlobalStats && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-auto shrink-0 gap-1 rounded-[9px] border-[light-dark(rgba(43,35,25,0.14),rgba(255,255,255,0.14))] bg-[light-dark(rgba(43,35,25,0.03),rgba(255,255,255,0.03))] px-2.5 py-[7px] text-[12.5px] font-[550] text-ink-primary transition-[border-color,background-color] duration-150 hover:border-brand hover:bg-brand-soft/60"
+                      onClick={() => {
+                        setOpen(false);
+                        onOpenGlobalStats();
+                      }}
+                    >
+                      <BarChart3 size={13} aria-hidden="true" />
+                      <span>全局</span>
+                    </Button>
+                  )}
+                </div>
               )}
 
               <Separator className="bg-[light-dark(rgba(43,35,25,0.1),rgba(255,255,255,0.08))]" />

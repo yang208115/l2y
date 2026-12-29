@@ -1,6 +1,6 @@
 import { Link, Outlet } from '@tanstack/react-router';
 import { PanelLeftOpen, RefreshCw } from 'lucide-react';
-import { AppPluginConsole, AppShell } from '../App.js';
+import { AppPluginConsole, AppShell, AppTokenUsageView } from '../App.js';
 import { SessionView } from '../app/SessionView.js';
 import { useRooms } from '../app/state/RoomContext.js';
 import { useAppUiActions, useSidebarUi } from '../app/state/ShellUiContext.js';
@@ -170,4 +170,5 @@ export const routeTree = buildRouteTree({
   NewChatComponent: NewChatStage,
   ChatRoomComponent: ChatRoomStage,
   PluginsLayoutComponent: PluginsLayout,
+  UsageComponent: AppTokenUsageView,
 });
