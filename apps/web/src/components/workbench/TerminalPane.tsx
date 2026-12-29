@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
+import { copyTextToClipboard } from '../../lib/clipboard.js';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -191,7 +192,7 @@ function XtermSessionView({
       // Ctrl+Shift+C copies selection instead of sending SIGINT (^C) to the PTY.
       if (ev.type === 'keydown' && ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
         if (term.hasSelection()) {
-          void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          void copyTextToClipboard(term.getSelection());
         }
         return false;
       }

@@ -6,6 +6,7 @@ import {
 } from '@l2y/shared';
 import { ArrowDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import type { ParsedLocalFileUrl } from '../localFileUrl.js';
 import type { LocalFilePreviewOutcome } from './MarkdownContent.js';
 import { PlanModal, type ActivePlanLocator } from './PlanModal.js';
@@ -64,19 +65,17 @@ export function ChatTimeline({
 
   const handleCopyUserMessage = useCallback((msg: ChatMessage) => {
     if (!msg.content.trim()) return;
-    void navigator.clipboard
-      .writeText(msg.content)
-      .then(() => {
-        setCopiedUserId(msg.id);
-        if (copyTimerRef.current !== undefined) {
-          window.clearTimeout(copyTimerRef.current);
-        }
-        copyTimerRef.current = window.setTimeout(() => {
-          setCopiedUserId(undefined);
-          copyTimerRef.current = undefined;
-        }, 1600);
-      })
-      .catch(() => {});
+    void copyTextToClipboard(msg.content).then((ok) => {
+      if (!ok) return;
+      setCopiedUserId(msg.id);
+      if (copyTimerRef.current !== undefined) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedUserId(undefined);
+        copyTimerRef.current = undefined;
+      }, 1600);
+    });
   }, []);
 
   const handleRollback = useCallback(

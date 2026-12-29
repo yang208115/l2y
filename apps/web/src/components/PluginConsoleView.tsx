@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import type {
   InstalledPlugin,
   Persona,
@@ -138,11 +139,10 @@ function GenericPluginConsole({
   }, [refresh]);
 
   async function handleCopy(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyTextToClipboard(url)) {
       setCopiedUrl(url);
       window.setTimeout(() => setCopiedUrl((prev) => (prev === url ? null : prev)), 1500);
-    } catch {
+    } else {
       setError('复制失败，请手动复制。');
     }
   }

@@ -9,6 +9,7 @@ import {
   type SiwcUsageResponse,
 } from '@l2y/shared';
 import { ExternalLink } from 'lucide-react';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import {
   cancelSiwcLogin,
   completeSiwcLogin,
@@ -419,10 +420,9 @@ export function SiwcCard({
           onChangeModelQuery={setModelQuery}
           copiedSlug={copiedSlug}
           onCopySlug={(slug) => {
-            void navigator.clipboard
-              .writeText(slug)
-              .then(() => setCopiedSlug(slug))
-              .catch(() => {});
+            void copyTextToClipboard(slug).then((ok) => {
+              if (ok) setCopiedSlug(slug);
+            });
           }}
           reasoningEffort={reasoningEffort}
           onChangeReasoningEffort={setReasoningEffort}

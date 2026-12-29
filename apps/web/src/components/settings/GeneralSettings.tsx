@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { getShareSettings, updateShareSettings } from '../../api/client.js';
 import { DEFAULT_SOUND_ENABLED, playNotificationSound, useSoundEnabled } from '../../sound.js';
+import { copyTextToClipboard } from '../../lib/clipboard.js';
 import { DEFAULT_COLOR_SCHEME, useColorScheme, type ColorScheme } from '../../theme.js';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
@@ -630,7 +631,9 @@ function SharePublicSettingsControl() {
                   type="button"
                   className="btn-secondary px-2 py-0.5 text-[11px]"
                   onClick={() => {
-                    void navigator.clipboard.writeText(item.code).then(() => setCopiedSnippet(item.key)).catch(() => {});
+                    void copyTextToClipboard(item.code).then((ok) => {
+                      if (ok) setCopiedSnippet(item.key);
+                    });
                   }}
                 >
                   {copiedSnippet === item.key ? <Check size={11} /> : <Copy size={11} />}

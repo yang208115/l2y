@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { isShellToolName, parseSubagentToolCallId, type StreamingToolCall } from '@l2y/shared';
 import { Check, ChevronRight, Copy, WrapText } from 'lucide-react';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import { Modal } from './Modal.js';
 
 export interface ActiveToolCallLocator {
@@ -106,7 +107,9 @@ export function ToolCallModal({
         autoFocus
         disabled={!displayInput.trim()}
         onClick={() => {
-          void navigator.clipboard.writeText(displayInput).then(() => setCopied(true)).catch(() => {});
+          void copyTextToClipboard(displayInput).then((ok) => {
+            if (ok) setCopied(true);
+          });
         }}
       >
         {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}

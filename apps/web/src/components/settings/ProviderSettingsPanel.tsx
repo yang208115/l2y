@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { copyTextToClipboard } from '../../lib/clipboard.js';
 import type {
   Persona,
   ProviderConnectionTestResult,
@@ -678,10 +679,9 @@ export function ProviderSettingsPanel({
                                   type="button"
                                   className="btn-secondary shrink-0 px-2 py-0.5 text-[11px]"
                                   onClick={() => {
-                                    void navigator.clipboard
-                                      .writeText(model.id)
-                                      .then(() => setCopiedModelId(model.id))
-                                      .catch(() => {});
+                                    void copyTextToClipboard(model.id).then((ok) => {
+                                      if (ok) setCopiedModelId(model.id);
+                                    });
                                   }}
                                 >
                                   {copied ? <Check size={11} /> : <Copy size={11} />}

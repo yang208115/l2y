@@ -7,6 +7,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
+import { copyTextToClipboard } from '../../lib/clipboard.js';
 import type {
   AgentKind,
   AgyCapabilities,
@@ -221,12 +222,9 @@ function TurnCopyButton({ text }: { text: string }) {
 
   async function handleCopy() {
     if (!text.trim()) return;
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyTextToClipboard(text)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      /* Ignore clipboard errors. */
     }
   }
 

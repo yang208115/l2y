@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import type { CreateRoomShareInput, Room, RoomShare } from '@l2y/shared';
 import {
   Check,
@@ -112,10 +113,9 @@ export function RoomShareModal({
   }, [copiedKey]);
 
   async function copyValue(key: string, value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
+    if (await copyTextToClipboard(value)) {
       setCopiedKey(key);
-    } catch {
+    } else {
       window.prompt('请手动复制以下内容：', value);
     }
   }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { copyTextToClipboard } from '../../lib/clipboard.js';
 import type { AgentKind, Artifact, ArtifactType } from '@l2y/shared';
 import {
   Check,
@@ -387,7 +388,9 @@ export function ArtifactsPane({
                       className="btn-secondary shrink-0"
                       disabled={loading || !content}
                       onClick={() => {
-                        void navigator.clipboard.writeText(content).then(() => setCopied(true)).catch(() => {});
+                        void copyTextToClipboard(content).then((ok) => {
+                          if (ok) setCopied(true);
+                        });
                       }}
                     >
                       {copied ? <Check size={13.5} /> : <Copy size={13.5} />}
@@ -438,7 +441,9 @@ export function ArtifactsPane({
                       type="button"
                       className="btn-secondary px-2 py-0.5 text-[11.5px] shrink-0"
                       onClick={() => {
-                        void navigator.clipboard.writeText(importedPath).then(() => setCopiedPath(true)).catch(() => {});
+                        void copyTextToClipboard(importedPath).then((ok) => {
+                          if (ok) setCopiedPath(true);
+                        });
                       }}
                     >
                       {copiedPath ? '已复制路径' : '复制路径'}

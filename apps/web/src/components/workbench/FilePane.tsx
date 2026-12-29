@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { FolderPlus } from 'lucide-react';
+import { copyTextToClipboard } from '../../lib/clipboard.js';
 import {
   buildLocalFileUrl,
   getWorkbenchFile,
@@ -596,10 +597,9 @@ export function FilePane({
         onToggleEditing={() => setEditing((prev) => !prev)}
         onOpenExternal={(absPath, fileName) => void handleOpenWithSystem(absPath, fileName)}
         onCopyPath={(target) => {
-          void navigator.clipboard
-            .writeText(target)
-            .then(() => setCopiedPath(true))
-            .catch(() => {});
+          void copyTextToClipboard(target).then((ok) => {
+            if (ok) setCopiedPath(true);
+          });
         }}
         onNavigateBack={() => {
           if (historyState.index <= 0) return;

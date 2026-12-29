@@ -10,6 +10,7 @@ import type {
   PluginRuntimeLogEntry,
 } from '@l2y/shared';
 import { FolderOpen, Package } from 'lucide-react';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import {
   checkPluginRuntimeResult,
   getPluginIngress,
@@ -451,13 +452,12 @@ export function PluginManager({
   }
 
   async function handleCopyUrl(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyTextToClipboard(url)) {
       setCopiedUrl(url);
       window.setTimeout(() => {
         setCopiedUrl((prev) => (prev === url ? null : prev));
       }, 1600);
-    } catch {
+    } else {
       setError('复制失败，请手动选中地址复制。');
     }
   }

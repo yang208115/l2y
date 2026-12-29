@@ -1,28 +1,11 @@
 import { useEffect } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 
 const feedbackTimers = new WeakMap<HTMLButtonElement, number>();
 let listenersRegistered = false;
 let lastAnnouncement = '';
-
-function legacyCopy(text: string): boolean {
-  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.setAttribute('readonly', '');
-  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0;pointer-events:none';
-  document.body.append(field);
-  field.select();
-  try {
-    return document.execCommand('copy');
-  } catch {
-    return false;
-  } finally {
-    field.remove();
-    previousFocus?.focus({ preventScroll: true });
-  }
-}
 
 function reportCopyOutcome(button: HTMLButtonElement, ok: boolean): void {
   const tip = button.nextElementSibling;
@@ -68,12 +51,7 @@ async function performCopy(button: HTMLButtonElement, target: HTMLElement): Prom
       : (target.innerText || target.textContent || '').trim();
   if (!text) return;
 
-  try {
-    await navigator.clipboard.writeText(text);
-    reportCopyOutcome(button, true);
-  } catch {
-    reportCopyOutcome(button, legacyCopy(text));
-  }
+  reportCopyOutcome(button, await copyTextToClipboard(text));
 }
 
 function ensureCopyListeners(): void {

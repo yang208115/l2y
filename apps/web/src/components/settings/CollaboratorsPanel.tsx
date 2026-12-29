@@ -6,6 +6,7 @@ import type {
   ToolMetadata,
 } from '@l2y/shared';
 import { Check, Copy, RefreshCw } from 'lucide-react';
+import { copyTextToClipboard } from '../../lib/clipboard.js';
 import { AgyUsageCard } from '../AgyUsageCard.js';
 import { AgentAvatar } from '../Avatar.js';
 import { MaxHandoffsControl } from './MaxHandoffsControl.js';
@@ -162,10 +163,9 @@ export function CollaboratorsPanel({
               disabled={!health?.codexHook}
               onClick={() => {
                 const snippet = JSON.stringify(health?.codexHook ?? {}, null, 2);
-                void navigator.clipboard
-                  .writeText(snippet)
-                  .then(() => setCopiedHook(true))
-                  .catch(() => {});
+                void copyTextToClipboard(snippet).then((ok) => {
+                  if (ok) setCopiedHook(true);
+                });
               }}
             >
               {copiedHook ? <Check size={13} /> : <Copy size={13} />}
