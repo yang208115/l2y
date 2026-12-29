@@ -8,7 +8,7 @@ import {
 
 const AGY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_TRANSCRIPT_BYTES = 24 * 1024 * 1024;
-const DATABASE_CACHE_LIMIT = 64;
+const DATABASE_CACHE_LIMIT = 256;
 
 /**
  * Verified Antigravity model enum mapping ported from `agy-powertools/lib/database.mjs`.
@@ -124,6 +124,33 @@ function protoDurationMs(bytes?: Buffer): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+export interface DecodedAgyContextCategory {
+  label: string;
+  tokens: number;
+  children?: Array<{ label: string; tokens: number }>;
+}
+
+export interface DecodedAgyContextMetadata {
+  usedTokens: number;
+  maxTokens: number;
+  categories: DecodedAgyContextCategory[];
+}
+
+export interface AgyLatestContextSnapshot {
+  modelName?: string;
+  role?: string;
+  stepMaxIndex: number;
+  providerInputTokens?: number;
+  uncachedInputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  estimatedUsedTokens?: number;
+  maxTokens?: number;
+  categories: DecodedAgyContextCategory[];
+  compactedPending: boolean;
+  postCompactSummaryTokens?: number;
+}
+
 export interface DecodedAgyGeneration {
   index: number;
   executionId: string;
@@ -142,6 +169,7 @@ export interface DecodedAgyGeneration {
   requestId: string;
   ttftMs?: number;
   streamingMs?: number;
+  context?: DecodedAgyContextMetadata;
 }
 
 /** Decodes a `gen_metadata.data` protobuf record using field numbers from Antigravity 2.31+. */
@@ -194,6 +222,42 @@ export function decodeAgyGeneration(bytes: Buffer, index = 0): DecodedAgyGenerat
     ? (modelEnum === executionModelEnum ? 'execution' : 'planner')
     : '';
 
+  let context: DecodedAgyContextMetadata | undefined;
+  try {
+    const start = nestedProtoFields(chat, 9);
+    const ctx = nestedProtoFields(start, 10); // ChatStartMetadata.context_window_metadata
+    const maxTokens = firstProtoNumber(ctx, 4, 0);
+    if (maxTokens > 0) {
+      const breakdown = nestedProtoFields(ctx, 3);
+      const categories: DecodedAgyContextCategory[] = [];
+      for (const rawGroup of breakdown.get(1) ?? []) {
+        if (!Buffer.isBuffer(rawGroup)) continue;
+        const group = decodeProtobufFields(rawGroup);
+        const children: Array<{ label: string; tokens: number }> = [];
+        for (const rawChild of group.get(5) ?? []) {
+          if (!Buffer.isBuffer(rawChild)) continue;
+          const child = decodeProtobufFields(rawChild);
+          children.push({
+            label: protoString(child, 1),
+            tokens: firstProtoNumber(child, 3, 0),
+          });
+        }
+        categories.push({
+          label: protoString(group, 1),
+          tokens: firstProtoNumber(group, 4, 0),
+          ...(children.length > 0 ? { children } : {}),
+        });
+      }
+      context = {
+        usedTokens: firstProtoNumber(ctx, 1, 0),
+        maxTokens,
+        categories,
+      };
+    }
+  } catch {
+    // Ignore optional context_window_metadata decode errors on partial records.
+  }
+
   return {
     index,
     executionId: protoString(gen, 4),
@@ -212,6 +276,7 @@ export function decodeAgyGeneration(bytes: Buffer, index = 0): DecodedAgyGenerat
     requestId,
     ttftMs: protoDurationMs(firstProtoBytes(chat, 11)),
     streamingMs: protoDurationMs(firstProtoBytes(chat, 12)),
+    ...(context ? { context } : {}),
   };
 }
 
@@ -250,7 +315,45 @@ export interface AgyConversationTelemetry {
   reasoningTokens: number;
   totalTokens: number;
   latestModel?: string;
+  latestContext?: AgyLatestContextSnapshot;
   samples: PerformanceRequestSample[];
+}
+
+function estimateRoughCheckpointTokens(text: string): number {
+  if (!text) return 0;
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0x4e00 && code <= 0x9fff)
+      || (code >= 0x3400 && code <= 0x4dbf)
+      || (code >= 0x3000 && code <= 0x303f)
+      || (code >= 0xff00 && code <= 0xffef)
+    ) {
+      cjk++;
+    }
+  }
+  const other = text.length - cjk;
+  return Math.ceil(cjk * 1.15 + other / 3.8);
+}
+
+function decodeCheckpointSummaryTokens(stepPayload: Buffer | null): number {
+  if (!stepPayload || stepPayload.length === 0) return 0;
+  try {
+    const payload = decodeProtobufFields(stepPayload);
+    const cp = nestedProtoFields(payload, 30);
+    if (!cp || cp.size === 0) return 0;
+    let tokens = estimateRoughCheckpointTokens(protoString(cp, 5));
+    for (const reqBuf of cp.get(30) ?? []) {
+      if (!Buffer.isBuffer(reqBuf)) continue;
+      tokens += estimateRoughCheckpointTokens(protoString(decodeProtobufFields(reqBuf), 1));
+    }
+    const artifactCount = (cp.get(14) ?? []).length;
+    tokens += Math.min(artifactCount, 200) * 35;
+    return tokens > 0 ? Math.max(500, tokens) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function classifyCheckpoint(
@@ -556,6 +659,7 @@ export function readAgyConversationTelemetry(
     }
 
     const checkpointRequests: CheckpointRequest[] = [];
+    let latestCompactionCheckpoint: { stepIndex: number; summaryTokens: number } | undefined;
     const payloadStmt =
       hasPayload && checkpointRows.length > 0
         ? db.prepare('SELECT step_payload FROM steps WHERE idx = ?')
@@ -572,6 +676,16 @@ export function readAgyConversationTelemetry(
         }
       }
       const isCompaction = classifyCheckpoint(stepPayload, row.status, hasStatus, hasPayload);
+      if (
+        isCompaction
+        && (!hasStatus || row.status === 3)
+        && (!latestCompactionCheckpoint || row.idx > latestCompactionCheckpoint.stepIndex)
+      ) {
+        latestCompactionCheckpoint = {
+          stepIndex: row.idx,
+          summaryTokens: decodeCheckpointSummaryTokens(stepPayload),
+        };
+      }
       const f = row.metaFields;
       if (f && !coveredSteps.has(row.idx)) {
         const usage9 = f.has(9) ? nestedProtoFields(f, 9) : undefined;
@@ -623,6 +737,13 @@ export function readAgyConversationTelemetry(
       (g) => g.modelName || g.error || g.outputTokens > 0 || g.uncachedInputTokens > 0 || g.cacheReadTokens > 0,
     );
     const knownExecutionEnum = filteredGens.find((g) => g.executionModelEnum)?.executionModelEnum;
+    const resolveGenRole = (g: DecodedAgyGeneration): string =>
+      g.role
+      || (knownExecutionEnum && g.modelEnum
+        ? g.modelEnum === knownExecutionEnum
+          ? 'execution'
+          : 'planner'
+        : '');
 
     const samples: PerformanceRequestSample[] = [];
     let modelTimeMs = 0;
@@ -639,13 +760,7 @@ export function readAgyConversationTelemetry(
         .map((t) => t.createdMs)
         .filter((v): v is number => v !== undefined && Number.isFinite(v));
       const timestampMs = createdCandidates.length > 0 ? Math.min(...createdCandidates) : undefined;
-      const role =
-        g.role
-        || (knownExecutionEnum && g.modelEnum
-          ? g.modelEnum === knownExecutionEnum
-            ? 'execution'
-            : 'planner'
-          : '');
+      const role = resolveGenRole(g);
 
       const singleTiming =
         g.stepIndices.length === 1 && (g.ttftMs === undefined || g.streamingMs === undefined)
@@ -729,8 +844,60 @@ export function readAgyConversationTelemetry(
 
     const toolTimeMs = Math.round(mergeIntervalsMs(toolIntervals));
     const latestMainGen =
-      filteredGens.filter((g) => g.modelName && g.role !== 'execution').at(-1)
+      filteredGens
+        .filter(
+          (g) =>
+            g.modelName
+            && resolveGenRole(g) !== 'execution'
+            && !/\(orchestrator\)|worker/i.test(g.modelName),
+        )
+        .at(-1)
+      ?? filteredGens.filter((g) => g.modelName && resolveGenRole(g) !== 'execution').at(-1)
       ?? filteredGens.filter((g) => g.modelName).at(-1);
+    const latestContextGen = filteredGens
+      .filter((g) => (g.uncachedInputTokens + g.cacheReadTokens > 0) || Boolean(g.context && g.context.usedTokens > 0))
+      .at(-1);
+    let latestContext: AgyLatestContextSnapshot | undefined;
+    if (latestContextGen) {
+      const stepMaxIndex =
+        latestContextGen.stepIndices.length > 0 ? Math.max(...latestContextGen.stepIndices) : -1;
+      const compactedPending = Boolean(
+        latestCompactionCheckpoint
+        && stepMaxIndex >= 0
+        && latestCompactionCheckpoint.stepIndex > stepMaxIndex,
+      );
+      const providerIn =
+        Math.max(0, latestContextGen.uncachedInputTokens)
+        + Math.max(0, latestContextGen.cacheReadTokens);
+      const estimatedUsedTokens =
+        latestContextGen.context?.usedTokens && latestContextGen.context.usedTokens > 0
+          ? latestContextGen.context.usedTokens
+          : undefined;
+      const maxTokens =
+        latestContextGen.context?.maxTokens && latestContextGen.context.maxTokens > 0
+          ? latestContextGen.context.maxTokens
+          : undefined;
+      const contextModelName = latestMainGen?.modelName || latestContextGen.modelName || undefined;
+      const contextRole = resolveGenRole(latestContextGen);
+      const postCompactSummaryTokens =
+        compactedPending && latestCompactionCheckpoint && latestCompactionCheckpoint.summaryTokens > 0
+          ? latestCompactionCheckpoint.summaryTokens
+          : undefined;
+      latestContext = {
+        ...(contextModelName ? { modelName: contextModelName } : {}),
+        ...(contextRole ? { role: contextRole } : {}),
+        stepMaxIndex,
+        ...(providerIn > 0 ? { providerInputTokens: providerIn } : {}),
+        uncachedInputTokens: Math.max(0, latestContextGen.uncachedInputTokens),
+        cacheReadTokens: Math.max(0, latestContextGen.cacheReadTokens),
+        outputTokens: Math.max(0, latestContextGen.outputTokens),
+        ...(estimatedUsedTokens !== undefined ? { estimatedUsedTokens } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        categories: latestContextGen.context?.categories ?? [],
+        compactedPending,
+        ...(postCompactSummaryTokens !== undefined ? { postCompactSummaryTokens } : {}),
+      };
+    }
     const turnCount = readTranscriptTurnCount(agyHomeDir, sessionId);
     const inputTokens = sumUncached + sumCache;
     const result: AgyConversationTelemetry = {
@@ -745,6 +912,7 @@ export function readAgyConversationTelemetry(
       reasoningTokens: sumThinking,
       totalTokens: inputTokens + sumOutput,
       ...(latestMainGen?.modelName ? { latestModel: latestMainGen.modelName } : {}),
+      ...(latestContext ? { latestContext } : {}),
       samples,
     };
 

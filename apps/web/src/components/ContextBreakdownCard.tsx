@@ -95,9 +95,10 @@ export function ContextBreakdownCard({
   const freePercent = usedPercent !== undefined ? Math.max(0, 100 - usedPercent) : undefined;
   const barDenominator = Math.max(contextWindow && contextWindow > 0 ? contextWindow : 0, usedTokens, 1);
 
+  const isOverWindow = Boolean(contextWindow && contextWindow > 0 && usedTokens > contextWindow);
   const barAriaLabel = analysis?.hasData
     ? usedPercent !== undefined
-      ? `上下文已使用 ${formatContextPercent(usedPercent)}，共 ${formatExactNumber(usedTokens)} / ${formatExactNumber(contextWindow!)} tokens`
+      ? `上下文已使用 ${formatContextPercent(usedPercent)}，共 ${formatExactNumber(usedTokens)} / ${formatExactNumber(contextWindow!)} tokens${isOverWindow ? '（已超出有效窗口上限，即将触发自动压缩）' : ''}`
       : `上下文已使用 ${formatExactNumber(usedTokens)} tokens`
     : '暂无上下文占用数据';
 
@@ -124,6 +125,14 @@ export function ContextBreakdownCard({
           {analysis?.isEstimate && analysis.hasData && (
             <span className="shrink-0 rounded-[5px] bg-warn-soft px-[5px] py-[1px] text-[10.5px] font-[550] text-warn">
               估算
+            </span>
+          )}
+          {isOverWindow && analysis?.hasData && (
+            <span
+              className="shrink-0 rounded-[5px] bg-warn-soft px-[5px] py-[1px] text-[10.5px] font-[550] text-warn"
+              title="已超出有效窗口上限，即将触发自动压缩"
+            >
+              即将压缩
             </span>
           )}
         </div>
@@ -211,7 +220,7 @@ export function ContextBreakdownCard({
               className="font-mono text-[12.5px] tabular-nums text-ink-muted"
               title={
                 contextWindow
-                  ? `${formatExactNumber(usedTokens)} / ${formatExactNumber(contextWindow)} tokens`
+                  ? `${formatExactNumber(usedTokens)} / ${formatExactNumber(contextWindow)} tokens${isOverWindow ? '（已超出有效窗口上限，即将触发自动压缩）' : ''}`
                   : `${formatExactNumber(usedTokens)} tokens`
               }
             >

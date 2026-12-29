@@ -7,9 +7,15 @@ import {
   type ContextBreakdownItem,
   type Task,
 } from '@l2y/shared';
-import { DEFAULT_ACP_PROGRESS_PROMPT } from '../../adapters/acp-client.js';
+import {
+  DEFAULT_ACP_PROGRESS_PROMPT,
+} from '../../adapters/acp-client.js';
 import { isAgyCompactPrompt } from '../../adapters/agy-acp.js';
 import { parseSkillMarkdown } from '../../skills/loader.js';
+import {
+  readAgyConversationTelemetry,
+  type DecodedAgyContextCategory,
+} from '../agy-session-telemetry.js';
 import {
   buildCacheBreakdown,
   estimateBudgetedRoomMessagesTokens,
@@ -19,6 +25,7 @@ import {
   reconcileBreakdownToTotal,
   resolveAgyEffectiveContextWindow,
   resolveModelContextWindow,
+  scaleBreakdownProportionally,
 } from './token-math.js';
 import {
   AGY_AUTO_COMPACT_CONTEXT_WINDOW,
@@ -303,6 +310,90 @@ export function readAgyTranscriptStats(
   }
 }
 
+function formatCompactWindowLabel(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
+  }
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return String(Math.round(tokens));
+}
+
+function mapAgyDbCategoryKey(group: DecodedAgyContextCategory): ContextBreakdownItem['key'] {
+  const lower = group.label.trim().toLowerCase();
+  switch (lower) {
+    case 'chat messages':
+    case 'messages':
+      return 'messages';
+    case 'system prompt':
+      return 'system_prompt';
+    case 'tools':
+    case 'system tools':
+      return 'system_tools';
+    case 'skills':
+      return 'skills';
+    case 'subagents':
+      return 'subagents';
+    case 'plugins':
+      return 'plugins';
+    case 'memories':
+      return 'memories';
+    case 'rules':
+      return 'rules';
+    case 'mcp tools':
+      return 'mcp_tools';
+    case 'unspecified':
+      if (
+        group.children
+        && group.children.length > 0
+        && group.children.every((child) => child.label.trim().toLowerCase() === 'acp_system_prompt')
+      ) {
+        return 'system_prompt';
+      }
+      return 'other';
+    default:
+      return 'other';
+  }
+}
+
+function mapAgyDbCategories(raw: readonly DecodedAgyContextCategory[]): ContextBreakdownItem[] {
+  const items: ContextBreakdownItem[] = [];
+  for (const group of raw) {
+    if (!Number.isFinite(group.tokens) || group.tokens <= 0) continue;
+    const lower = group.label.trim().toLowerCase();
+    if (lower === 'system prompt' && group.children?.length) {
+      const skillsChild = group.children.find((child) => child.label.trim().toLowerCase() === 'skills');
+      if (skillsChild && skillsChild.tokens > 0) {
+        const remaining = Math.max(0, group.tokens - skillsChild.tokens);
+        if (remaining > 0) {
+          items.push({
+            key: 'system_prompt',
+            label: CONTEXT_CATEGORY_LABELS.system_prompt,
+            tokens: remaining,
+            estimated: true,
+          });
+        }
+        items.push({
+          key: 'skills',
+          label: CONTEXT_CATEGORY_LABELS.skills,
+          tokens: skillsChild.tokens,
+          estimated: true,
+        });
+        continue;
+      }
+    }
+    const key = mapAgyDbCategoryKey(group);
+    items.push({
+      key,
+      label: CONTEXT_CATEGORY_LABELS[key],
+      tokens: group.tokens,
+      estimated: true,
+    });
+  }
+  return items;
+}
+
 export function analyzeAgyContext(
   options: ContextAnalysisServiceOptions,
   home: string,
@@ -329,15 +420,27 @@ export function analyzeAgyContext(
   const latestIsCompact = isCompactTask(latestTask);
   const sid = activeSessionId || latestTask.externalSessionId;
   const transcript = readAgyTranscriptStats(agyHome, sid);
+  const dbTelemetry = sid ? readAgyConversationTelemetry(agyHome, sid) : null;
+
+  const latestAcpRecords = options.repos.acpMessages.listUsageUpdatesByTask(latestTask.id);
+  const latestStepCache = extractAgyLatestStepCacheFromAcpRecords(latestAcpRecords);
+  const hasPostCompactActivity = Boolean(
+    (dbTelemetry?.latestContext && !dbTelemetry.latestContext.compactedPending)
+    || ((latestTask.telemetry?.stepCount ?? 0) > 1
+      && (latestTask.usage?.contextUsed !== undefined || latestStepCache?.contextUsed !== undefined))
+    || (transcript !== null && !transcript.lastEntryIsCheckpoint),
+  );
 
   const latestDidCompact =
-    latestIsCompact
-    && latestTask.status === 'completed'
-    && Boolean(
-      latestTask.usage?.outputTokens
-      || latestTask.usage?.totalTokens
-      || transcript?.lastEntryIsCheckpoint,
-    );
+    Boolean(dbTelemetry?.latestContext?.compactedPending)
+    || (latestIsCompact
+      && latestTask.status === 'completed'
+      && !hasPostCompactActivity
+      && Boolean(
+        latestTask.usage?.outputTokens
+        || latestTask.usage?.totalTokens
+        || transcript?.lastEntryIsCheckpoint,
+      ));
 
   const envEstimate = getAgyEnvironmentEstimate(home, agyHome, agyEnvCache, workspacePath);
   const sysPromptAppendTokens = estimateTokens(DEFAULT_ACP_PROGRESS_PROMPT);
@@ -412,34 +515,52 @@ export function analyzeAgyContext(
     caps?.models.find((m) => m.value === modelName)?.name || modelName;
 
   if (latestDidCompact) {
-    const acpUsageRecords = options.repos.acpMessages.listUsageUpdatesByTask(latestTask.id);
-    const stepCache = extractAgyLatestStepCacheFromAcpRecords(acpUsageRecords);
-    const modelName = transcript?.model || configuredModel;
+    const dbCtx = dbTelemetry?.latestContext;
+    const modelName =
+      dbTelemetry?.latestModel || dbCtx?.modelName || transcript?.model || configuredModel;
     const resolvedModelLabel = resolveModelLabel(modelName);
 
-    const usageOutput = latestTask.usage?.outputTokens;
-    const usageReasoning = latestTask.usage?.reasoningTokens ?? 0;
+    const usageOutput = latestIsCompact ? latestTask.usage?.outputTokens : undefined;
+    const usageReasoning = latestIsCompact ? (latestTask.usage?.reasoningTokens ?? 0) : 0;
     const summaryFromUsage =
       usageOutput && usageOutput > 0
         ? Math.max(1, usageOutput - Math.min(usageReasoning, usageOutput - 1))
         : undefined;
     const postCompactMessagesTokens =
       summaryFromUsage
+      ?? dbCtx?.postCompactSummaryTokens
       ?? (transcript?.lastEntryIsCheckpoint && transcript.messagesTokens > 0
         ? transcript.messagesTokens
         : 2000);
 
-    const rawCategories = buildAgyRawCategories(postCompactMessagesTokens);
+    const mappedDbCats = dbCtx?.categories.length ? mapAgyDbCategories(dbCtx.categories) : [];
+    const rawCategories =
+      mappedDbCats.length > 0
+        ? [
+            ...mappedDbCats.filter((item) => item.key !== 'messages'),
+            {
+              key: 'messages' as const,
+              label: CONTEXT_CATEGORY_LABELS.messages,
+              tokens: postCompactMessagesTokens,
+              estimated: true,
+            },
+          ]
+        : buildAgyRawCategories(postCompactMessagesTokens);
     const estimatedUsedTokens = rawCategories.reduce((sum, item) => sum + item.tokens, 0);
-    const categories = reconcileBreakdownToTotal(rawCategories, estimatedUsedTokens);
+    const categories =
+      mappedDbCats.length > 0
+        ? scaleBreakdownProportionally(rawCategories, estimatedUsedTokens)
+        : reconcileBreakdownToTotal(rawCategories, estimatedUsedTokens);
 
     const reportedContextWindow =
       latestTask.usage?.contextSize
-      ?? stepCache?.contextSize
+      ?? latestStepCache?.contextSize
       ?? agyTasks.find((t) => t.usage?.contextSize)?.usage?.contextSize;
     const rawWindow = reportedContextWindow ?? resolveModelContextWindow('google', modelName);
-    const effectiveWindow = resolveAgyEffectiveContextWindow(rawWindow);
-    const isAutoCompactCapped = rawWindow !== undefined && rawWindow > AGY_AUTO_COMPACT_CONTEXT_WINDOW;
+    const dbMaxTokens = dbCtx?.maxTokens && dbCtx.maxTokens > 0 ? dbCtx.maxTokens : undefined;
+    const effectiveWindow = dbMaxTokens ?? resolveAgyEffectiveContextWindow(rawWindow);
+    const isAutoCompactCapped =
+      !dbMaxTokens && rawWindow !== undefined && rawWindow > AGY_AUTO_COMPACT_CONTEXT_WINDOW;
     const metrics = finalizeUsageMetrics(estimatedUsedTokens, effectiveWindow);
 
     return {
@@ -453,31 +574,79 @@ export function analyzeAgyContext(
       ...metrics,
       categories,
       updatedAt: latestTask.finishedAt ?? latestTask.startedAt,
-      note: isAutoCompactCapped
-        ? '上下文已压缩，当前为压缩后估算占用（500k 自动压缩上限），下一轮对话后将更新为 ACP 实测'
-        : '上下文已压缩，当前为压缩后估算占用，下一轮对话后将更新为 ACP 实测',
+      note: dbMaxTokens !== undefined
+        ? `上下文已压缩，当前为压缩后估算占用（${formatCompactWindowLabel(effectiveWindow)} 有效窗口），下一轮对话后将更新为实测`
+        : isAutoCompactCapped
+          ? '上下文已压缩，当前为压缩后估算占用（500k 自动压缩上限），下一轮对话后将更新为 ACP 实测'
+          : '上下文已压缩，当前为压缩后估算占用，下一轮对话后将更新为 ACP 实测',
     };
   }
 
-  const telemetryTask = latestIsCompact ? agyTasks.find((t) => !isCompactTask(t)) : latestTask;
-  if (!telemetryTask) {
-    return makeEmptyAgentAnalysis('agy', configuredModel, '当前会话尚未调用 @agy');
+  const candidateTask =
+    latestIsCompact && !hasPostCompactActivity ? agyTasks.find((t) => !isCompactTask(t)) : latestTask;
+  const candidateStepCache = candidateTask
+    ? candidateTask.id === latestTask.id
+      ? latestStepCache
+      : extractAgyLatestStepCacheFromAcpRecords(
+          options.repos.acpMessages.listUsageUpdatesByTask(candidateTask.id),
+        )
+    : undefined;
+  const candidateUsedTokens =
+    candidateTask?.usage?.contextUsed ?? candidateStepCache?.contextUsed ?? 0;
+
+  let telemetryTask = candidateTask;
+  let stepCache = candidateStepCache;
+  let acpUsedTokens = candidateUsedTokens;
+  let usedPrevTaskFallback = false;
+
+  if (acpUsedTokens <= 0) {
+    for (const prev of agyTasks) {
+      if (candidateTask && prev.id === candidateTask.id) continue;
+      if (isCompactTask(prev)) continue;
+      if (sid && prev.externalSessionId && prev.externalSessionId !== sid) continue;
+      const prevStepCache = extractAgyLatestStepCacheFromAcpRecords(
+        options.repos.acpMessages.listUsageUpdatesByTask(prev.id),
+      );
+      const prevUsed = prev.usage?.contextUsed ?? prevStepCache?.contextUsed ?? 0;
+      if (prevUsed > 0) {
+        telemetryTask = prev;
+        stepCache = prevStepCache;
+        acpUsedTokens = prevUsed;
+        usedPrevTaskFallback = true;
+        break;
+      }
+    }
   }
 
-  const telemetrySid = activeSessionId || telemetryTask.externalSessionId;
+  const telemetrySid = activeSessionId || telemetryTask?.externalSessionId || sid;
   const telemetryTranscript =
     telemetrySid === sid ? transcript : readAgyTranscriptStats(agyHome, telemetrySid);
-  const acpUsageRecords = options.repos.acpMessages.listUsageUpdatesByTask(telemetryTask.id);
-  const stepCache = extractAgyLatestStepCacheFromAcpRecords(acpUsageRecords);
+  const telemetryDb =
+    telemetrySid === sid
+      ? dbTelemetry
+      : telemetrySid
+        ? readAgyConversationTelemetry(agyHome, telemetrySid)
+        : null;
+  const dbCtx = telemetryDb?.latestContext;
+  const dbUsedTokens = dbCtx
+    ? dbCtx.providerInputTokens !== undefined
+      ? dbCtx.providerInputTokens + dbCtx.outputTokens
+      : (dbCtx.estimatedUsedTokens ?? 0)
+    : 0;
 
-  const usedTokens = telemetryTask.usage?.contextUsed ?? stepCache?.contextUsed ?? 0;
-  const reportedContextWindow = telemetryTask.usage?.contextSize ?? stepCache?.contextSize;
+  const usedTokens = acpUsedTokens > 0 ? acpUsedTokens : dbUsedTokens;
+  const reportedContextWindow =
+    telemetryTask?.usage?.contextSize
+    ?? stepCache?.contextSize
+    ?? candidateTask?.usage?.contextSize
+    ?? candidateStepCache?.contextSize;
 
   if (usedTokens <= 0) {
     return makeEmptyAgentAnalysis('agy', configuredModel, '等待 Antigravity 返回上下文窗口数据');
   }
 
-  const modelName = telemetryTranscript?.model || configuredModel;
+  const modelName =
+    telemetryDb?.latestModel || dbCtx?.modelName || telemetryTranscript?.model || configuredModel;
   const resolvedModelLabel = resolveModelLabel(modelName);
 
   const messagesTokens =
@@ -485,23 +654,60 @@ export function analyzeAgyContext(
       ? telemetryTranscript.messagesTokens
       : Math.max(estimateBudgetedRoomMessagesTokens(roomMessages), Math.round(usedTokens * 0.25));
 
-  const rawCategories = buildAgyRawCategories(messagesTokens);
-  const categories = reconcileBreakdownToTotal(rawCategories, usedTokens);
-  const cache = stepCache
-    ? buildCacheBreakdown(
-        stepCache.inputTokens,
-        stepCache.cachedInputTokens,
-        stepCache.cacheWriteTokens,
-      )
-    : buildCacheBreakdown(
-        telemetryTask.usage?.inputTokens,
-        telemetryTask.usage?.cachedInputTokens,
-        telemetryTask.usage?.cacheWriteTokens,
-      );
+  const mappedDbCats = dbCtx?.categories.length ? mapAgyDbCategories(dbCtx.categories) : [];
+  const categories =
+    mappedDbCats.length > 0
+      ? scaleBreakdownProportionally(mappedDbCats, usedTokens)
+      : reconcileBreakdownToTotal(buildAgyRawCategories(messagesTokens), usedTokens);
+
+  const cache =
+    !usedPrevTaskFallback && stepCache
+      ? buildCacheBreakdown(
+          stepCache.inputTokens,
+          stepCache.cachedInputTokens,
+          stepCache.cacheWriteTokens,
+        )
+      : dbCtx && dbCtx.providerInputTokens !== undefined && dbCtx.providerInputTokens > 0
+        ? buildCacheBreakdown(dbCtx.providerInputTokens, dbCtx.cacheReadTokens, 0)
+        : stepCache
+          ? buildCacheBreakdown(
+              stepCache.inputTokens,
+              stepCache.cachedInputTokens,
+              stepCache.cacheWriteTokens,
+            )
+          : buildCacheBreakdown(
+              telemetryTask?.usage?.inputTokens,
+              telemetryTask?.usage?.cachedInputTokens,
+              telemetryTask?.usage?.cacheWriteTokens,
+            );
+
+  const dbMaxTokens = dbCtx?.maxTokens && dbCtx.maxTokens > 0 ? dbCtx.maxTokens : undefined;
   const rawWindow = reportedContextWindow ?? resolveModelContextWindow('google', modelName);
-  const effectiveWindow = resolveAgyEffectiveContextWindow(rawWindow);
-  const isAutoCompactCapped = rawWindow !== undefined && rawWindow > AGY_AUTO_COMPACT_CONTEXT_WINDOW;
+  const effectiveWindow = dbMaxTokens ?? resolveAgyEffectiveContextWindow(rawWindow);
+  const isAutoCompactCapped =
+    !dbMaxTokens && rawWindow !== undefined && rawWindow > AGY_AUTO_COMPACT_CONTEXT_WINDOW;
+  const isOverEffectiveWindow = usedTokens > effectiveWindow;
+  const isPendingNewTurn =
+    (latestTask.status === 'running'
+      || latestTask.status === 'queued'
+      || latestTask.status === 'waiting_approval')
+    && candidateUsedTokens <= 0;
   const metrics = finalizeUsageMetrics(usedTokens, effectiveWindow);
+
+  const notePrefix = isPendingNewTurn
+    ? '新轮次执行中，暂沿用上一轮实测；'
+    : usedPrevTaskFallback
+      ? '最近一轮未产生上下文数据，暂沿用上一轮实测；'
+      : '';
+  const noteSuffix = isOverEffectiveWindow ? '，即将触发自动压缩' : '';
+  const noteBody =
+    dbMaxTokens !== undefined
+      ? rawWindow !== undefined && rawWindow > effectiveWindow
+        ? `总量与分类来自 Antigravity 本地会话记录（有效窗口 ${formatCompactWindowLabel(effectiveWindow)}，模型原始上限 ${formatCompactWindowLabel(rawWindow)}）`
+        : `总量与分类来自 Antigravity 本地会话记录（有效窗口 ${formatCompactWindowLabel(effectiveWindow)}）`
+      : isAutoCompactCapped
+        ? '总量与缓存来自 ACP 实测（500k 自动压缩上限），分类占用按本地记录与环境配置估算'
+        : '总量与缓存来自 ACP 实测，分类占用按本地记录与环境配置估算';
 
   return {
     agent: 'agy',
@@ -514,9 +720,11 @@ export function analyzeAgyContext(
     ...metrics,
     categories,
     ...(cache ? { cache } : {}),
-    updatedAt: telemetryTask.finishedAt ?? telemetryTask.startedAt,
-    note: isAutoCompactCapped
-      ? '总量与缓存来自 ACP 实测（500k 自动压缩上限），分类占用按本地记录与环境配置估算'
-      : '总量与缓存来自 ACP 实测，分类占用按本地记录与环境配置估算',
+    updatedAt:
+      telemetryTask?.finishedAt
+      ?? telemetryTask?.startedAt
+      ?? latestTask.finishedAt
+      ?? latestTask.startedAt,
+    note: `${notePrefix}${noteBody}${noteSuffix}`,
   };
 }

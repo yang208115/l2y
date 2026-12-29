@@ -127,7 +127,9 @@ export function extractTaskPerformanceSamples(
           ? resolved.wholeTps
           : resolved.tps === undefined
             ? undefined
-            : (step.speedTokPerSec ?? resolved.tps);
+            : resolved.bufferedTail
+              ? resolved.tps
+              : (step.speedTokPerSec ?? resolved.tps);
         const sanitizedWholeTps =
           resolved.wholeTps === undefined
             ? undefined
@@ -135,7 +137,9 @@ export function extractTaskPerformanceSamples(
         const sanitizedTpsDurationMs = isWholeTurnCodex
           ? (resolved.wholeTps !== undefined ? (resolved.durationMs ?? step.modelTimeMs) : undefined)
           : (sanitizedStepTps !== undefined
-              ? (resolved.tpsDurationMs ?? (step.decodeTimeMs > 0 ? step.decodeTimeMs : undefined))
+              ? resolved.bufferedTail
+                ? (resolved.tpsDurationMs ?? resolved.durationMs ?? step.modelTimeMs)
+                : (resolved.tpsDurationMs ?? (step.decodeTimeMs > 0 ? step.decodeTimeMs : undefined))
               : undefined);
         samples.push({
           timestampMs: step.startedAt,
@@ -157,7 +161,11 @@ export function extractTaskPerformanceSamples(
           ...(sanitizedWholeTps !== undefined ? { wholeTps: sanitizedWholeTps } : {}),
           tpsMode: isWholeTurnCodex
             ? (resolved.wholeTps !== undefined ? 'whole' : undefined)
-            : (sanitizedStepTps !== undefined ? (step.tpsMode ?? resolved.tpsMode) : undefined),
+            : sanitizedStepTps !== undefined
+              ? resolved.bufferedTail
+                ? resolved.tpsMode
+                : (step.tpsMode ?? resolved.tpsMode)
+              : undefined,
         });
       }
     } else if (task.usage) {
@@ -301,19 +309,6 @@ export function summarizePerformanceFromSamples(
     }
     list.push(s);
 
-    const speed =
-      s.tps !== undefined
-        ? s.tps
-        : resolveRequestSpeed({
-            outputTokens: s.outputTokens,
-            ttftMs: s.ttftMs,
-            streamingMs: s.streamingMs,
-            durationMs: resolveSampleDuration(s),
-          }).tps;
-    if (s.outputTokens > 0 && speed !== undefined && speed > 0) {
-      latestSpeedTokPerSec = speed;
-    }
-
     const effDuration = s.tpsDurationMs ?? s.streamingMs ?? resolveSampleDuration(s);
     if (effDuration !== undefined && effDuration > 0) {
       fallbackDecodeDuration += effDuration;
@@ -340,15 +335,58 @@ export function summarizePerformanceFromSamples(
   let sampledOutput = 0;
   let sampledDuration = 0;
   let peakRequestSpeedTokPerSec: number | undefined;
-  for (const group of groupsByModel.values()) {
+  const groupFences = new Map<string, number>();
+  const groupPeaks = new Map<string, number>();
+  for (const [modelId, group] of groupsByModel.entries()) {
     const summary = summarizeRequestSpeed(group);
     sampledOutput += summary.output;
     sampledDuration += summary.duration;
+    if (summary.upperFence !== undefined) {
+      groupFences.set(modelId, summary.upperFence);
+    }
+    if (summary.peakTps !== undefined) {
+      groupPeaks.set(modelId, summary.peakTps);
+    }
     if (
       summary.peakTps !== undefined
       && (peakRequestSpeedTokPerSec === undefined || summary.peakTps > peakRequestSpeedTokPerSec)
     ) {
       peakRequestSpeedTokPerSec = summary.peakTps;
+    }
+  }
+
+  for (const s of samples) {
+    if (isAuxiliarySample(s) || s.outputTokens <= 0) continue;
+    const fullDuration = resolveSampleDuration(s);
+    const resolved = resolveRequestSpeed({
+      outputTokens: s.outputTokens,
+      ttftMs: s.ttftMs,
+      streamingMs: s.streamingMs,
+      durationMs: fullDuration,
+    });
+    const isStreamSample =
+      !resolved.bufferedTail
+      && (s.tpsMode === 'stream' || (s.tpsMode === undefined && resolved.tpsMode === 'stream'));
+    const candidate = resolved.bufferedTail ? resolved.wholeTps : (s.tps ?? resolved.tps);
+    const whole = resolved.wholeTps ?? s.wholeTps;
+    const modelId = normalizeModelIdentity(s.model).id || '__unknown__';
+    const fence = groupFences.get(modelId);
+    const groupPeak = groupPeaks.get(modelId);
+    const isNonSustainedStream =
+      isStreamSample && ((s.streamingMs ?? 0) < 3000 || s.outputTokens < 100);
+    if (candidate !== undefined && candidate > 0) {
+      const uncorroborated = !(whole !== undefined && whole >= candidate * 0.5);
+      const exceedsFence =
+        isStreamSample && fence !== undefined && candidate > fence && uncorroborated;
+      const exceedsSustainedPeak =
+        isNonSustainedStream && groupPeak !== undefined && candidate > groupPeak && uncorroborated;
+      if (exceedsFence || exceedsSustainedPeak) {
+        if (whole !== undefined && whole > 0) {
+          latestSpeedTokPerSec = whole;
+        }
+      } else {
+        latestSpeedTokPerSec = candidate;
+      }
     }
   }
 
@@ -512,11 +550,16 @@ export function sanitizeTaskTelemetry(
       }
       return {
         ...st,
-        speedTokPerSec: st.speedTokPerSec ?? resolved.tps,
+        ...(resolved.bufferedTail && resolved.tpsDurationMs !== undefined
+          ? { decodeTimeMs: Math.round(resolved.tpsDurationMs) }
+          : {}),
+        speedTokPerSec: resolved.bufferedTail ? resolved.tps : (st.speedTokPerSec ?? resolved.tps),
         ...(resolved.wholeTps !== undefined || st.wholeSpeedTokPerSec !== undefined
           ? { wholeSpeedTokPerSec: resolved.wholeTps ?? st.wholeSpeedTokPerSec }
           : {}),
-        ...(st.tpsMode ?? resolved.tpsMode ? { tpsMode: st.tpsMode ?? resolved.tpsMode } : {}),
+        ...(resolved.bufferedTail
+          ? (resolved.tpsMode ? { tpsMode: resolved.tpsMode } : {})
+          : (st.tpsMode ?? resolved.tpsMode ? { tpsMode: st.tpsMode ?? resolved.tpsMode } : {})),
       };
     });
 

@@ -391,6 +391,8 @@ export class AgyAcpAdapter implements AgentAdapter {
     });
 
     let latestCompactUsage: TokenUsage | undefined;
+    let firstCompactContextUsed: number | undefined;
+    let sawPostCompactStep = false;
     let boundSessionId = task.externalSessionId;
     let sessionBound = false;
     const runCtx: AdapterRunContext = {
@@ -406,13 +408,28 @@ export class AgyAcpAdapter implements AgentAdapter {
           return;
         }
         if (isCompact && event.type === 'usage_updated') {
-          latestCompactUsage = event.usage;
-          // Compaction telemetry reports pre-compaction input + summary output as `used`,
-          // not the post-compaction window occupancy. Strip `contextUsed` so the meter
-          // does not falsely lock at 100%.
-          const { contextUsed: _discarded, ...strippedUsage } = event.usage;
-          ctx.emit({ ...event, usage: strippedUsage });
-          return;
+          const used = event.usage.contextUsed;
+          if (!sawPostCompactStep) {
+            if (firstCompactContextUsed === undefined && used !== undefined && used > 0) {
+              firstCompactContextUsed = used;
+            } else if (
+              firstCompactContextUsed !== undefined
+              && used !== undefined
+              && used > 0
+              && used < firstCompactContextUsed * 0.7
+            ) {
+              sawPostCompactStep = true;
+            }
+          }
+          if (!sawPostCompactStep) {
+            latestCompactUsage = event.usage;
+            // Compaction telemetry reports pre-compaction input + summary output as `used`,
+            // not the post-compaction window occupancy. Strip `contextUsed` so the meter
+            // does not falsely lock at 100%.
+            const { contextUsed: _discarded, ...strippedUsage } = event.usage;
+            ctx.emit({ ...event, usage: strippedUsage });
+            return;
+          }
         }
         ctx.emit(event);
       },

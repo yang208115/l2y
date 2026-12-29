@@ -257,7 +257,7 @@ test('LiveStreamSpeedState accumulates chars accurately, pauses during tools/app
   assert.equal(settledReading?.speedTokPerSec, 150.6);
 
   // CJK streaming deltas also avoid per-char ceil amplification
-  let cjkState = createLiveStreamSpeedState('t-cjk', 'agy', 1000);
+  let cjkState = createLiveStreamSpeedState('t-cjk', 'personal', 1000);
   for (const ch of '这是一个流式速度测试文本内容呀') {
     cjkState = advanceLiveStreamSpeedState(cjkState, { type: 'reasoning_delta', delta: ch }, 1000);
   }
@@ -265,11 +265,33 @@ test('LiveStreamSpeedState accumulates chars accurately, pauses during tools/app
   assert.equal(cjkReading?.isEstimate, true);
   // 14 CJK chars * 0.65 = 9.1 -> ceil = 10 tokens / 1s = 10.0 tok/s
   assert.equal(cjkReading?.speedTokPerSec, 10.0);
+
+  // AGY suppresses char-count live estimates during thought/text deltas and surfaces settled speed only
+  let agyLive = createLiveStreamSpeedState('t-agy-live', 'agy', 1000);
+  agyLive = advanceLiveStreamSpeedState(agyLive, { type: 'reasoning_delta', delta: 'thinking burst' }, 1010);
+  agyLive = advanceLiveStreamSpeedState(agyLive, { type: 'text_delta', delta: 'partial answer' }, 2000);
+  const agyMidReading = computeLiveSpeedReading(agyLive, 2500);
+  assert.equal(agyMidReading?.isEstimate, false);
+  assert.equal(agyMidReading?.speedTokPerSec, undefined);
+  agyLive = advanceLiveStreamSpeedState(agyLive, { type: 'telemetry_updated', telemetry: settledTelemetry }, 2600);
+  const agySettledReading = computeLiveSpeedReading(agyLive, 4000);
+  assert.equal(agySettledReading?.isEstimate, false);
+  assert.equal(agySettledReading?.speedTokPerSec, 150.6);
 });
 
-test('isBufferedTailFlush, resolveRequestSpeed, summarizeRequestSpeed (IQR fence), and summarizeTtftValues match agy-powertools', () => {
+test('isBufferedTailFlush, resolveRequestSpeed, summarizeRequestSpeed (IQR fence), and summarizeTtftValues match agy-powertools', async () => {
   // Buffered tail flush regression from agy-powertools dashboard.test.mjs
   assert.equal(isBufferedTailFlush(1707, 865, 18_492), true);
+  // Short burst flushes observed on real AGY/Orchestrator sessions
+  assert.equal(isBufferedTailFlush(805, 1394, 8866), true);
+  assert.equal(isBufferedTailFlush(944, 566, 8707), true);
+  // Sustained fast models and normal high-ratio short streams are NOT flagged
+  assert.equal(isBufferedTailFlush(2000, 4500, 8000), false);
+  assert.equal(isBufferedTailFlush(300, 700, 2200), false);
+  // Pre-TTFT buffered thinking / tool-call flush (gen:58: 722.2 tok/s stream vs 263.8 whole)
+  assert.equal(isBufferedTailFlush(8271, 11_453, 31_350), true);
+  // Genuine fast low-TTFT sustained stream is preserved
+  assert.equal(isBufferedTailFlush(1800, 3000, 4000), false);
   assert.deepEqual(
     resolveRequestSpeed({ outputTokens: 1707, ttftMs: 17_627, streamingMs: 865 }),
     {
@@ -330,6 +352,44 @@ test('isBufferedTailFlush, resolveRequestSpeed, summarizeRequestSpeed (IQR fence
   const speedSummary = summarizeRequestSpeed(rows);
   assert.equal(speedSummary.avgTps, 110.0);
   assert.equal(speedSummary.peakTps, 120.0);
+  assert.ok(speedSummary.upperFence !== undefined && speedSummary.upperFence > 120);
+
+  // summarizePerformanceFromSamples clamps an IQR-outlier final stream spike to wholeTps
+  const { summarizePerformanceFromSamples } = await import('@l2y/shared');
+  const clampedPerf = summarizePerformanceFromSamples({
+    samples: [
+      makeSample(500, 5000),
+      makeSample(525, 5000),
+      makeSample(550, 5000),
+      makeSample(575, 5000),
+      makeSample(600, 5000),
+      makeSample(3200, 4000, 40_000), // tps=800, wholeTps=72.7 -> must clamp latest to 72.7
+    ],
+    turnCount: 1,
+    stepCount: 6,
+    measuredTaskCount: 1,
+    modelTimeMs: 70_000,
+    toolTimeMs: 0,
+  });
+  assert.equal(clampedPerf.peakRequestSpeedTokPerSec, 120.0);
+  assert.equal(clampedPerf.latestSpeedTokPerSec, 72.7);
+
+  // Non-sustained final short stream (< 3000ms) cannot exceed sustained peak (30eb2aa9: 445.4 > 344.1)
+  const shortLatestPerf = summarizePerformanceFromSamples({
+    samples: [
+      makeSample(9810, 31_348, 5629, { model: 'Gemini Helium (Orchestrator)' }),   // 312.9
+      makeSample(13_673, 39_733, 22_715, { model: 'Gemini Helium (Orchestrator)' }), // 344.1
+      makeSample(10_701, 31_450, 2965, { model: 'Gemini Helium (Orchestrator)' }),   // 340.3
+      makeSample(1123, 2522, 3355, { model: 'Gemini Helium (Orchestrator)' }),       // 445.4, whole=191.1
+    ],
+    turnCount: 1,
+    stepCount: 4,
+    measuredTaskCount: 1,
+    modelTimeMs: 139_717,
+    toolTimeMs: 0,
+  });
+  assert.equal(shortLatestPerf.peakRequestSpeedTokPerSec, 344.1);
+  assert.equal(shortLatestPerf.latestSpeedTokPerSec, 191.1);
 
   // TTFT summary prefers genuine samples over buffered tail flushes
   const ttftStats = summarizeTtftValues([1000, 1200, 1500, 2000, 3000], [18_000], 2000);

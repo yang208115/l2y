@@ -355,6 +355,14 @@ test('readAgyConversationTelemetry & ContextAnalysisService.getEnrichedRoomStats
   assert.equal(stats.totals.performance?.telemetrySource, 'agy_db');
   assert.equal(stats.totals.performance?.turnCount, 2);
   assert.equal(stats.totals.performance?.stepCount, 6);
+  // recentTasks AGY telemetry is also reconciled with agy_db ground truth (excluding compaction aux step)
+  const reconciledTaskTel = stats.recentTasks.find((rt) => rt.taskId === 't-agy-db-1')?.telemetry;
+  assert.ok(reconciledTaskTel);
+  assert.equal(reconciledTaskTel.stepCount, 2);
+  assert.equal(reconciledTaskTel.modelTimeMs, 5200 + 18_492);
+  assert.equal(reconciledTaskTel.peakSpeedTokPerSec, 150.0);
+  assert.equal(reconciledTaskTel.latestSpeedTokPerSec, 92.3);
+  assert.equal(reconciledTaskTel.firstTokenMs, 1200);
 });
 
 test('reproduces room 21a16124 74666.7 tok/s spike: guards sub-250ms jitter, concurrent under-tool usage, and sanitizes persisted telemetry on read', (t) => {

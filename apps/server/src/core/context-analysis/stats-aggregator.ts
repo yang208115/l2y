@@ -2,6 +2,8 @@ import {
   aggregatePerformanceStats,
   estimateApiEquivalentUsd,
   extractTaskPerformanceSamples,
+  isAuxiliarySample,
+  resolveSampleDuration,
   sanitizeTaskTelemetry,
   summarizePerformanceFromSamples,
   type AgentKind,
@@ -9,6 +11,7 @@ import {
   type PerformanceRequestSample,
   type RoomSessionStats,
   type Task,
+  type TaskTelemetry,
 } from '@l2y/shared';
 import type { Repositories } from '../../db/repos.js';
 import { readAgyConversationTelemetry, type AgyConversationTelemetry } from '../agy-session-telemetry.js';
@@ -336,6 +339,46 @@ export function computeEnrichedRoomStats(params: {
     performance: totalsPerformance,
   };
 
+  const agyTaskWindows = new Map<string, { start: number; end: number }>();
+  if (agyDbBySid.size > 0) {
+    const tasksBySid = new Map<string, Task[]>();
+    for (const task of byAgentTasks.agy) {
+      const sid = task.externalSessionId?.trim();
+      if (!sid || !agyDbBySid.has(sid)) continue;
+      let list = tasksBySid.get(sid);
+      if (!list) {
+        list = [];
+        tasksBySid.set(sid, list);
+      }
+      list.push(task);
+    }
+    const now = Date.now();
+    for (const list of tasksBySid.values()) {
+      list.sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+      for (let i = 0; i < list.length; i++) {
+        const cur = list[i];
+        const prev = list[i - 1];
+        const next = list[i + 1];
+        const rawStart = cur.startedAt - 500;
+        const rawEnd = (cur.finishedAt ?? now) + 500;
+        const minStart = prev
+          ? prev.finishedAt !== undefined && prev.finishedAt < cur.startedAt
+            ? Math.floor((prev.finishedAt + cur.startedAt) / 2)
+            : cur.startedAt
+          : -Infinity;
+        const maxEnd = next
+          ? cur.finishedAt !== undefined && cur.finishedAt < next.startedAt
+            ? Math.floor((cur.finishedAt + next.startedAt) / 2) - 1
+            : next.startedAt - 1
+          : Infinity;
+        agyTaskWindows.set(cur.id, {
+          start: Math.max(rawStart, minStart),
+          end: Math.min(rawEnd, maxEnd),
+        });
+      }
+    }
+  }
+
   const recentTasks = base.recentTasks.map((item) => {
     const sid = item.externalSessionId?.trim();
     let resolvedModel = item.model;
@@ -351,13 +394,63 @@ export function computeEnrichedRoomStats(params: {
       provider = 'openai';
     }
 
-    const normalizedTelemetry = item.telemetry
+    let normalizedTelemetry = item.telemetry
       ? sanitizeTaskTelemetry(item.telemetry, {
           agent: item.agent,
           usage: item.usage,
           resolvedModel,
         })
       : undefined;
+
+    if (item.agent === 'agy' && sid) {
+      const agyDb = agyDbBySid.get(sid);
+      const win = agyTaskWindows.get(item.taskId);
+      if (agyDb && win && win.end >= win.start) {
+        const matchedSamples = agyDb.samples.filter(
+          (s) =>
+            !isAuxiliarySample(s)
+            && s.timestampMs !== undefined
+            && s.timestampMs >= win.start
+            && s.timestampMs <= win.end,
+        );
+        if (matchedSamples.length > 0) {
+          const matchedModelTimeMs = Math.round(
+            matchedSamples.reduce((sum, s) => sum + (resolveSampleDuration(s) ?? 0), 0),
+          );
+          const taskPerf = summarizePerformanceFromSamples({
+            samples: matchedSamples,
+            turnCount: 1,
+            stepCount: matchedSamples.length,
+            measuredTaskCount: 1,
+            modelTimeMs: matchedModelTimeMs,
+            toolTimeMs: item.telemetry?.toolTimeMs ?? 0,
+            latestModel: resolvedModel,
+          });
+          const firstTokenMs = taskPerf.averageFirstTokenMs ?? taskPerf.latestFirstTokenMs;
+          const reconciledTelemetry: TaskTelemetry = {
+            ...(taskPerf.latestModel ?? resolvedModel
+              ? { model: taskPerf.latestModel ?? resolvedModel }
+              : {}),
+            provider: 'google',
+            stepCount: matchedSamples.length,
+            modelTimeMs: taskPerf.modelTimeMs,
+            decodeTimeMs: taskPerf.decodeTimeMs,
+            toolTimeMs: item.telemetry?.toolTimeMs ?? 0,
+            ...(item.telemetry?.approvalWaitMs !== undefined
+              ? { approvalWaitMs: item.telemetry.approvalWaitMs }
+              : {}),
+            ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
+            ...(taskPerf.peakRequestSpeedTokPerSec !== undefined
+              ? { peakSpeedTokPerSec: taskPerf.peakRequestSpeedTokPerSec }
+              : {}),
+            ...(taskPerf.latestSpeedTokPerSec !== undefined
+              ? { latestSpeedTokPerSec: taskPerf.latestSpeedTokPerSec }
+              : {}),
+          };
+          normalizedTelemetry = reconciledTelemetry;
+        }
+      }
+    }
 
     const estimatedCostUsd =
       item.estimatedCostUsd

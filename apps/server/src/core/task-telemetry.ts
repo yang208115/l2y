@@ -30,9 +30,11 @@ export class TaskTelemetryTracker {
 
   private pendingApprovals = 0;
   private readonly runningToolIds = new Set<string>();
+  private readonly prevStepToolIds = new Set<string>();
   private inDecodePhase = false;
-  private completedToolsInStep = 0;
+  private completedToolsAfterModelInStep = 0;
   private hadPostToolModelPhase = false;
+  private stepOverlappedRunningTool = false;
 
   private toolTimeMs = 0;
   private approvalWaitMs = 0;
@@ -118,7 +120,7 @@ export class TaskTelemetryTracker {
       return;
     }
     if (this.pendingApprovals === 0 && this.runningToolIds.size === 0) {
-      if (this.completedToolsInStep > 0) {
+      if (this.completedToolsAfterModelInStep > 0) {
         this.hadPostToolModelPhase = true;
       }
       if (this.currentStepFirstTokenAt === undefined) {
@@ -129,6 +131,8 @@ export class TaskTelemetryTracker {
         }
       }
       this.inDecodePhase = true;
+    } else if (this.pendingApprovals === 0 && this.runningToolIds.size > 0) {
+      this.stepOverlappedRunningTool = true;
     }
   }
 
@@ -167,17 +171,40 @@ export class TaskTelemetryTracker {
       }
       case 'tool_start': {
         this.accrue(rawNow);
+        const isPrevStepPostUsageTool =
+          this.totalStepCount > 0
+          && this.currentStepFirstTokenAt === undefined
+          && this.currentStepModelMs < 500
+          && this.completedToolsAfterModelInStep === 0
+          && !this.stepOverlappedRunningTool;
+        if (isPrevStepPostUsageTool) {
+          this.prevStepToolIds.add(event.toolCallId);
+        }
         this.runningToolIds.add(event.toolCallId);
         this.inDecodePhase = false;
         return undefined;
       }
       case 'tool_end': {
-        this.accrue(rawNow);
+        const now = this.accrue(rawNow);
         this.runningToolIds.delete(event.toolCallId);
+        const wasPrevStepTool = this.prevStepToolIds.delete(event.toolCallId);
         // Pause decode accumulation until the next step's tokens arrive so post-tool prefill
         // latency never counts toward decode time if usage_updated settles later.
         this.inDecodePhase = false;
-        this.completedToolsInStep += 1;
+        if (wasPrevStepTool) {
+          if (
+            this.runningToolIds.size === 0
+            && this.pendingApprovals === 0
+            && this.currentStepFirstTokenAt === undefined
+            && !this.stepOverlappedRunningTool
+          ) {
+            this.currentStepModelMs = 0;
+            this.currentStepDecodeMs = 0;
+            this.currentStepStartedAt = now;
+          }
+        } else {
+          this.completedToolsAfterModelInStep += 1;
+        }
         return undefined;
       }
       case 'usage_updated': {
@@ -204,8 +231,9 @@ export class TaskTelemetryTracker {
 
         const stepModelMs = Math.max(0, Math.round(this.currentStepModelMs));
         const isConcurrentUnderTool =
-          (this.runningToolIds.size > 0 || this.pendingApprovals > 0)
-          && this.currentStepFirstTokenAt === undefined;
+          ((this.runningToolIds.size > 0 || this.pendingApprovals > 0)
+            && this.currentStepFirstTokenAt === undefined)
+          || this.stepOverlappedRunningTool;
         const useWholeTurn = this.timingMode === 'whole_turn' || this.hadPostToolModelPhase;
         const stepFirstTokenMs =
           this.timingMode === 'whole_turn' || isConcurrentUnderTool
@@ -273,8 +301,10 @@ export class TaskTelemetryTracker {
         this.currentStepFirstTokenAt = undefined;
         this.currentStepFirstTokenMs = undefined;
         this.inDecodePhase = false;
-        this.completedToolsInStep = 0;
+        this.completedToolsAfterModelInStep = 0;
         this.hadPostToolModelPhase = false;
+        this.prevStepToolIds.clear();
+        this.stepOverlappedRunningTool = this.runningToolIds.size > 0;
         this.currentStepStartedAt = now;
 
         return this.snapshot(false);

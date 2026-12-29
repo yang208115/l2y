@@ -168,9 +168,10 @@ export function computeLiveSpeedReading(
 ): LiveSpeedReading | null {
   if (!state) return null;
 
-  // `codex exec --json` emits whole completed messages rather than token deltas;
-  // avoid flashing artificial burst estimates mid-turn.
-  if (state.agent !== 'codex') {
+  // `codex exec --json` emits whole completed messages rather than token deltas, and
+  // AGY ACP emits summarized thought bursts while omitting tool-call argument tokens;
+  // avoid flashing artificial burst or decaying estimates mid-turn.
+  if (state.agent !== 'codex' && state.agent !== 'agy') {
     const totalActiveDecodeMs = accrueLiveDecodeMs(state, now);
     const estTokens = estimateTokensFromCharCounts(state.activeStepChars);
 

@@ -102,17 +102,36 @@ export function isBufferedTailFlush(
   streamingMs?: number,
   durationMs?: number,
 ): boolean {
-  return Boolean(
-    durationMs !== undefined
-    && Number.isFinite(durationMs)
-    && durationMs > 0
-    && streamingMs !== undefined
-    && Number.isFinite(streamingMs)
-    && streamingMs >= 0
-    && streamingMs < 1500
-    && (streamingMs / durationMs) < 0.06
-    && outputTokens >= 500,
-  );
+  if (
+    durationMs === undefined
+    || !Number.isFinite(durationMs)
+    || durationMs <= 0
+    || streamingMs === undefined
+    || !Number.isFinite(streamingMs)
+    || streamingMs < 0
+    || !Number.isFinite(outputTokens)
+    || outputTokens <= 0
+  ) {
+    return false;
+  }
+  const ratio = streamingMs / durationMs;
+  // Classic short-tail flush (matches agy-powertools): <1.5s tail, <6% of request time, >=500 tokens.
+  if (streamingMs < 1500 && ratio < 0.06 && outputTokens >= 500) {
+    return true;
+  }
+  if (streamingMs > 0 && outputTokens >= 200) {
+    const rawTps = (outputTokens * MS_PER_SECOND) / streamingMs;
+    // Short/medium buffered bursts where TTFT dominates total request duration.
+    if (ratio < 0.25 && rawTps >= 450) {
+      return true;
+    }
+    // Pre-TTFT buffered thinking / buffered tool-call flushes (e.g. 20s TTFT + 11s flush -> 722 tok/s, whole 264 tok/s).
+    // Genuine high-speed sustained streams have low TTFT (ratio >= 0.55) and are preserved.
+    if (ratio < 0.55 && rawTps >= 500) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Input fields for resolving per-request decode speed and mode. */
@@ -263,6 +282,7 @@ export interface SummarizeRequestSpeedResult {
   duration: number;
   avgTps?: number;
   peakTps?: number;
+  upperFence?: number;
 }
 
 export function isAuxiliarySample(sample: PerformanceRequestSample): boolean {
@@ -348,6 +368,7 @@ export function summarizeRequestSpeed(
   const rawPool = sustained.length ? sustained : stream.length ? stream : whole;
 
   let selected = rawPool;
+  let upperFence: number | undefined;
   if (rawPool.length >= minSamplesForFence) {
     const sorted = rawPool.map((r) => r.tps).sort((a, b) => a - b);
     const quantile = (p: number) => {
@@ -359,6 +380,7 @@ export function summarizeRequestSpeed(
     const q1 = quantile(0.25);
     const q3 = quantile(0.75);
     const fence = Math.max(q3 + iqrFactor * (q3 - q1), q3 * 1.25);
+    upperFence = fence;
     const accepted = rawPool.filter(
       (r) => r.tps <= fence || (r.wholeTps !== undefined && r.wholeTps >= r.tps * 0.5),
     );
@@ -379,6 +401,7 @@ export function summarizeRequestSpeed(
     duration,
     ...(duration > 0 ? { avgTps: Number(((output * MS_PER_SECOND) / duration).toFixed(1)) } : {}),
     ...(duration > 0 ? { peakTps: Number(peak.toFixed(1)) } : {}),
+    ...(upperFence !== undefined ? { upperFence } : {}),
   };
 }
 

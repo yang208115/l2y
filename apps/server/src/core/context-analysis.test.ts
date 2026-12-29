@@ -5,8 +5,10 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { extractAgyLatestStepCacheFromAcpRecords, type ContextBreakdownItem } from '@l2y/shared';
 import { Hono } from 'hono';
+import Database from 'better-sqlite3';
 import { ApprovalGate } from './approvals.js';
 import { ArtifactStore } from './artifacts.js';
+import { clearAgyTelemetryCache } from './agy-session-telemetry.js';
 import {
   AGY_AUTO_COMPACT_CONTEXT_WINDOW,
   buildCacheBreakdown,
@@ -17,6 +19,7 @@ import {
   resolveAgyEffectiveContextWindow,
   resolveModelContextWindow,
 } from './context-analysis.js';
+import { pbBytes, pbDuration, pbInt } from './task-telemetry.test-helpers.js';
 import { RoomEventBus } from './events.js';
 import { RoomHub } from './hub.js';
 import { AdapterRegistry } from '../adapters/types.js';
@@ -816,5 +819,259 @@ test('ContextAnalysisService estimates post-compaction AGY context and resets tr
     });
     const ctx = service.analyzeRoomContext(room.id);
     assert.equal(ctx.agents.agy.hasData, false);
+  }
+});
+
+test('ContextAnalysisService decodes AGY SQLite context_window_metadata, preserves planner model, handles multi-step /compact, and avoids -- on pending turns', (t) => {
+  clearAgyTelemetryCache();
+  t.after(() => clearAgyTelemetryCache());
+  const { agyHomeDir, workspacePath, repos, service } = setupEnv(t);
+  const convDir = path.join(agyHomeDir, 'antigravity-cli', 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+
+  const encodeCtxGroup = (label: string, tokens: number, children: Array<[string, number]> = []) =>
+    Buffer.concat([
+      pbBytes(1, label),
+      pbInt(4, tokens),
+      ...children.map(([cl, ct]) => pbBytes(5, Buffer.concat([pbBytes(1, cl), pbInt(3, ct)]))),
+    ]);
+
+  const encodeGenWithCtx = (opts: {
+    modelEnum: number;
+    execModelEnum?: number;
+    modelName?: string;
+    uncachedIn: number;
+    cacheIn: number;
+    out: number;
+    stepIdx: number;
+    usedTokens: number;
+    maxTokens: number;
+    groups: Buffer[];
+  }) => {
+    const usage = Buffer.concat([
+      pbInt(2, opts.uncachedIn),
+      pbInt(3, opts.out),
+      pbInt(5, opts.cacheIn),
+    ]);
+    const breakdown = Buffer.concat(opts.groups.map((g) => pbBytes(1, g)));
+    const ctxMeta = Buffer.concat([
+      pbInt(1, opts.usedTokens),
+      pbBytes(3, breakdown),
+      pbInt(4, opts.maxTokens),
+    ]);
+    const chat = Buffer.concat([
+      pbInt(3, opts.modelEnum),
+      pbBytes(4, usage),
+      pbBytes(9, pbBytes(10, ctxMeta)),
+      ...(opts.modelName ? [pbBytes(21, opts.modelName)] : []),
+      pbBytes(11, pbDuration(1800)),
+      pbBytes(12, pbDuration(3500)),
+    ]);
+    const parts = [pbBytes(1, chat), pbInt(2, opts.stepIdx)];
+    if (opts.execModelEnum) {
+      parts.push(pbBytes(3, pbBytes(60, pbInt(1, opts.execModelEnum))));
+    }
+    return Buffer.concat(parts);
+  };
+
+  // 1. Claude Opus 5.5 DB with maxTokens=840000, real categories, multi-step /compact follow-up, and pending new turn fallback
+  {
+    const sid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const agyDb = new Database(path.join(convDir, `${sid}.db`));
+    agyDb.exec(`
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+    `);
+    const baseTs = Date.now() - 60_000;
+    agyDb.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      0,
+      encodeGenWithCtx({
+        modelEnum: 1402,
+        uncachedIn: 5000,
+        cacheIn: 68_000,
+        out: 2000,
+        stepIdx: 5,
+        usedTokens: 74_000,
+        maxTokens: 840_000,
+        groups: [
+          encodeCtxGroup('System Prompt', 12_000, [['identity', 2000], ['skills', 10_000]]),
+          encodeCtxGroup('Tools', 9000),
+          encodeCtxGroup('Mcp Tools', 3000),
+          encodeCtxGroup('Rules', 1000),
+          encodeCtxGroup('Unspecified', 500, [['acp_system_prompt', 500]]),
+          encodeCtxGroup('Chat Messages', 48_500),
+        ],
+      }),
+    );
+    agyDb.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      5,
+      15,
+      3,
+      pbBytes(1, pbDuration(baseTs)),
+      null,
+    );
+    agyDb.close();
+
+    const room = repos.rooms.create(
+      { title: 'AGY DB Context Opus', workspacePath, participants: ['personal', 'agy'] },
+      'default-personal',
+    );
+    repos.tasks.create({
+      id: 't-agy-multi-compact',
+      roomId: room.id,
+      agent: 'agy',
+      workspacePath,
+      prompt: '/compact please continue working',
+      inputArtifactIds: [],
+      externalSessionId: sid,
+      usage: {
+        inputTokens: 73_000,
+        outputTokens: 2000,
+        totalTokens: 75_000,
+        cachedInputTokens: 68_000,
+        contextUsed: 75_000,
+        contextSize: 1_000_000,
+      },
+      telemetry: {
+        stepCount: 5,
+        modelTimeMs: 12_000,
+        decodeTimeMs: 10_000,
+        toolTimeMs: 2000,
+      },
+      status: 'completed',
+      round: 1,
+      outputArtifactIds: [],
+      startedAt: baseTs,
+      finishedAt: baseTs + 15_000,
+    });
+
+    const ctx = service.analyzeRoomContext(room.id).agents.agy;
+    assert.equal(ctx.source, 'acp_telemetry');
+    assert.equal(ctx.isEstimate, false);
+    assert.equal(ctx.usedTokens, 75_000);
+    assert.equal(ctx.contextWindow, 840_000);
+    assert.equal(ctx.model, 'Claude Opus 5.5 (High)');
+    assert.equal(ctx.categories.find((c) => c.key === 'other'), undefined);
+    assert.equal(ctx.categories.reduce((s, c) => s + c.tokens, 0), 75_000);
+    assert.ok((ctx.categories.find((c) => c.key === 'skills')?.tokens ?? 0) > 9000);
+    assert.ok((ctx.categories.find((c) => c.key === 'system_prompt')?.tokens ?? 0) > 2000);
+    assert.match(ctx.note ?? '', /840k/);
+    assert.match(ctx.note ?? '', /1M/);
+
+    // New running turn with no usage yet must fall back to previous turn instead of returning hasData=false
+    repos.tasks.create({
+      id: 't-agy-pending-turn',
+      roomId: room.id,
+      agent: 'agy',
+      workspacePath,
+      prompt: 'next question',
+      inputArtifactIds: [],
+      externalSessionId: sid,
+      status: 'running',
+      round: 2,
+      outputArtifactIds: [],
+      startedAt: baseTs + 20_000,
+    });
+    const pendingCtx = service.analyzeRoomContext(room.id).agents.agy;
+    assert.equal(pendingCtx.hasData, true);
+    assert.equal(pendingCtx.usedTokens, 75_000);
+    assert.equal(pendingCtx.contextWindow, 840_000);
+    assert.match(pendingCtx.note ?? '', /新轮次执行中，暂沿用上一轮实测/);
+  }
+
+  // 2. Orchestrator (Neon) keeps primary planner model name, uses 512k window, and detects compactedPending checkpoint
+  {
+    const sid = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    const agyDb = new Database(path.join(convDir, `${sid}.db`));
+    agyDb.exec(`
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+    `);
+    const baseTs = Date.now() - 30_000;
+    agyDb.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      0,
+      encodeGenWithCtx({
+        modelEnum: 1537,
+        execModelEnum: 1669,
+        modelName: 'Orchestrator (Neon)',
+        uncachedIn: 4000,
+        cacheIn: 120_000,
+        out: 1000,
+        stepIdx: 2,
+        usedTokens: 125_000,
+        maxTokens: 512_000,
+        groups: [encodeCtxGroup('System Prompt', 10_000), encodeCtxGroup('Chat Messages', 115_000)],
+      }),
+    );
+    agyDb.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      1,
+      encodeGenWithCtx({
+        modelEnum: 1669,
+        modelName: 'gemini-flash-worker-agy',
+        uncachedIn: 2000,
+        cacheIn: 124_000,
+        out: 800,
+        stepIdx: 4,
+        usedTokens: 126_000,
+        maxTokens: 512_000,
+        groups: [encodeCtxGroup('System Prompt', 10_000), encodeCtxGroup('Chat Messages', 116_000)],
+      }),
+    );
+    agyDb.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      4,
+      15,
+      3,
+      pbBytes(1, pbDuration(baseTs)),
+      null,
+    );
+    agyDb.close();
+
+    const room = repos.rooms.create(
+      { title: 'AGY DB Orchestrator', workspacePath, participants: ['personal', 'agy'] },
+      'default-personal',
+    );
+    repos.tasks.create({
+      id: 't-agy-orch-1',
+      roomId: room.id,
+      agent: 'agy',
+      workspacePath,
+      prompt: 'orchestrate',
+      inputArtifactIds: [],
+      externalSessionId: sid,
+      usage: {
+        inputTokens: 126_000,
+        outputTokens: 800,
+        totalTokens: 126_800,
+        contextUsed: 126_800,
+        contextSize: 1_048_576,
+      },
+      status: 'completed',
+      round: 1,
+      outputArtifactIds: [],
+      startedAt: baseTs,
+      finishedAt: baseTs + 5000,
+    });
+    const orchCtx = service.analyzeRoomContext(room.id).agents.agy;
+    assert.equal(orchCtx.model, 'Orchestrator (Neon)');
+    assert.equal(orchCtx.contextWindow, 512_000);
+    assert.equal(orchCtx.categories.find((c) => c.key === 'other'), undefined);
+
+    // Append compaction checkpoint at step 5 (> latest gen step 4) -> compactedPending triggers estimated mode
+    const agyDb2 = new Database(path.join(convDir, `${sid}.db`));
+    agyDb2.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      5,
+      23,
+      3,
+      pbBytes(1, pbDuration(baseTs + 6000)),
+      pbBytes(30, pbBytes(5, 'Compacted summary text '.repeat(60))),
+    );
+    agyDb2.close();
+
+    const cpCtx = service.analyzeRoomContext(room.id).agents.agy;
+    assert.equal(cpCtx.source, 'estimated');
+    assert.equal(cpCtx.isEstimate, true);
+    assert.equal(cpCtx.contextWindow, 512_000);
+    assert.ok(cpCtx.usedTokens < 20_000, `expected compact estimate < 20k, got ${cpCtx.usedTokens}`);
+    assert.match(cpCtx.note ?? '', /512k 有效窗口/);
   }
 });

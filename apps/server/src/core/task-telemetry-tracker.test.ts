@@ -295,3 +295,99 @@ test('TaskTelemetryTracker excludes startup wait, enforces whole-turn fallback f
   assert.equal(roomStats.recentTasks[0]?.telemetry?.decodeTimeMs, 122_576);
   assert.equal(roomStats.recentTasks[0]?.telemetry?.firstTokenMs, undefined);
 });
+
+test('TaskTelemetryTracker keeps AGY step 2+ in stream mode and drops overlapping background-tool spikes', () => {
+  // 1. AGY emits usage_updated BEFORE tool_start/tool_end for that step
+  const agy = new TaskTelemetryTracker({ model: 'Claude Opus 5.5', provider: 'google' });
+  agy.markStarted(1000);
+  agy.markRequestStart(1000);
+  agy.onEvent({ type: 'reasoning_delta', delta: 'step1' }, 2000);
+  agy.onEvent({ type: 'text_delta', delta: 'call' }, 4000);
+  const s1 = agy.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 1000, outputTokens: 300, totalTokens: 1300 } },
+    4000,
+  );
+  assert.equal(s1?.steps?.[0]?.tpsMode, 'stream');
+  assert.equal(s1?.steps?.[0]?.firstTokenMs, 1000);
+  assert.equal(s1?.steps?.[0]?.speedTokPerSec, 150.0);
+
+  agy.onEvent({ type: 'tool_start', toolCallId: 't1', toolName: 'read_file', input: {} }, 4010);
+  agy.onEvent({ type: 'tool_end', toolCallId: 't1', toolName: 'read_file', outputSummary: 'ok' }, 6000);
+
+  agy.onEvent({ type: 'reasoning_delta', delta: 'step2' }, 7000);
+  agy.onEvent({ type: 'text_delta', delta: 'call2' }, 9000);
+  const s2 = agy.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 2000, outputTokens: 600, totalTokens: 2600 } },
+    9000,
+  );
+  assert.equal(s2?.steps?.[1]?.tpsMode, 'stream');
+  assert.equal(s2?.steps?.[1]?.firstTokenMs, 1000);
+  assert.equal(s2?.steps?.[1]?.speedTokPerSec, 150.0);
+
+  agy.onEvent({ type: 'tool_start', toolCallId: 't2', toolName: 'grep', input: {} }, 9020);
+  agy.onEvent({ type: 'tool_end', toolCallId: 't2', toolName: 'grep', outputSummary: 'ok' }, 12_000);
+
+  agy.onEvent({ type: 'text_delta', delta: 'final' }, 13_500);
+  agy.onEvent({ type: 'text_delta', delta: ' answer' }, 15_500);
+  const s3 = agy.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 3000, outputTokens: 800, totalTokens: 3800 } },
+    15_500,
+  );
+  assert.equal(s3?.steps?.[2]?.tpsMode, 'stream');
+  assert.equal(s3?.steps?.[2]?.firstTokenMs, 1500);
+  assert.equal(s3?.steps?.[2]?.speedTokPerSec, 100.0);
+
+  // 2. Reproduce task 2726254a overlapping background tool spikes (479.9 and 392.4 tok/s)
+  const bg = new TaskTelemetryTracker({ model: 'Claude Opus 5.5', provider: 'google' });
+  bg.markStarted(10_000);
+  bg.markRequestStart(10_000);
+  bg.onEvent({ type: 'reasoning_delta', delta: 'start' }, 11_000);
+  bg.onEvent({ type: 'text_delta', delta: 'cmd' }, 13_000);
+  const clean1 = bg.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 5000, outputTokens: 200, totalTokens: 5200 } },
+    13_000,
+  );
+  assert.equal(clean1?.latestSpeedTokPerSec, 100.0);
+
+  // Long background tool opens
+  bg.onEvent({ type: 'tool_start', toolCallId: 'bg-cmd', toolName: 'run_command', input: {} }, 13_020);
+  // Case A: usage settles mid-tool, tool ends, next usage arrives 423ms later (would be 479.9 tok/s)
+  const midA = bg.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 6000, outputTokens: 350, totalTokens: 6350 } },
+    18_000,
+  );
+  assert.equal(midA?.steps?.[1]?.isAuxiliary, true);
+  assert.equal(midA?.latestSpeedTokPerSec, 100.0);
+  bg.onEvent({ type: 'tool_end', toolCallId: 'bg-cmd', toolName: 'run_command', outputSummary: 'ok' }, 20_000);
+  const postA = bg.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 7000, outputTokens: 553, totalTokens: 7553 } },
+    20_423,
+  );
+  assert.equal(postA?.steps?.[2]?.isAuxiliary, true);
+  assert.equal(postA?.steps?.[2]?.speedTokPerSec, undefined);
+  assert.equal(postA?.latestSpeedTokPerSec, 100.0);
+
+  // Case B: reasoning_delta arrives while another background tool is running, tool ends, usage arrives 1450ms later
+  bg.onEvent({ type: 'tool_start', toolCallId: 'bg-cmd-2', toolName: 'run_command', input: {} }, 20_440);
+  bg.onEvent({ type: 'reasoning_delta', delta: 'thinking during tool' }, 25_000);
+  bg.onEvent({ type: 'tool_end', toolCallId: 'bg-cmd-2', toolName: 'run_command', outputSummary: 'ok' }, 26_000);
+  const postB = bg.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 8000, outputTokens: 1122, totalTokens: 9122 } },
+    27_450,
+  );
+  assert.equal(postB?.steps?.[3]?.isAuxiliary, true);
+  assert.equal(postB?.steps?.[3]?.speedTokPerSec, undefined);
+  assert.equal(postB?.peakSpeedTokPerSec, 100.0);
+
+  // Case C: next clean step after all tools end settles normally in stream mode
+  bg.onEvent({ type: 'reasoning_delta', delta: 'clean' }, 28_500);
+  bg.onEvent({ type: 'text_delta', delta: 'done' }, 30_500);
+  const cleanC = bg.onEvent(
+    { type: 'usage_updated', usage: { inputTokens: 9000, outputTokens: 1422, totalTokens: 10_422 } },
+    30_500,
+  );
+  assert.equal(cleanC?.steps?.[4]?.isAuxiliary, undefined);
+  assert.equal(cleanC?.steps?.[4]?.tpsMode, 'stream');
+  assert.equal(cleanC?.steps?.[4]?.speedTokPerSec, 150.0);
+  assert.equal(cleanC?.latestSpeedTokPerSec, 150.0);
+});

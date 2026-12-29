@@ -211,6 +211,64 @@ export function reconcileBreakdownToTotal(
 }
 
 /**
+ * Proportionally apportions `targetUsed` across non-zero category items using largest-remainder
+ * rounding without introducing a synthetic `other` bucket (used when provider categories already
+ * partition the full prompt).
+ */
+export function scaleBreakdownProportionally(
+  items: readonly ContextBreakdownItem[],
+  targetUsed: number,
+): ContextBreakdownItem[] {
+  const merged = new Map<ContextCategoryKey, ContextBreakdownItem>();
+  for (const item of items) {
+    const tokens = Number.isFinite(item.tokens) && item.tokens > 0 ? Math.round(item.tokens) : 0;
+    if (tokens === 0) continue;
+    const prev = merged.get(item.key);
+    if (prev) {
+      merged.set(item.key, {
+        ...prev,
+        tokens: prev.tokens + tokens,
+        estimated: prev.estimated || item.estimated,
+        detail: prev.detail ?? item.detail,
+      });
+    } else {
+      merged.set(item.key, { ...item, tokens });
+    }
+  }
+
+  const ordered = CATEGORY_ORDER
+    .map((key) => merged.get(key))
+    .filter((item): item is ContextBreakdownItem => item !== undefined && item.tokens > 0);
+
+  if (ordered.length === 0) return [];
+  if (!Number.isFinite(targetUsed) || targetUsed <= 0) return ordered;
+
+  const target = Math.round(targetUsed);
+  const sum = ordered.reduce((acc, item) => acc + item.tokens, 0);
+  if (sum === target) return ordered;
+
+  const exactShares = ordered.map((item) => (item.tokens * target) / sum);
+  const floored = exactShares.map((share) => Math.floor(share));
+  let remainder = target - floored.reduce((acc, val) => acc + val, 0);
+
+  const byRemainder = exactShares
+    .map((share, idx) => ({
+      idx,
+      frac: share - floored[idx],
+      orig: ordered[idx].tokens,
+    }))
+    .sort((a, b) => b.frac - a.frac || b.orig - a.orig);
+
+  for (let i = 0; i < remainder && byRemainder.length > 0; i++) {
+    floored[byRemainder[i % byRemainder.length].idx] += 1;
+  }
+
+  return ordered
+    .map((item, idx) => ({ ...item, tokens: floored[idx] }))
+    .filter((item) => item.tokens > 0);
+}
+
+/**
  * Computes cached vs uncached input split percentages summing to 100.0%.
  */
 export function buildCacheBreakdown(
