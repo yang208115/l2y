@@ -6,6 +6,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import {
+  buildLocalFileUrl,
   markdownUrlTransform,
   normalizeMarkdownLocalFileLinks,
   parseLocalFileUrl,
@@ -15,9 +16,11 @@ import {
 function renderMarkdownLinks(markdown: string, workspacePath?: string): {
   html: string;
   links: Array<{ href: string | undefined; text: string; parsed: ParsedLocalFileUrl | null }>;
+  images: Array<{ src: string | undefined; alt: string | undefined; title: string | undefined; parsed: ParsedLocalFileUrl | null }>;
 } {
   const normalized = normalizeMarkdownLocalFileLinks(markdown, workspacePath);
   const links: Array<{ href: string | undefined; text: string; parsed: ParsedLocalFileUrl | null }> = [];
+  const images: Array<{ src: string | undefined; alt: string | undefined; title: string | undefined; parsed: ParsedLocalFileUrl | null }> = [];
 
   const html = renderToStaticMarkup(
     React.createElement(
@@ -35,13 +38,25 @@ function renderMarkdownLinks(markdown: string, workspacePath?: string): {
             });
             return React.createElement('a', { href }, children);
           },
+          img: ({ src, alt, title }: { src?: string; alt?: string; title?: string }) => {
+            const parsed = parseLocalFileUrl(src, { workspacePath });
+            images.push({ src, alt, title, parsed });
+            if (!src) {
+              return alt ? React.createElement('span', null, alt) : null;
+            }
+            return React.createElement('img', {
+              src: parsed ? buildLocalFileUrl(parsed.filePath) : src,
+              alt: alt ?? '',
+              title,
+            });
+          },
         },
       },
       normalized,
     ),
   );
 
-  return { html, links };
+  return { html, links, images };
 }
 
 test('normalizes and renders repro snippet from room d5d5c822-b53f-49c2-bb2b-b2b5e031b815', () => {
@@ -354,4 +369,95 @@ test('does not mistake external URLs, anchors, API paths, or unanchored domains 
     normalizeMarkdownLocalFileLinks('[note](see [a](file:///a b/c.gd))', workspacePath),
     '[note](see [a](file:///a%20b/c.gd))',
   );
+});
+
+test('renders local Markdown images from room b45b7b18-d1b8-45b6-ac56-7a701bb71c88 and across path formats', () => {
+  const workspacePath = '/home/yang/project/OC';
+  const snippet = [
+    '主人，运阳的 **Blender A-pose 全身模型**建好啦喵！',
+    '',
+    '![运阳四视图](</home/yang/project/OC/运阳/3d/Studio/FourViews.png>)',
+    '',
+    '- [Blender 可编辑工程](</home/yang/project/OC/运阳/3d/Studio/Yunyang.blend>)',
+    '- [高清全身渲染](</home/yang/project/OC/运阳/3d/Studio/Hero.png>)',
+    '- [面部近景](</home/yang/project/OC/运阳/3d/Studio/Portrait.png>)',
+    '- [完整工程压缩包（19 MB）](</home/yang/project/OC/运阳/3d/Studio/Yunyang-Apose.zip>)',
+  ].join('\n');
+
+  const { html, links, images } = renderMarkdownLinks(snippet, workspacePath);
+  assert.equal(images.length, 1);
+  assert.equal(images[0]?.alt, '运阳四视图');
+  assert.equal(images[0]?.parsed?.filePath, '/home/yang/project/OC/运阳/3d/Studio/FourViews.png');
+  assert.match(
+    html,
+    /src="\/api\/fs\/file\?path=%2Fhome%2Fyang%2Fproject%2FOC%2F%E8%BF%90%E9%98%B3%2F3d%2FStudio%2FFourViews\.png"/,
+  );
+  assert.equal(links.length, 4);
+
+  const imageCases: Array<{
+    name: string;
+    input: string;
+    ws?: string;
+    expectedFilePath: string;
+  }> = [
+    {
+      name: 'file:// image with unencoded spaces',
+      input: '![预览](file:///home/yang/My Project/Four Views.png)',
+      expectedFilePath: '/home/yang/My Project/Four Views.png',
+    },
+    {
+      name: 'angle-bracketed file:// image with spaces',
+      input: '![预览](<file:///home/yang/My Project/Four Views.png>)',
+      expectedFilePath: '/home/yang/My Project/Four Views.png',
+    },
+    {
+      name: 'bare POSIX absolute image with spaces and no workspacePath',
+      input: '![绝对路径](/home/yang/My Project/Four Views.png)',
+      expectedFilePath: '/home/yang/My Project/Four Views.png',
+    },
+    {
+      name: 'bare Windows absolute image with spaces and no workspacePath',
+      input: '![Win](C:/Users/My Name/Four Views.png)',
+      expectedFilePath: 'C:/Users/My Name/Four Views.png',
+    },
+    {
+      name: 'workspace-relative CJK image with spaces',
+      input: '![相对路径](运阳/3d/Studio/Four Views.png "四视图")',
+      ws: workspacePath,
+      expectedFilePath: '/home/yang/project/OC/运阳/3d/Studio/Four Views.png',
+    },
+    {
+      name: 'dot-relative image',
+      input: '![架构](./docs/arch.png)',
+      ws: workspacePath,
+      expectedFilePath: '/home/yang/project/OC/docs/arch.png',
+    },
+    {
+      name: 'image nested inside a local file link',
+      input: '[![缩略图](/home/yang/project/OC/运阳/3d/Studio/FourViews.png)](/home/yang/project/OC/运阳/3d/Studio/Hero.png)',
+      ws: workspacePath,
+      expectedFilePath: '/home/yang/project/OC/运阳/3d/Studio/FourViews.png',
+    },
+  ];
+
+  for (const c of imageCases) {
+    const res = renderMarkdownLinks(c.input, c.ws);
+    assert.equal(res.images.length, 1, `${c.name}: expected 1 rendered image, got ${res.images.length} (${res.html})`);
+    assert.equal(res.images[0]?.parsed?.filePath, c.expectedFilePath, `${c.name}: filePath mismatch`);
+    assert.match(res.html, /src="\/api\/fs\/file\?path=/, `${c.name}: expected rewritten /api/fs/file src in ${res.html}`);
+  }
+
+  // Non-local and disallowed image URLs must not rewrite to /api/fs/file.
+  const remoteRes = renderMarkdownLinks('![web](https://example.com/a.png)', workspacePath);
+  assert.equal(remoteRes.images[0]?.parsed, null);
+  assert.match(remoteRes.html, /src="https:\/\/example\.com\/a\.png"/);
+
+  const apiRes = renderMarkdownLinks('![artifact](/api/artifacts/123/raw)', workspacePath);
+  assert.equal(apiRes.images[0]?.parsed, null);
+  assert.match(apiRes.html, /src="\/api\/artifacts\/123\/raw"/);
+
+  const xssRes = renderMarkdownLinks('![blocked](javascript:alert(1))', workspacePath);
+  assert.equal(xssRes.images[0]?.parsed, null);
+  assert.equal(xssRes.images[0]?.src, '');
+  assert.doesNotMatch(xssRes.html, /<img\b/);
 });

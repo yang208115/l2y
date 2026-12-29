@@ -14,6 +14,12 @@ export interface ParseLocalFileUrlOptions {
   workspacePath?: string;
 }
 
+export function buildLocalFileUrl(filePath: string, options?: { download?: boolean }): string {
+  const params = new URLSearchParams({ path: filePath });
+  if (options?.download) params.set('download', '1');
+  return `/api/fs/file?${params.toString()}`;
+}
+
 const KNOWN_EXTENSIONLESS_FILES = new Set([
   'makefile',
   'dockerfile',
@@ -284,18 +290,27 @@ export function markdownUrlTransform(
   node: { tagName?: string },
   workspacePath?: string,
 ): string {
-  if (key === 'href' && node?.tagName === 'a' && parseLocalFileUrl(url, { workspacePath })) {
+  if (
+    ((key === 'href' && node?.tagName === 'a') || (key === 'src' && node?.tagName === 'img'))
+    && parseLocalFileUrl(url, { workspacePath })
+  ) {
     return url;
   }
   return defaultUrlTransform(url);
+}
+
+function isBareAbsoluteLocalDestination(text: string): boolean {
+  return (
+    (text.startsWith('/') && !text.startsWith('//') && !/^\/(?:api|internal)(?:\/|$|[ \t)])/i.test(text))
+    || /^[A-Za-z]:[\\/]/.test(text)
+  );
 }
 
 function looksLikeRelativeLocalDestination(urlPart: string): boolean {
   if (
     urlPart.startsWith('./')
     || urlPart.startsWith('../')
-    || /^[A-Za-z]:[\\/]/.test(urlPart)
-    || (urlPart.startsWith('/') && !urlPart.startsWith('//') && !/^\/(?:api|internal)(?:\/|$)/i.test(urlPart))
+    || isBareAbsoluteLocalDestination(urlPart)
   ) {
     return true;
   }
@@ -320,7 +335,7 @@ function normalizeLocalFileDestination(rawInner: string, workspacePath?: string)
 
   const isFileScheme = /^file:\/\//i.test(core);
   if (!isFileScheme) {
-    if (!workspacePath?.trim()) return null;
+    if (!isBareAbsoluteLocalDestination(core) && !workspacePath?.trim()) return null;
     if (/[\[\]]/.test(core)) return null;
     if (/^(?:[a-z][a-z0-9+.-]*:\/\/|(?:mailto|tel|sms|data|javascript|vbscript|about|blob|view-source|chrome|edge|vscode|cursor|conversation):|[#?]|\/\/)/i.test(core)) {
       return null;
@@ -376,7 +391,14 @@ function isClosingFence(line: string, fence: { char: '`' | '~'; length: number }
  */
 export function normalizeMarkdownLocalFileLinks(markdown: string, workspacePath?: string): string {
   const trimmedWorkspace = workspacePath?.trim() || undefined;
-  if (!markdown || (!trimmedWorkspace && !/file:\/\//i.test(markdown))) {
+  if (
+    !markdown
+    || (
+      !trimmedWorkspace
+      && !/file:\/\//i.test(markdown)
+      && !/(?:\]\([ \t]*|^(?:[ ]{0,3}>[ \t]?)*[ ]{0,3}\[[^\]\r\n]+\]:[ \t]*)(?:\/(?!\/)|[A-Za-z]:[\\/])/m.test(markdown)
+    )
+  ) {
     return markdown;
   }
 
@@ -523,15 +545,18 @@ export function normalizeMarkdownLocalFileLinks(markdown: string, workspacePath?
               urlStart++;
             }
             const isFileUrl = markdown.slice(urlStart, urlStart + 7).toLowerCase() === 'file://';
+            const nextSlice = markdown.slice(urlStart, urlStart + 24);
+            const isBareAbsoluteStart = isBareAbsoluteLocalDestination(nextSlice);
             const canTryLocal =
               isFileUrl
+              || isBareAbsoluteStart
               || (
                 Boolean(trimmedWorkspace)
                 && urlStart < contentEnd
                 && !/^[<#?]/.test(markdown[urlStart])
                 && !markdown.startsWith('//', urlStart)
                 && !/^(?:[a-z][a-z0-9+.-]*:\/\/|(?:mailto|tel|sms|data|javascript|vbscript|about|blob|view-source|chrome|edge|vscode|cursor|conversation):)/i.test(
-                  markdown.slice(urlStart, urlStart + 24),
+                  nextSlice,
                 )
               );
 

@@ -137,6 +137,76 @@
   color: #fff;
 }
 
+.markdown img {
+  display: inline-block;
+  max-width: 100%;
+  max-height: min(520px, 68vh);
+  width: auto;
+  height: auto;
+  vertical-align: middle;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  object-fit: contain;
+}
+
+.markdown .local-file-image-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.markdown .local-file-image-wrap > .local-file-tip {
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  inset-block-end: auto;
+}
+
+.markdown .local-file-image {
+  display: block;
+  cursor: zoom-in;
+  transition: border-color 0.15s ease;
+}
+
+.markdown a .local-file-image {
+  cursor: pointer;
+}
+
+.markdown .local-file-image:hover {
+  border-color: var(--border-strong);
+}
+
+.markdown .local-file-image-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.markdown .local-file-image-fallback:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.markdown .local-file-image-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 28ch;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
 .markdown blockquote {
   padding: 2px 0 2px 14px;
   border-left: 3px solid var(--accent);
@@ -494,4 +564,40 @@ dialog.diagram-preview-modal .dialog-head {
   border-radius: 9px;
   border: 1px solid var(--border-subtle);
   max-height: 40vh;
+}
+
+@media (max-width: 640px) {
+  .markdown > * + * {
+    margin-top: 0.65em;
+  }
+
+  .markdown :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+    margin-top: 1.1em;
+  }
+
+  .markdown h1 {
+    font-size: 1.35em;
+  }
+
+  .markdown h2 {
+    font-size: 1.2em;
+  }
+
+  .markdown h3 {
+    font-size: 1.08em;
+  }
+
+  .markdown :is(ul, ol) {
+    padding-left: 1.25em;
+  }
+
+  .markdown li + li {
+    margin-top: 0.2em;
+  }
+
+  .code-block pre,
+  .preview {
+    padding: 10px 11px;
+    font-size: 12px;
+  }
 }

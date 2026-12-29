@@ -336,11 +336,7 @@ export interface OpenLocalPathResult {
   kind: 'file' | 'directory';
 }
 
-export function buildLocalFileUrl(filePath: string, options?: { download?: boolean }): string {
-  const params = new URLSearchParams({ path: filePath });
-  if (options?.download) params.set('download', '1');
-  return `/api/fs/file?${params.toString()}`;
-}
+export { buildLocalFileUrl } from '../localFileUrl.js';
 
 export function openLocalFile(filePath: string): Promise<OpenLocalPathResult> {
   return requestJson<OpenLocalPathResult>('/api/fs/open', {

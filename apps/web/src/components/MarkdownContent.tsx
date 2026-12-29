@@ -4,8 +4,9 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-import { Check, Copy, Download, ExternalLink, Maximize2 } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, ImageOff, Maximize2 } from 'lucide-react';
 import { buildLocalFileUrl, openLocalFile, type ApiRequestError } from '../api/client.js';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import { DiagramPreviewModal } from './DiagramPreviewModal.js';
 import {
   markdownUrlTransform,
@@ -101,12 +102,8 @@ function CodeBlock({ language, source }: { language: string; source: string }) {
   }, [feedback]);
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(source);
-      setFeedback('已复制');
-    } catch {
-      setFeedback('复制失败');
-    }
+    const ok = await copyTextToClipboard(source);
+    setFeedback(ok ? '已复制' : '复制失败');
   }
 
   return (
@@ -130,29 +127,6 @@ const renderers = [rehypeKatex];
 
 let lastLocalFileStatusAnnouncement = '';
 
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const field = document.createElement('textarea');
-    field.value = text;
-    field.setAttribute('readonly', '');
-    field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0;pointer-events:none';
-    document.body.append(field);
-    field.select();
-    try {
-      return document.execCommand('copy');
-    } catch {
-      return false;
-    } finally {
-      field.remove();
-      previousFocus?.focus({ preventScroll: true });
-    }
-  }
-}
-
 export type LocalFilePreviewOutcome =
   | { status: 'previewed' }
   | { status: 'fallback'; reason: 'not_previewable' | 'directory' }
@@ -164,15 +138,10 @@ interface LocalFileStatus {
   kind: 'open' | 'copy';
 }
 
-function LocalFileLink({
-  file,
-  onPreviewLocalFile,
-  children,
-}: {
-  file: ParsedLocalFileUrl;
-  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
-  children: ReactNode;
-}) {
+function useLocalFileController(
+  file: ParsedLocalFileUrl,
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>,
+) {
   const [status, setStatus] = useState<LocalFileStatus | null>(null);
   const openingRef = useRef(false);
   const timerRef = useRef<number | null>(null);
@@ -243,11 +212,7 @@ function LocalFileLink({
     }
   }
 
-  async function handleOpen(event: MouseEvent<HTMLAnchorElement>): Promise<void> {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
-      return;
-    }
-    event.preventDefault();
+  async function openPreviewOrNative(): Promise<void> {
     if (openingRef.current) return;
     openingRef.current = true;
 
@@ -308,6 +273,36 @@ function LocalFileLink({
     }
   }
 
+  return {
+    status,
+    viewUrl,
+    downloadUrl,
+    openPreviewOrNative,
+    handleNativeOpen,
+    handleCopyPath,
+  };
+}
+
+function LocalFileLink({
+  file,
+  onPreviewLocalFile,
+  children,
+}: {
+  file: ParsedLocalFileUrl;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
+  children: ReactNode;
+}) {
+  const { status, viewUrl, downloadUrl, openPreviewOrNative, handleNativeOpen, handleCopyPath } =
+    useLocalFileController(file, onPreviewLocalFile);
+
+  function handleOpen(event: MouseEvent<HTMLAnchorElement>): void {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    void openPreviewOrNative();
+  }
+
   return (
     <span className="local-file-link">
       <a
@@ -318,7 +313,7 @@ function LocalFileLink({
             ? `点击在侧边栏预览：${file.displayPath}`
             : `点击用系统默认程序打开：${file.displayPath}`
         }
-        onClick={(e) => void handleOpen(e)}
+        onClick={handleOpen}
       >
         {children}
       </a>
@@ -366,6 +361,80 @@ function LocalFileLink({
         >
           {status?.text ?? ''}
         </span>
+      </span>
+    </span>
+  );
+}
+
+function LocalFileImage({
+  file,
+  alt,
+  title,
+  onPreviewLocalFile,
+}: {
+  file: ParsedLocalFileUrl;
+  alt?: string;
+  title?: string;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
+}) {
+  const { status, viewUrl, openPreviewOrNative } = useLocalFileController(
+    file,
+    onPreviewLocalFile,
+  );
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  useEffect(() => {
+    setLoadFailed(false);
+  }, [viewUrl]);
+
+  function handleClick(event: MouseEvent<HTMLElement>): void {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    if (event.currentTarget.closest('a')) {
+      return;
+    }
+    event.preventDefault();
+    void openPreviewOrNative();
+  }
+
+  const hoverTitle =
+    title
+    || (onPreviewLocalFile
+      ? `点击在侧边栏预览：${file.displayPath}`
+      : `点击打开：${file.displayPath}`);
+
+  return (
+    <span className="local-file-image-wrap">
+      {loadFailed ? (
+        <span
+          className="local-file-image-fallback"
+          title={hoverTitle}
+          onClick={handleClick}
+        >
+          <ImageOff size={14} aria-hidden="true" />
+          <span>{alt || file.fileName}</span>
+          <span className="local-file-image-path">{file.displayPath}</span>
+        </span>
+      ) : (
+        <img
+          className="local-file-image"
+          src={viewUrl}
+          alt={alt ?? ''}
+          title={hoverTitle}
+          loading="lazy"
+          decoding="async"
+          onClick={handleClick}
+          onError={() => setLoadFailed(true)}
+        />
+      )}
+      <span
+        className="local-file-tip"
+        role="status"
+        data-visible={status ? '' : undefined}
+        data-tone={status?.tone}
+      >
+        {status?.text ?? ''}
       </span>
     </span>
   );
@@ -421,6 +490,23 @@ export const MarkdownContent = memo(function MarkdownContent({
                 {children}
               </a>
             );
+          },
+          img: ({ src, alt, title }) => {
+            if (!src) {
+              return alt ? <span>{alt}</span> : null;
+            }
+            const localFile = parseLocalFileUrl(src, { workspacePath });
+            if (localFile) {
+              return (
+                <LocalFileImage
+                  file={localFile}
+                  alt={alt}
+                  title={title}
+                  onPreviewLocalFile={onPreviewLocalFile}
+                />
+              );
+            }
+            return <img src={src} alt={alt ?? ''} title={title} loading="lazy" decoding="async" />;
           },
           pre: ({ node, children }) => {
             const code = node?.children[0];
