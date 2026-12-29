@@ -202,7 +202,7 @@ test('OneBot v11 reverse_ws end-to-end: handshake, image vision, quote/forward e
   };
   assert.ok(
     Array.isArray(lastUserMsg.content)
-      && lastUserMsg.content.some((p) => p.type === 'image' && p.mediaType === 'image/png'),
+      && lastUserMsg.content.some((p) => p.type === 'file' && p.mediaType === 'image/png'),
     'downloaded PNG should be passed as multimodal image part',
   );
 

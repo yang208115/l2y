@@ -1,5 +1,5 @@
 import type { AgentKind, Artifact, ChatMessage, Memory, PluginAgent, Skill } from '@l2y/shared';
-import type { FilePart, ImagePart, ModelMessage, TextPart, UserModelMessage } from 'ai';
+import type { FilePart, ModelMessage, TextPart, UserModelMessage } from 'ai';
 import type { ArtifactStore } from '../core/artifacts.js';
 import { formatHandoffEvidenceLines } from '../core/collab/handoff-guard.js';
 import type { McpRuntimeSummary } from '../mcp/manager.js';
@@ -690,7 +690,7 @@ export function buildPersonalUserMessage(
     ? (basePromptText ? `${relevantPrefix}\n\n${basePromptText}` : relevantPrefix)
     : basePromptText;
 
-  const mediaParts: Array<ImagePart | FilePart> = [];
+  const mediaParts: Array<FilePart> = [];
   if (artifactStore.readBuffer) {
     for (const artifact of inputArtifacts) {
       if (artifact.byteSize > MAX_INLINE_MEDIA_BYTES) continue;
@@ -699,7 +699,7 @@ export function buildPersonalUserMessage(
       if (INLINE_IMAGE_MIMES.has(mime)) {
         const data = artifactStore.readBuffer(artifact);
         if (data) {
-          mediaParts.push({ type: 'image', image: data, mediaType: mime });
+          mediaParts.push({ type: 'file', data, mediaType: mime });
         }
       } else if (mime === 'application/pdf') {
         const data = artifactStore.readBuffer(artifact);
@@ -711,7 +711,7 @@ export function buildPersonalUserMessage(
   }
 
   if (mediaParts.length > 0) {
-    const contentParts: Array<TextPart | ImagePart | FilePart> = [
+    const contentParts: Array<TextPart | FilePart> = [
       { type: 'text', text: promptText },
       ...mediaParts,
     ];

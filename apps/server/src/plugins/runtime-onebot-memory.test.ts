@@ -158,12 +158,12 @@ test('HeadlessAgentService injects L0 core profile, routes L1 capsules cleanly, 
   // Outgoing user message has <relevant_memory> AND keeps multimodal image part
   const sentLast = capturedMessages[0]!.at(-1) as {
     role: string;
-    content: Array<{ type: string; text?: string }>;
+    content: Array<{ type: string; text?: string; mediaType?: string }>;
   };
   assert.equal(sentLast.role, 'user');
   assert.ok(Array.isArray(sentLast.content));
   const textPart = sentLast.content.find((p) => p.type === 'text');
-  const imgPart = sentLast.content.find((p) => p.type === 'image');
+  const imgPart = sentLast.content.find((p) => p.type === 'file' && p.mediaType?.startsWith('image/'));
   assert.ok(textPart?.text?.includes('<relevant_memory>'));
   assert.ok(textPart?.text?.includes('[cap-coffee]'));
   assert.ok(textPart?.text?.includes('主人最喜欢冰美式'));

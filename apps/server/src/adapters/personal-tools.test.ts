@@ -389,13 +389,13 @@ test('buildPersonalModelMessages attaches image/PDF artifacts as multimodal part
   assert.ok(Array.isArray(last.content));
   assert.equal(last.content.length, 2);
   const textPart = last.content[0] as { type: string; text: string };
-  const imagePart = last.content[1] as { type: string; image: Buffer; mediaType: string };
+  const imagePart = last.content[1] as { type: string; data: Buffer; mediaType: string };
   assert.equal(textPart.type, 'text');
   assert.match(textPart.text, /"binary": true/);
   assert.match(textPart.text, /const x=1;/);
-  assert.equal(imagePart.type, 'image');
+  assert.equal(imagePart.type, 'file');
   assert.equal(imagePart.mediaType, 'image/png');
-  assert.deepEqual(imagePart.image, pngBytes);
+  assert.deepEqual(imagePart.data, pngBytes);
 
   // Text-only artifacts keep plain string content for backwards compatibility
   ctx.inputArtifacts = [textArt];

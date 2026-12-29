@@ -255,7 +255,10 @@ export function estimateModelMessagesTokens(messages: readonly ModelMessage[]): 
       } else if (p.type === 'image') {
         total += 512;
       } else if (p.type === 'file') {
-        total += 1024;
+        const isImageFile =
+          typeof p.mediaType === 'string' &&
+          (p.mediaType === 'image' || p.mediaType.startsWith('image/'));
+        total += isImageFile ? 512 : 1024;
       } else {
         try {
           total += estimateTokens(JSON.stringify(p));

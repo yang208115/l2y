@@ -154,12 +154,12 @@ function buildUserMessage(
     return { role: 'user', content: textContent };
   }
   const parts: Array<
-    { type: 'text'; text: string } | { type: 'image'; image: Buffer; mediaType: string }
+    { type: 'text'; text: string } | { type: 'file'; data: Buffer; mediaType: string }
   > = [{ type: 'text', text: textContent }];
   for (const img of images) {
     const decoded = decodeImageBuffer(img);
     if (decoded) {
-      parts.push({ type: 'image', image: decoded.data, mediaType: decoded.mediaType });
+      parts.push({ type: 'file', data: decoded.data, mediaType: decoded.mediaType });
     }
   }
   if (parts.length === 1) {
