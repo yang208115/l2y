@@ -318,7 +318,7 @@ test('Utility AI disables thinking by default across providers, falls back on HT
     }),
     {
       providerOptions: {
-        'utility-openai-compatible': { enable_thinking: false },
+        utilityOpenaiCompatible: { enable_thinking: false },
       },
     },
   );
@@ -330,7 +330,7 @@ test('Utility AI disables thinking by default across providers, falls back on HT
     }),
     {
       providerOptions: {
-        'utility-openai-compatible': { thinking: { type: 'disabled' } },
+        utilityOpenaiCompatible: { thinking: { type: 'disabled' } },
       },
     },
   );
@@ -406,7 +406,7 @@ test('Utility AI disables thinking by default across providers, falls back on HT
   assert.equal(title1, '精简标题结果');
   assert.equal(observedCalls.length, 2);
   assert.deepEqual(observedCalls[0].providerOptions, {
-    'utility-openai-compatible': { enable_thinking: false },
+    utilityOpenaiCompatible: { enable_thinking: false },
   });
   assert.equal(observedCalls[0].maxOutputTokens, 256);
   assert.equal(observedCalls[1].providerOptions, undefined);
@@ -419,7 +419,7 @@ test('Utility AI disables thinking by default across providers, falls back on HT
   assert.equal(observedCalls[2].providerOptions, undefined);
 });
 
-test('createUtilityLanguageModel preserves utility-openai-compatible provider name and error messages', () => {
+test('createUtilityLanguageModel preserves utility-openai-compatible provider name and error messages', async () => {
   const compatModel = createUtilityLanguageModel({
     provider: 'openai-compatible',
     model: 'qwen-plus',
@@ -436,6 +436,17 @@ test('createUtilityLanguageModel preserves utility-openai-compatible provider na
   });
   assert.ok(typeof compatModel !== 'string');
   assert.equal(compatModel.provider, 'utility-openai-compatible.chat');
+  assert.ok('prepareRequest' in compatModel && typeof compatModel.prepareRequest === 'function');
+  const prepared = await compatModel.prepareRequest({
+    prompt: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+    providerOptions: buildUtilityNoThinkingOptions({
+      provider: 'openai-compatible',
+      model: 'qwen4-35b-a3b',
+      baseUrl: 'https://compat.example.com/v1',
+    }).providerOptions,
+  });
+  assert.deepEqual(prepared.warnings, []);
+  assert.equal(prepared.body.enable_thinking, false);
 
   assert.throws(
     () =>

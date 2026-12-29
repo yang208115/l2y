@@ -48,7 +48,7 @@ export function buildUtilityNoThinkingOptions(
       if (/volces\.com|ark\.cn-|bigmodel\.cn/i.test(baseUrl) || /^(?:doubao|glm)/i.test(model)) {
         return {
           providerOptions: {
-            'utility-openai-compatible': { thinking: { type: 'disabled' } },
+            utilityOpenaiCompatible: { thinking: { type: 'disabled' } },
           },
         };
       }
@@ -57,7 +57,7 @@ export function buildUtilityNoThinkingOptions(
       }
       return {
         providerOptions: {
-          'utility-openai-compatible': { enable_thinking: false },
+          utilityOpenaiCompatible: { enable_thinking: false },
         },
       };
     }
