@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   partitionTurnSegments,
   planTranslationKey,
@@ -15,6 +15,7 @@ import {
 } from '@l2y/shared';
 import { Check, ChevronRight, Copy, Layers, Loader2 } from 'lucide-react';
 import { formatClockTime } from '../../format.js';
+import { copyTextToClipboard, nextCopyAnnouncement } from '../../lib/clipboard.js';
 import type { ParsedLocalFileUrl } from '../../localFileUrl.js';
 import type { TranslationStatusEntry } from '../../useSession.js';
 import { AgentAvatar } from '../Avatar.js';
@@ -315,6 +316,73 @@ export function TurnSegments({
   );
 }
 
+export function AnswerCopyButton({
+  text,
+  label = '复制',
+  variant = 'header',
+}: {
+  text: string;
+  label?: string;
+  variant?: 'header' | 'footer';
+}) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [announcement, setAnnouncement] = useState('');
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== undefined) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  async function handleCopy() {
+    const ok = await copyTextToClipboard(text);
+    if (timerRef.current !== undefined) {
+      window.clearTimeout(timerRef.current);
+    }
+    const message = ok ? '已复制' : '复制失败';
+    setStatus(ok ? 'copied' : 'failed');
+    setAnnouncement(nextCopyAnnouncement(message));
+    timerRef.current = window.setTimeout(() => {
+      setStatus('idle');
+      setAnnouncement('');
+      timerRef.current = undefined;
+    }, 1800);
+  }
+
+  const iconSize = variant === 'footer' ? 13 : 12;
+  const visibleText = status === 'copied' ? '已复制' : status === 'failed' ? '复制失败' : label;
+  const buttonClass =
+    variant === 'footer'
+      ? 'min-h-[26px] min-w-[26px] gap-1.5 rounded-[7px] px-2 text-[12px] font-medium text-ink-muted opacity-[0.78] transition-[opacity,background-color,color] duration-[140ms] ease-[ease] hover:bg-subtle hover:text-ink-primary hover:opacity-100 focus-visible:opacity-100 group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 data-[copied=true]:text-good data-[copied=true]:opacity-100 data-[failed=true]:text-danger data-[failed=true]:opacity-100 [@media(hover:none)]:opacity-100'
+      : 'min-h-[26px] min-w-[26px] gap-1.5 rounded-[6px] px-2 text-[11.5px] text-ink-muted opacity-0 transition-[opacity,background-color,color] duration-[140ms] ease-[ease] hover:bg-subtle hover:text-ink-primary group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 data-[copied=true]:text-good data-[copied=true]:opacity-100 data-[failed=true]:text-danger data-[failed=true]:opacity-100 [@media(hover:none)]:inline-flex [@media(hover:none)]:opacity-100';
+
+  return (
+    <span className="inline-flex items-center">
+      <button
+        type="button"
+        className={buttonClass}
+        data-copied={status === 'copied' ? 'true' : undefined}
+        data-failed={status === 'failed' ? 'true' : undefined}
+        title={status === 'copied' ? '已复制' : status === 'failed' ? '复制失败' : '复制回复正文'}
+        onClick={() => void handleCopy()}
+      >
+        {status === 'copied' ? (
+          <Check size={iconSize} aria-hidden="true" />
+        ) : (
+          <Copy size={iconSize} aria-hidden="true" />
+        )}
+        <span>{visibleText}</span>
+      </button>
+      <span className="sr-only" role="status">
+        {announcement}
+      </span>
+    </span>
+  );
+}
+
 export function Author({
   agent,
   name,
@@ -328,41 +396,20 @@ export function Author({
   timestamp?: number;
   copyText?: string;
 }) {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1600);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-
   return (
-    <header className="mb-2.5 flex items-center gap-[9px]">
-      <AgentAvatar agent={agent} persona={persona} size={28} />
-      <span className="text-[14px] font-[650] text-ink-primary">{name}</span>
-      <span className="agent-tag" data-agent={agent}>
+    <header className="mb-2.5 flex min-w-0 items-center gap-[9px] max-[640px]:mb-1.5">
+      <AgentAvatar agent={agent} persona={persona} size={26} />
+      <span className="min-w-0 truncate text-[14px] font-[650] text-ink-primary">{name}</span>
+      <span className="agent-tag shrink-0" data-agent={agent}>
         {agentLabel(agent)}
       </span>
-      <div className="ml-auto inline-flex items-center gap-2">
+      <div className="ml-auto inline-flex shrink-0 items-center gap-2">
         {timestamp !== undefined && (
           <span className="text-[11px] tabular-nums text-ink-muted opacity-0 transition-opacity duration-[140ms] ease-[ease] group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:inline-flex [@media(hover:none)]:opacity-100">
             {formatClockTime(timestamp)}
           </span>
         )}
-        {copyText && (
-          <button
-            type="button"
-            className="h-[26px] rounded-[6px] px-2 text-[11.5px] text-ink-muted opacity-0 hover:bg-subtle hover:text-ink-primary group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 data-[copied=true]:opacity-100 [@media(hover:none)]:inline-flex [@media(hover:none)]:opacity-100"
-            data-copied={copied ? 'true' : 'false'}
-            aria-label="复制消息"
-            onClick={() => {
-              void navigator.clipboard.writeText(copyText).then(() => setCopied(true)).catch(() => {});
-            }}
-          >
-            {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? '已复制' : '复制'}</span>
-          </button>
-        )}
+        {copyText && <AnswerCopyButton text={copyText} label="复制" variant="header" />}
       </div>
     </header>
   );

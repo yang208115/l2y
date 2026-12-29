@@ -13,7 +13,12 @@ import { PlanModal, type ActivePlanLocator } from './PlanModal.js';
 import { QuestionCard } from './QuestionCard.js';
 import { ToolCallModal, type ActiveToolCallLocator } from './ToolCallModal.js';
 import { TurnJumpRail } from './TurnJumpRail.js';
-import { Author, LiveAnswer, TurnSegments } from './chat-timeline/TurnViews.js';
+import {
+  AnswerCopyButton,
+  Author,
+  LiveAnswer,
+  TurnSegments,
+} from './chat-timeline/TurnViews.js';
 import { AssistantArtifactGallery, UserMessageRow } from './chat-timeline/UserMessageRow.js';
 import {
   resolveActivePlanData,
@@ -186,6 +191,10 @@ export function ChatTimeline({
                   msg.senderType === 'agy' || msg.senderType === 'codex' || msg.senderType === 'personal'
                     ? msg.senderType
                     : undefined;
+                const copyText =
+                  msg.senderType !== 'user' && msg.senderType !== 'system'
+                    ? resolveCopyableAnswerText(msg, replyTarget, effectiveQuestions)
+                    : '';
 
                 return (
                   <article
@@ -235,7 +244,7 @@ export function ChatTimeline({
                           name={msg.senderName}
                           persona={persona}
                           timestamp={msg.createdAt}
-                          copyText={resolveCopyableAnswerText(msg, replyTarget)}
+                          copyText={copyText}
                         />
                         <TurnSegments
                           messageId={msg.id}
@@ -283,6 +292,11 @@ export function ChatTimeline({
                           artifacts={artifacts}
                           onSelectArtifact={onSelectArtifact}
                         />
+                        {copyText && (
+                          <div className="mt-2.5 flex items-center gap-1.5 max-[640px]:mt-1.5">
+                            <AnswerCopyButton text={copyText} label="复制正文" variant="footer" />
+                          </div>
+                        )}
                       </div>
                     )}
                   </article>

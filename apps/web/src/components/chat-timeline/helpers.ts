@@ -1,5 +1,4 @@
 import {
-  partitionTurnSegments,
   stripCodexDirectives,
   type AgentKind,
   type Artifact,
@@ -27,6 +26,7 @@ import type { LocalFilePreviewOutcome } from '../MarkdownContent.js';
 import type { ActivePlanLocator } from '../PlanModal.js';
 import { stripFallbackQuestionText } from '../QuestionCard.js';
 import type { ActiveToolCallLocator } from '../ToolCallModal.js';
+import { resolveCopyableText } from './copyText.js';
 
 export interface ChatTimelineProps {
   messages: ChatMessage[];
@@ -106,17 +106,12 @@ export function cleanAgentText(
   return questions ? stripFallbackQuestionText(withoutDirectives, questions) : withoutDirectives;
 }
 
-export function resolveCopyableAnswerText(msg: ChatMessage, replyTarget?: AgentKind): string {
-  const rawFallback = replyTarget === 'codex' ? stripCodexDirectives(msg.content) : msg.content;
-  if (!msg.segments?.length) return rawFallback;
-  const partitioned = partitionTurnSegments(msg.segments, {
-    collapseProcess: true,
-    cleanText: (text) => cleanAgentText(text, replyTarget, msg.questions),
-  });
-  if (partitioned.processSegments.length > 0 && partitioned.finalText) {
-    return partitioned.finalText;
-  }
-  return rawFallback;
+export function resolveCopyableAnswerText(
+  msg: ChatMessage,
+  replyTarget?: AgentKind,
+  questions: AskQuestionPrompt | undefined = msg.questions,
+): string {
+  return resolveCopyableText(msg, (text) => cleanAgentText(text, replyTarget, questions));
 }
 
 export function scrollContainerToAsync(
