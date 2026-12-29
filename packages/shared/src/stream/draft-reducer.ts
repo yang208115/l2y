@@ -279,6 +279,33 @@ export function advanceDraft(prev: StreamingDraft, event: AgentEvent, now: numbe
       return { ...draft, steps: event.steps };
     case 'questions_asked':
       return { ...draft, questions: event.prompt };
+    case 'plan_entered': {
+      const segments = draft.segments ? [...draft.segments] : [];
+      const existingIdx = segments.findIndex(
+        (seg) => seg.type === 'plan_enter' && seg.toolCallId === event.toolCallId,
+      );
+      if (existingIdx >= 0) {
+        const existing = segments[existingIdx];
+        if (existing.type === 'plan_enter' && event.reason && event.reason !== existing.reason) {
+          segments[existingIdx] = {
+            type: 'plan_enter',
+            toolCallId: event.toolCallId,
+            reason: event.reason,
+          };
+        }
+      } else {
+        segments.push({
+          type: 'plan_enter',
+          toolCallId: event.toolCallId,
+          reason: event.reason,
+        });
+      }
+      return {
+        ...draft,
+        segments,
+        ...(draft.status !== 'waiting_approval' ? { status: 'running', statusDetail: undefined } : {}),
+      };
+    }
     case 'plan_exited': {
       const segments = draft.segments ? [...draft.segments] : [];
       const existingIdx = segments.findIndex(
@@ -367,6 +394,12 @@ export function finalizeDraftSegments(
         });
       }
       cleaned.push({ type: 'tools', calls: keptCalls });
+    } else if (seg.type === 'plan_enter') {
+      cleaned.push({
+        type: 'plan_enter',
+        toolCallId: seg.toolCallId,
+        reason: seg.reason,
+      });
     } else if (seg.type === 'plan_exit') {
       cleaned.push({
         type: 'plan_exit',
@@ -381,7 +414,11 @@ export function finalizeDraftSegments(
   }
 
   const hasTrace = cleaned.some(
-    (seg) => seg.type === 'reasoning' || seg.type === 'tools' || seg.type === 'plan_exit',
+    (seg) =>
+      seg.type === 'reasoning'
+      || seg.type === 'tools'
+      || seg.type === 'plan_enter'
+      || seg.type === 'plan_exit',
   );
   const hasText = cleaned.some((seg) => seg.type === 'text');
   if (hasTrace && !hasText && finalText.trim().length > 0) {

@@ -6,16 +6,19 @@ import { promisify } from 'node:util';
 import type {
   AgentHealth,
   AgyCapabilities,
+  AgyTierInfo,
   AgyUsageSnapshot,
   ApprovalRequest,
+  Room,
   TeamworkSessionKeepAlive,
   TokenUsage,
   UpdateAgyConfigInput,
 } from '@l2y/shared';
-import type { AcpMessageRepo, SettingsRepo } from '../db/repos.js';
+import { isDefaultRoomTitle, type AcpMessageRepo, type RoomRepo, type SettingsRepo } from '../db/repos.js';
 import {
   AcpClient,
   ensureAgyBtwCommand,
+  mergeAcpConfigOptions,
   type AcpOptions,
   type AcpProbeResult,
   probeAcpModels,
@@ -74,9 +77,54 @@ export interface AgyAcpAdapterOptions extends AcpOptions {
   usageService?: AgyUsageService;
   sessionPool?: AcpSessionPool;
   onSessionBound?: (roomId: string, sessionId: string) => void;
+  onSessionTitleUpdated?: (roomId: string, title: string, context?: { taskPrompt?: string }) => void;
   onBackgroundApproval?: (
     req: Omit<ApprovalRequest, 'id' | 'status' | 'createdAt' | 'resolvedAt'>,
   ) => Promise<boolean>;
+}
+
+function normalizeTitleForCompare(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+export function applyAgySessionTitleUpdate(params: {
+  rooms: Pick<RoomRepo, 'getById' | 'getTitleSource' | 'update'>;
+  roomId: string;
+  rawTitle: string;
+  taskPrompt?: string;
+  onRoomUpdated?: (room: Room) => void;
+}): Room | undefined {
+  const title = params.rawTitle.replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!title || isDefaultRoomTitle(title)) return undefined;
+
+  const room = params.rooms.getById(params.roomId);
+  if (!room) return undefined;
+  const source = params.rooms.getTitleSource(params.roomId);
+  if (source !== 'default' && source !== 'first_message') return undefined;
+
+  const normalizedIncoming = normalizeTitleForCompare(title);
+  const normalizedExisting = normalizeTitleForCompare(room.title);
+  const strippedPrompt = params.taskPrompt
+    ? normalizeTitleForCompare(stripLeadingAgentMention(params.taskPrompt, 'agy'))
+    : '';
+  const isPromptEcho =
+    Boolean(strippedPrompt)
+    && (normalizedIncoming === strippedPrompt || strippedPrompt.startsWith(normalizedIncoming));
+
+  if (normalizedIncoming === normalizedExisting) {
+    return undefined;
+  }
+
+  const nextSource = isPromptEcho ? 'first_message' : 'ai';
+  if (source === 'first_message' && nextSource === 'first_message') {
+    return undefined;
+  }
+
+  const updated = params.rooms.update(params.roomId, { title }, { titleSource: nextSource });
+  if (updated) {
+    params.onRoomUpdated?.(updated);
+  }
+  return updated;
 }
 
 interface ActiveTurn {
@@ -96,6 +144,7 @@ export class AgyAcpAdapter implements AgentAdapter {
   private readonly inFlightProbes = new Map<string, Promise<AcpProbeResult>>();
   private readonly usageService: AgyUsageService;
   private lastProbeCwd?: string;
+  private lastKnownTier?: AgyTierInfo;
 
   constructor(private readonly options: AgyAcpAdapterOptions = {}) {
     this.usageService = options.usageService ?? new AgyUsageService();
@@ -150,12 +199,14 @@ export class AgyAcpAdapter implements AgentAdapter {
     const { selectedModel, selectedThoughtLevel } = this.readSelectedConfig();
     const cached = this.getCachedProbe(cwd);
     if (!cached) return undefined;
+    const tier = cached.tier ?? this.lastKnownTier;
     return {
       available: true,
       defaultModel: cached.defaultModel,
       defaultThoughtLevel: cached.defaultThoughtLevel,
       selectedModel,
       selectedThoughtLevel,
+      ...(tier ? { tier } : {}),
       models: cached.models,
       commands: ensureAgyBtwCommand(cached.commands),
     };
@@ -202,7 +253,15 @@ export class AgyAcpAdapter implements AgentAdapter {
     }
 
     const pending = probeAcpModels(targetCwd, this.options, signal).then((result) => {
-      const normalized = { ...result, commands: ensureAgyBtwCommand(result.commands) };
+      if (result.tier) {
+        this.lastKnownTier = result.tier;
+      }
+      const tier = result.tier ?? this.lastKnownTier;
+      const normalized = {
+        ...result,
+        ...(tier ? { tier } : {}),
+        commands: ensureAgyBtwCommand(result.commands),
+      };
       // A slow probe must never overwrite a newer forced refresh.
       if (this.inFlightProbes.get(targetCwd) === pending && !signal?.aborted) {
         this.cachedProbes.set(targetCwd, normalized);
@@ -222,6 +281,7 @@ export class AgyAcpAdapter implements AgentAdapter {
 
     try {
       const probe = await this.probe(targetCwd, options.refresh);
+      const tier = probe.tier ?? this.lastKnownTier;
 
       return {
         available: true,
@@ -229,6 +289,7 @@ export class AgyAcpAdapter implements AgentAdapter {
         defaultThoughtLevel: probe.defaultThoughtLevel,
         selectedModel,
         selectedThoughtLevel,
+        ...(tier ? { tier } : {}),
         models: probe.models,
         commands: ensureAgyBtwCommand(probe.commands),
       };
@@ -369,6 +430,25 @@ export class AgyAcpAdapter implements AgentAdapter {
           this.cachedProbes.set(targetCwd, { ...existing, commands: normalized });
         }
         this.options.onAvailableCommands?.(normalized);
+      },
+      onConfigOptions: (configOptions) => {
+        const existing = this.cachedProbes.get(targetCwd);
+        if (existing) {
+          this.cachedProbes.set(targetCwd, mergeAcpConfigOptions(existing, configOptions));
+        }
+        this.options.onConfigOptions?.(configOptions);
+      },
+      onSessionInfo: (info) => {
+        this.options.onSessionTitleUpdated?.(task.roomId, info.title, { taskPrompt: task.prompt });
+        this.options.onSessionInfo?.(info);
+      },
+      onTier: (tier) => {
+        this.lastKnownTier = tier;
+        const existing = this.cachedProbes.get(targetCwd);
+        if (existing) {
+          this.cachedProbes.set(targetCwd, { ...existing, tier });
+        }
+        this.options.onTier?.(tier);
       },
       onRawMessage: (message, meta) => {
         this.options.acpMessages?.append({
@@ -591,6 +671,6 @@ export class AgyAcpAdapter implements AgentAdapter {
   async cancel(taskId: string): Promise<void> {
     const entry = this.clients.get(taskId);
     entry?.controller.abort();
-    await entry?.client?.close();
+    await entry?.client?.cancel();
   }
 }

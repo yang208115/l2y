@@ -6,7 +6,10 @@ import {
   AGY_BTW_COMMAND,
   DEFAULT_ACP_PROGRESS_PROMPT,
   ensureAgyBtwCommand,
+  extractAcpAutoReview,
   extractAcpModels,
+  extractAcpTier,
+  mergeAcpConfigOptions,
   parseAcpAvailableCommands,
   supportedThoughtValues,
   type AcpOptions,
@@ -34,6 +37,9 @@ export {
   AGY_BTW_COMMAND,
   DEFAULT_ACP_PROGRESS_PROMPT,
   ensureAgyBtwCommand,
+  extractAcpAutoReview,
+  extractAcpTier,
+  mergeAcpConfigOptions,
   parseAcpAvailableCommands,
   type AcpOptions,
   type AcpProbeResult,
@@ -123,7 +129,10 @@ export class AcpClient {
       options,
       permissions: new Set(),
       tools: new Map(),
+      turnToolCalls: new Set(),
       emittedQuestions: new Set(),
+      sessionEmittedQuestions: new Set(),
+      emittedPlanEnters: new Map(),
       emittedPlanExits: new Map(),
       finishedTools: new Set(),
       turnEpoch: 0,
@@ -136,6 +145,31 @@ export class AcpClient {
       commandsResolve,
       deniedPermissionTools: [],
       receivedTextAfterDeny: false,
+      onConfigOptionsUpdate: (configOptions) => {
+        this.sessionConfigOptions = configOptions;
+        const modelConfig = configOptions.find(
+          (item) => item.id === 'model' || item.category === 'model',
+        );
+        const currentModel = firstString(modelConfig?.currentValue);
+        if (currentModel) {
+          this.appliedModel = currentModel;
+          if (this.inTurn && !this.state.backgroundMode) {
+            const optName = Array.isArray(modelConfig?.options)
+              ? firstString(
+                  modelConfig.options.map(object).find((o) => firstString(o.value) === currentModel)?.name,
+                )
+              : '';
+            const modelLabel = optName || currentModel;
+            if (modelLabel) {
+              this.ctx.telemetry?.setModel(modelLabel, 'google');
+            }
+          }
+        }
+        const thoughtConfig = configOptions.find(
+          (item) => item.id === 'thought_level' || item.category === 'thought_level',
+        );
+        this.appliedThoughtLevel = firstString(thoughtConfig?.currentValue) || undefined;
+      },
       send: (message) => sendAcpMessage(this.child, this.closing, message),
     };
 
@@ -269,6 +303,8 @@ export class AcpClient {
           if (Array.isArray(result.configOptions)) {
             this.sessionConfigOptions = result.configOptions.map(object);
           }
+          const resumedTier = extractAcpTier(result);
+          if (resumedTier) this.options.onTier?.(resumedTier);
           return sessionId;
         } catch (error) {
           // Only a server rejection is recoverable on the same connection.
@@ -287,6 +323,8 @@ export class AcpClient {
     if (Array.isArray(session.configOptions)) {
       this.sessionConfigOptions = session.configOptions.map(object);
     }
+    const newTier = extractAcpTier(session);
+    if (newTier) this.options.onTier?.(newTier);
     return id;
   }
 
@@ -499,8 +537,10 @@ export class AcpClient {
     this.state.backgroundMode = false;
     this.rpcHost.onRawMessage = options.onRawMessage;
     this.state.tools.clear();
+    this.state.turnToolCalls.clear();
     this.state.finishedTools.clear();
     this.state.emittedQuestions.clear();
+    this.state.emittedPlanEnters.clear();
     this.state.emittedPlanExits.clear();
     this.state.lastTextMessageId = '';
     this.state.reply = '';

@@ -19,7 +19,7 @@ import type { ParsedLocalFileUrl } from '../../localFileUrl.js';
 import type { TranslationStatusEntry } from '../../useSession.js';
 import { AgentAvatar } from '../Avatar.js';
 import { MarkdownContent, type LocalFilePreviewOutcome } from '../MarkdownContent.js';
-import { PlanExitBar, type ActivePlanLocator } from '../PlanModal.js';
+import { PlanEnterBar, PlanExitBar, type ActivePlanLocator } from '../PlanModal.js';
 import { QuestionCard, stripFallbackQuestionText } from '../QuestionCard.js';
 import { ReasoningTrace, StepsChecklist, ToolsTrace, Trace } from './Traces.js';
 import { agentLabel, cleanAgentText, seconds } from './helpers.js';
@@ -232,6 +232,17 @@ export function TurnSegments({
           agent={agent}
           onInspectToolCall={onInspectToolCall}
           onOpenTeamwork={onOpenTeamwork}
+        />
+      );
+    }
+    if (seg.type === 'plan_enter') {
+      return (
+        <PlanEnterBar
+          key={`pe-${idx}-${seg.toolCallId}`}
+          reason={seg.reason}
+          dark={dark}
+          workspacePath={workspacePath}
+          onPreviewLocalFile={onPreviewLocalFile}
         />
       );
     }

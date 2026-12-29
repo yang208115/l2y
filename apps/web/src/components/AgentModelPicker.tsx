@@ -256,6 +256,7 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
             {showInlineUsage ? (
               <AgyUsageCard
                 usage={usage}
+                tier={!isCodex ? capabilities?.tier : undefined}
                 loading={usageLoading}
                 error={usageError}
                 activeModelName={activeModel?.name}
@@ -420,6 +421,7 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
             >
               <AgyUsageCard
                 usage={usage}
+                tier={!isCodex ? capabilities?.tier : undefined}
                 loading={usageLoading}
                 error={usageError}
                 activeModelName={activeModel?.name}

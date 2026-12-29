@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, CheckCircle2, Copy, FileText, Languages, Loader2, RefreshCw } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Compass,
+  Copy,
+  FileText,
+  Languages,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
+import { copyTextToClipboard } from '../lib/clipboard.js';
 import type { ParsedLocalFileUrl } from '../localFileUrl.js';
 import { MarkdownContent, type LocalFilePreviewOutcome } from './MarkdownContent.js';
 import { Modal } from './Modal.js';
@@ -26,6 +37,55 @@ export function extractPlanTitle(plan: string): string | undefined {
     .trim()
     .slice(0, 120);
   return cleaned || undefined;
+}
+
+export function PlanEnterBar({
+  reason,
+  dark,
+  workspacePath,
+  onPreviewLocalFile,
+}: {
+  reason: string;
+  dark: boolean;
+  workspacePath?: string;
+  onPreviewLocalFile?: (file: ParsedLocalFileUrl) => Promise<LocalFilePreviewOutcome>;
+}) {
+  const trimmed = reason.trim();
+  if (!trimmed) {
+    return (
+      <div className="my-1.5 mb-2.5 inline-flex flex-wrap items-center gap-2 rounded-[10px] border border-border bg-subtle py-[5px] px-2.5 text-[12.5px] text-ink-secondary">
+        <span className="inline-flex items-center gap-1.5 font-[550] text-ink-primary [&_svg]:shrink-0 [&_svg]:text-agy">
+          <Compass size={14} aria-hidden="true" />
+          <span>进入计划模式</span>
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <details className="group/plan-enter my-1.5 mb-2.5 text-[12.5px]">
+      <summary className="inline-flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-[10px] border border-border bg-subtle py-[5px] pr-2 pl-2.5 text-ink-secondary transition-colors duration-150 hover:border-border-strong hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand [&::-webkit-details-marker]:hidden">
+        <span className="inline-flex items-center gap-1.5 font-[550] text-ink-primary [&_svg]:shrink-0 [&_svg]:text-agy">
+          <Compass size={14} aria-hidden="true" />
+          <span>进入计划模式</span>
+        </span>
+        <span className="text-[12px] text-ink-muted">规划原因</span>
+        <ChevronRight
+          size={13}
+          className="text-ink-muted transition-transform duration-150 group-open/plan-enter:rotate-90"
+          aria-hidden="true"
+        />
+      </summary>
+      <div className="mt-1.5 rounded-[10px] border border-border border-l-[2.5px] border-l-agy bg-surface px-3.5 py-2.5 text-[13px] text-ink-secondary [&_.markdown>*:first-child]:mt-0 [&_.markdown>*:last-child]:mb-0">
+        <MarkdownContent
+          content={trimmed}
+          dark={dark}
+          workspacePath={workspacePath}
+          onPreviewLocalFile={onPreviewLocalFile}
+        />
+      </div>
+    </details>
+  );
 }
 
 export function PlanExitBar({
@@ -210,7 +270,9 @@ export function PlanModal({
         className="btn-secondary shrink-0"
         disabled={!activeText.trim()}
         onClick={() => {
-          void navigator.clipboard.writeText(activeText).then(() => setCopied(true)).catch(() => {});
+          void copyTextToClipboard(activeText).then((ok) => {
+            if (ok) setCopied(true);
+          });
         }}
       >
         {copied ? <Check size={14} /> : <Copy size={14} />}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ApprovalRequest, SafetyGuardVerdict, SubagentOrigin } from '@l2y/shared';
+import type { AcpAutoReview, ApprovalRequest, SafetyGuardVerdict, SubagentOrigin } from '@l2y/shared';
 import { Check, CheckCheck, ShieldAlert, Terminal, X } from 'lucide-react';
 
 function readSubagentOrigin(payload: Record<string, unknown>): SubagentOrigin | undefined {
@@ -20,6 +20,35 @@ function readSafetyGuardVerdict(payload: Record<string, unknown>): SafetyGuardVe
   const obj = raw as Record<string, unknown>;
   if (typeof obj.reason !== 'string' || typeof obj.action !== 'string') return undefined;
   return obj as unknown as SafetyGuardVerdict;
+}
+
+function readAcpAutoReview(payload: Record<string, unknown>): AcpAutoReview | undefined {
+  const raw = payload._autoReview;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.decision !== 'string' || !obj.decision.trim()) return undefined;
+  return {
+    decision: obj.decision.trim(),
+    ...(typeof obj.mode === 'string' && obj.mode.trim() ? { mode: obj.mode.trim() } : {}),
+    ...(typeof obj.triggerType === 'string' && obj.triggerType.trim()
+      ? { triggerType: obj.triggerType.trim() }
+      : {}),
+    ...(typeof obj.triggerDetail === 'string' && obj.triggerDetail.trim()
+      ? { triggerDetail: obj.triggerDetail.trim() }
+      : {}),
+  };
+}
+
+function formatAcpAutoReviewNote(autoReview: AcpAutoReview | undefined): string | undefined {
+  if (!autoReview || autoReview.decision !== 'escalated') return undefined;
+  const modePrefix = autoReview.mode ? `ACP 模式 ${autoReview.mode} · ` : 'ACP 自动审批 · ';
+  if (autoReview.triggerType === 'default_grant' && autoReview.triggerDetail) {
+    return `${modePrefix}超出默认授权范围（${autoReview.triggerDetail}），需人工确认`;
+  }
+  if (autoReview.triggerType === 'default_fallback') {
+    return `${modePrefix}当前模式未自动放行该操作，需人工确认`;
+  }
+  return `${modePrefix}已升级为人工确认`;
 }
 
 function diffLineClass(line: string): string {
@@ -66,7 +95,9 @@ function ApprovalPayloadPreview({ item }: { item: ApprovalRequest }) {
   }
 
   const sanitizedPayload = Object.fromEntries(
-    Object.entries(item.payload).filter(([key]) => key !== '_safetyGuard' && key !== '_subagent'),
+    Object.entries(item.payload).filter(
+      ([key]) => key !== '_safetyGuard' && key !== '_subagent' && key !== '_autoReview',
+    ),
   );
   return (
     <pre className="preview !max-h-[120px] !bg-canvas !text-[12px]">
@@ -110,6 +141,7 @@ export function ApprovalBanner({
         {approvals.map((item) => {
           const guard = readSafetyGuardVerdict(item.payload);
           const subagent = readSubagentOrigin(item.payload);
+          const autoReviewNote = formatAcpAutoReviewNote(readAcpAutoReview(item.payload));
           const subagentLabel =
             subagent?.role || subagent?.typeName || subagent?.conversationId.slice(0, 8);
           const review =
@@ -155,6 +187,11 @@ export function ApprovalBanner({
             {subagent && (
               <div className="pt-0.5 text-[11.5px] text-ink-muted">
                 来自 Teamwork 后台子智能体请求，主会话本身未在执行该命令
+              </div>
+            )}
+            {autoReviewNote && (
+              <div className="pt-0.5 text-[11.5px] text-ink-muted">
+                {autoReviewNote}
               </div>
             )}
             {guard && (

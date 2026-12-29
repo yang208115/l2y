@@ -431,3 +431,218 @@ test('AcpClient preserves event order and permission ordering with out-of-order 
   });
   assert.equal(completed.finalText, 'done');
 });
+
+const ASK_QUESTION_POOL_PEER = String.raw`
+const fs = require('node:fs');
+const input = fs.createReadStream(null, { fd: 0 });
+const lines = require('node:readline').createInterface({ input });
+const send = (msg) => fs.writeSync(1, JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+let sessionId = 'ask-pool-session';
+let promptCount = 0;
+let activePromptId = null;
+const questionArgs = {
+  questions: [
+    {
+      is_multi_select: false,
+      question: '手机端顶栏的「新建会话」按钮希望放在哪个位置？',
+      options: ['(Recommended) 右侧操作按钮组的最左边', '整个顶栏的最左边'],
+    },
+  ],
+};
+const update = (sessionUpdate, fields) => send({
+  method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } },
+});
+lines.on('line', (line) => {
+  const msg = JSON.parse(line);
+  const { id, method } = msg;
+  if (method === 'initialize') return send({ id, result: { protocolVersion: 1 } });
+  if (method === 'session/new' || method === 'session/resume') return send({ id, result: { sessionId } });
+  if (method === 'session/set_mode') return send({ id, result: {} });
+  if (method === 'session/close') return send({ id, result: {} });
+  if (method === 'session/prompt') {
+    promptCount++;
+    if (promptCount === 1) {
+      update('tool_call', {
+        toolCallId: 'call_q_pool_1',
+        name: 'ask_question',
+        status: 'in_progress',
+        kind: 'other',
+        args: questionArgs,
+        rawInput: questionArgs,
+      });
+      update('tool_call_update', {
+        toolCallId: 'call_q_pool_1',
+        name: 'ask_question',
+        status: 'pending',
+        kind: 'other',
+        args: questionArgs,
+        rawInput: questionArgs,
+      });
+      update('agent_message_chunk', { content: { type: 'text', text: '请选择按钮位置' } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (promptCount === 2) {
+      activePromptId = id;
+      // Real agy acp settles Turn 1's suspended ask_question at the start of Turn 2 with rawInput intact.
+      update('tool_call_update', {
+        toolCallId: 'call_q_pool_1',
+        name: 'ask_question',
+        status: 'in_progress',
+        kind: 'other',
+        args: questionArgs,
+        rawInput: questionArgs,
+      });
+      update('tool_call_update', {
+        toolCallId: 'call_q_pool_1',
+        name: 'ask_question',
+        status: 'completed',
+        kind: 'other',
+        args: questionArgs,
+        rawInput: questionArgs,
+      });
+      update('agent_message_chunk', { content: { type: 'text', text: '收到回答，开始修改-' } });
+      return;
+    }
+    if (promptCount === 3) {
+      if (activePromptId !== null) {
+        send({ id: activePromptId, result: { stopReason: 'cancelled' } });
+      }
+      update('agent_message_chunk', { content: { type: 'text', text: '已改好！' } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});
+`;
+
+test('AcpSessionPool suppresses prior-turn ask_question settlement updates on follow-up turns while keeping steer available', { timeout: 5000 }, async (t) => {
+  const turn1 = fixture(t, 'agy');
+  const pool = new AcpSessionPool({
+    idleTtlMs: 5000,
+    backgroundTtlMs: 10_000,
+    hasAliveSubagents: () => ({ alive: false, count: 0 }),
+  });
+  t.after(() => pool.closeAll());
+
+  let spawnCount = 0;
+  const adapter = new AgyAcpAdapter({
+    sessionPool: pool,
+    spawn(_command, _args, opts) {
+      spawnCount += 1;
+      return spawn(process.execPath, ['-e', ASK_QUESTION_POOL_PEER], opts);
+    },
+  });
+
+  // Turn 1: emits ask_question once.
+  await adapter.run(turn1.ctx);
+  assert.equal(spawnCount, 1);
+  assert.equal(turn1.events.filter((e) => e.type === 'questions_asked').length, 1);
+
+  // Turn 2 (reusing pooled client): delayed settlement tool_call_update for call_q_pool_1 must NOT re-emit questions_asked,
+  // and steering must NOT be blocked by Turn 1's question state.
+  const turn2 = fixture(t, 'agy');
+  turn2.ctx.task.roomId = turn1.ctx.task.roomId;
+  turn2.ctx.task.workspacePath = turn1.ctx.task.workspacePath;
+  turn2.ctx.task.externalSessionId = 'ask-pool-session';
+  let steerPromise: ReturnType<AgyAcpAdapter['steer']> | undefined;
+  turn2.ctx.emit = (ev) => {
+    turn2.events.push(ev);
+    if (ev.type === 'text_delta' && ev.delta === '收到回答，开始修改-' && !steerPromise) {
+      steerPromise = adapter.steer(turn2.ctx.task.id, { prompt: '顺便构建验证', inputArtifacts: [] });
+    }
+  };
+  await adapter.run(turn2.ctx);
+  assert.equal(spawnCount, 1);
+  assert.ok(steerPromise);
+  assert.deepEqual(await steerPromise, { steered: true });
+  assert.equal(turn2.events.filter((e) => e.type === 'questions_asked').length, 0);
+  assert.equal(turn2.events.some((e) => e.type === 'tool_end'), false);
+  assert.deepEqual(turn2.events.at(-1), { type: 'completed', finalText: '收到回答，开始修改-已改好！' });
+
+  // Fresh process resume (no pooled memory): orphan tool_call_update without tool_call in current turn is also ignored.
+  await pool.closeAll();
+  const resumed = fixture(t, 'agy');
+  resumed.ctx.task.externalSessionId = 'ask-pool-session';
+  const resumeAdapter = new AgyAcpAdapter({
+    spawn(_command, _args, opts) {
+      const child = spawn(process.execPath, ['-e', String.raw`
+        const fs = require('node:fs');
+        const lines = require('node:readline').createInterface({ input: fs.createReadStream(null, { fd: 0 }) });
+        const send = (msg) => fs.writeSync(1, JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+        lines.on('line', (line) => {
+          const { id, method } = JSON.parse(line);
+          if (method === 'initialize') return send({ id, result: { protocolVersion: 1 } });
+          if (method === 'session/resume') return send({ id, result: { sessionId: 'ask-pool-session' } });
+          if (method === 'session/set_mode') return send({ id, result: {} });
+          if (method === 'session/prompt') {
+            send({
+              method: 'session/update',
+              params: {
+                sessionId: 'ask-pool-session',
+                update: {
+                  sessionUpdate: 'tool_call_update',
+                  toolCallId: 'call_old_q',
+                  name: 'ask_question',
+                  status: 'in_progress',
+                  rawInput: { questions: [{ question: 'Old?', options: ['Yes', 'No'], is_multi_select: false }] },
+                },
+              },
+            });
+            send({
+              method: 'session/update',
+              params: {
+                sessionId: 'ask-pool-session',
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Resumed clean' } },
+              },
+            });
+            return send({ id, result: { stopReason: 'end_turn' } });
+          }
+        });
+      `], opts);
+      return child;
+    },
+  });
+  await resumeAdapter.run(resumed.ctx);
+  assert.equal(resumed.events.filter((e) => e.type === 'questions_asked').length, 0);
+  assert.deepEqual(resumed.events.at(-1), { type: 'completed', finalText: 'Resumed clean' });
+});
+
+test('pooled ACP questions without a unique ID deduplicate only within their turn', { timeout: 5000 }, async (t) => {
+  const pool = new AcpSessionPool();
+  t.after(() => pool.closeAll());
+  let spawned = 0;
+  const adapter = new AgyAcpAdapter({
+    sessionPool: pool,
+    spawn(_command, _args, opts) {
+      spawned++;
+      return spawn(process.execPath, ['-e', String.raw`
+        const lines = require('node:readline').createInterface({ input: process.stdin });
+        const send = (msg) => console.log(JSON.stringify({ jsonrpc: '2.0', ...msg }));
+        const sessionId = 'no-id-session';
+        let turn = 0;
+        lines.on('line', (line) => {
+          const { id, method } = JSON.parse(line);
+          if (method === 'initialize') return send({ id, result: { protocolVersion: 1 } });
+          if (method === 'session/new') return send({ id, result: { sessionId } });
+          if (method !== 'session/prompt') return send({ id, result: {} });
+          const rawInput = { questions: [{ question: 'Q' + (++turn), options: ['Y', 'N'] }] };
+          for (const sessionUpdate of ['tool_call', 'tool_call_update']) {
+            const update = { sessionUpdate, name: 'ask_question', rawInput, status: 'pending' };
+            send({ method: 'session/update', params: { sessionId, update } });
+          }
+          send({ id, result: { stopReason: 'end_turn' } });
+        });
+      `], opts);
+    },
+  });
+  const first = fixture(t, 'agy');
+  const second = fixture(t, 'agy');
+  second.ctx.task.roomId = first.ctx.task.roomId;
+  second.ctx.task.workspacePath = first.ctx.task.workspacePath;
+  second.ctx.task.externalSessionId = 'no-id-session';
+  for (const [i, turn] of [first, second].entries()) {
+    await adapter.run(turn.ctx);
+    assert.equal(spawned, 1);
+    const questions = turn.events.filter((event) => event.type === 'questions_asked');
+    assert.deepEqual(questions.map((event) => event.prompt.questions[0].question), [`Q${i + 1}`]);
+  }
+});

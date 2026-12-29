@@ -4,7 +4,7 @@ import { serve, type HttpBindings } from '@hono/node-server';
 import { Hono } from 'hono';
 import { ZodError } from 'zod';
 import { AcpSessionPool } from './adapters/acp-session-pool.js';
-import { AgyAcpAdapter } from './adapters/agy-acp.js';
+import { AgyAcpAdapter, applyAgySessionTitleUpdate } from './adapters/agy-acp.js';
 import { CodexAdapter, resolveCodexSandboxMode } from './adapters/codex.js';
 import { PersonalAgentAdapter } from './adapters/personal.js';
 import { AdapterRegistry } from './adapters/types.js';
@@ -128,6 +128,17 @@ const agyAdapter = new AgyAcpAdapter({
   sessionPool: acpSessionPool,
   onBackgroundApproval,
   onSessionBound: (roomId, sessionId) => teamworkMonitor.notifyActivity(roomId, sessionId),
+  onSessionTitleUpdated: (roomId, title, context) => {
+    applyAgySessionTitleUpdate({
+      rooms: repos.rooms,
+      roomId,
+      rawTitle: title,
+      taskPrompt: context?.taskPrompt,
+      onRoomUpdated: (updatedRoom) => {
+        bus.emit(roomId, { type: 'room_updated', room: updatedRoom });
+      },
+    });
+  },
   resolveSubagent: (rootSessionId, subagentConversationId) =>
     teamworkMonitor.resolveSubagent(rootSessionId, subagentConversationId),
   onSubagentActivity: (rootSessionId) => {

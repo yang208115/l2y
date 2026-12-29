@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import type { AcpOptions } from './acp-client.js';
-import { AgyAcpAdapter } from './agy-acp.js';
+import { AgyAcpAdapter, type AgyAcpAdapterOptions } from './agy-acp.js';
 import { fixture } from './test-support.js';
 
 // A separate Node peer exercises real pipe framing, bidirectional RPC and EOF.
@@ -75,6 +75,15 @@ lines.on('line', (line) => {
       id,
       result: {
         sessionId,
+        _meta: {
+          antigravity: {
+            tier: {
+              id: 'g1-ultra-tier',
+              name: 'Google AI Ultra',
+              upgradeUri: '',
+            },
+          },
+        },
         models: {
           currentModelId: 'gemini-4-neon-high',
           availableModels: [
@@ -289,6 +298,55 @@ lines.on('line', (line) => {
       });
       update('agent_message_chunk', { content: { type: 'text', text: 'done' } });
       return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (scenario === 'compact-followup') {
+      update('usage_update', {
+        used: 485037,
+        size: 1000000,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 480000,
+              outputTokens: 5037,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 485037,
+            },
+          },
+        },
+      });
+      update('usage_update', {
+        used: 50671,
+        size: 1000000,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 520000,
+              outputTokens: 6708,
+              cachedReadTokens: 10000,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 536708,
+            },
+          },
+        },
+      });
+      update('agent_message_chunk', { content: { type: 'text', text: 'continued after compact' } });
+      return send({
+        id,
+        result: {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 520000,
+            outputTokens: 6708,
+            cachedReadTokens: 10000,
+            cachedWriteTokens: 0,
+            thoughtTokens: 0,
+            totalTokens: 536708,
+          },
+        },
+      });
     }
     if (scenario === 'compact-empty') {
       update('usage_update', {
@@ -582,6 +640,105 @@ lines.on('line', (line) => {
       update('agent_message_chunk', { content: { type: 'text', text: 'Done!' } });
       return send({ id: promptId, result: { stopReason: 'end_turn' } });
     }
+    if (scenario === 'unseen-acp-updates') {
+      update('session_info_update', { title: '你好你是谁' });
+      update('session_info_update', { title: '完善 ACP 事件适配' });
+      update('config_option_update', {
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gemini-pro-orchestrator-neon',
+            options: [
+              { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+              { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+              { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+            ],
+          },
+          {
+            id: 'mode',
+            category: 'mode',
+            currentValue: 'plan',
+            options: [
+              { value: 'default', name: 'Default' },
+              { value: 'accept-edits', name: 'Accept edits' },
+              { value: 'plan', name: 'Plan' },
+            ],
+          },
+        ],
+      });
+      update('tool_call', {
+        toolCallId: 'call_enter_plan_1',
+        name: 'enter_plan_mode',
+        status: 'in_progress',
+        kind: 'other',
+        title: 'Run enter_plan_mode',
+        rawInput: { reason: 'Need to design ACP event handlers first.' },
+      });
+      update('tool_call_update', {
+        toolCallId: 'call_enter_plan_1',
+        name: 'enter_plan_mode',
+        status: 'completed',
+        kind: 'other',
+        title: 'Run enter_plan_mode',
+        rawInput: { reason: 'Need to design ACP event handlers first.' },
+      });
+      update('tool_call', {
+        toolCallId: 'call_mcp_link',
+        name: 'call_mcp_tool',
+        status: 'in_progress',
+        kind: 'execute',
+        rawInput: { ServerName: 'agent-bridge', ToolName: 'read_agy_context' },
+      });
+      update('tool_call_update', {
+        toolCallId: 'call_mcp_link',
+        name: 'call_mcp_tool',
+        status: 'completed',
+        kind: 'execute',
+        content: [
+          {
+            type: 'content',
+            content: {
+              type: 'resource_link',
+              uri: 'file:///tmp/mcp-out.txt',
+              name: 'mcp_tool_output',
+              title: 'Output stored at file:///tmp/mcp-out.txt',
+            },
+          },
+        ],
+      });
+      send({
+        id: 'perm-autoreview',
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          _meta: {
+            antigravity: {
+              autoReview: {
+                decision: 'escalated',
+                mode: 'accept-edits',
+                trigger: {
+                  type: 'default_grant',
+                  detail: 'write_file(/)',
+                },
+              },
+            },
+          },
+          toolCall: {
+            toolCallId: 'call_outside_write',
+            name: 'edit_file',
+            kind: 'edit',
+            title: 'Edit outside workspace',
+            args: { Path: '/etc/hosts' },
+          },
+          options: [
+            { optionId: 'allow', kind: 'allow_once', name: 'Allow' },
+            { optionId: 'deny', kind: 'reject_once', name: 'Deny' },
+          ],
+        },
+      });
+      return;
+    }
     update('agent_message_chunk', { content: { type: 'text', text: '喵' } });
     update('tool_call', { toolCallId: 'T', name: 'edit', rawInput: { path: 'a' } });
     update('tool_call_update', { toolCallId: 'T', status: 'in_progress' });
@@ -612,6 +769,10 @@ lines.on('line', (line) => {
     update('agent_message_chunk', { content: { type: 'text', text: msg.result?.outcome?.optionId || 'none' } });
     return send({ id: promptId, result: { stopReason: 'end_turn' } });
   }
+  if (id === 'perm-autoreview') {
+    update('agent_message_chunk', { content: { type: 'text', text: 'All handled!' } });
+    return send({ id: promptId, result: { stopReason: 'end_turn' } });
+  }
   if (id === 'perm') permissionReceived = true;
   if (unknownReceived && permissionReceived && scenario !== 'cancel') {
     send({ id: promptId, result: { stopReason: 'end_turn' } });
@@ -625,7 +786,7 @@ export function createTempDir(t: TestContext, prefix: string): string {
   return dir;
 }
 
-export function setup(t: TestContext, scenario: string, options: AcpOptions = {}) {
+export function setup(t: TestContext, scenario: string, options: AgyAcpAdapterOptions = {}) {
   const data = fixture(t, 'agy');
   const logDir = createTempDir(t, 'l2y-acp-wire-');
   const wirePath = path.join(logDir, 'wire.jsonl');

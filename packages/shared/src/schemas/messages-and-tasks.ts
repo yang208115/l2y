@@ -49,6 +49,11 @@ export const MessageSegmentSchema = z.discriminatedUnion('type', [
     calls: z.array(StreamingToolCallSchema),
   }),
   z.object({
+    type: z.literal('plan_enter'),
+    toolCallId: z.string().min(1),
+    reason: z.string(),
+  }),
+  z.object({
     type: z.literal('plan_exit'),
     toolCallId: z.string().min(1),
     plan: z.string(),

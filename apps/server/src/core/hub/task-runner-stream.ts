@@ -78,6 +78,23 @@ export function createTaskStreamHandlers(params: {
 
   const taskId = task.id;
   let boundSession: string | undefined;
+  let priorQuestionToolCallIds: Set<string> | undefined;
+
+  const isStalePersistedQuestion = (toolCallId: string): boolean => {
+    if (!toolCallId || toolCallId === 'ask_question' || toolCallId === 'codex_ask_question') {
+      return false;
+    }
+    if (!priorQuestionToolCallIds) {
+      priorQuestionToolCallIds = new Set<string>();
+      for (const msg of hub.repos.messages.listByRoom(task.roomId)) {
+        const existingId = msg.questions?.toolCallId;
+        if (existingId && existingId !== 'ask_question' && existingId !== 'codex_ask_question') {
+          priorQuestionToolCallIds.add(existingId);
+        }
+      }
+    }
+    return priorQuestionToolCallIds.has(toolCallId);
+  };
 
   const persistPartialDraft = (reason: 'failed' | 'cancelled'): ChatMessage | undefined => {
     const handle = getHandle();
@@ -119,6 +136,9 @@ export function createTaskStreamHandlers(params: {
     if (event.type === 'session_bound') {
       if (event.externalSessionId === boundSession) return;
       boundSession = event.externalSessionId;
+    }
+    if (event.type === 'questions_asked' && isStalePersistedQuestion(event.prompt.toolCallId)) {
+      return;
     }
     const eventNow = Date.now();
     const prevLastSegment = handle.draft.segments?.at(-1);
@@ -240,7 +260,9 @@ export function createTaskStreamHandlers(params: {
         || postArtifactIds.length > 0
         || Boolean(segments && segments.length > 0);
 
-      const hasPlanExit = Boolean(segments?.some((seg) => seg.type === 'plan_exit'));
+      const hasPlanSegment = Boolean(
+        segments?.some((seg) => seg.type === 'plan_exit' || seg.type === 'plan_enter'),
+      );
       const { reasoningTranslated } = handle.draft;
       const skipMessage = handle.hasFlushedCheckpoint && !hasPostSteerContent;
       const { assistantMsg, completed } = hub.repos.transaction(() => {
@@ -250,7 +272,7 @@ export function createTaskStreamHandlers(params: {
           senderName: senderDisplayName,
           content:
             finalText
-            || (handle.hasFlushedCheckpoint || handle.draft.questions || hasPlanExit ? '' : '(completed with empty response)'),
+            || (handle.hasFlushedCheckpoint || handle.draft.questions || hasPlanSegment ? '' : '(completed with empty response)'),
           reasoning: reasoning || undefined,
           ...(reasoningTranslated ? { reasoningTranslated } : {}),
           reasoningDurationMs: reasoning.length ? reasoningDurationMs : undefined,

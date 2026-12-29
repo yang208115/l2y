@@ -1,8 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type {
+  AcpAutoReview,
   AgentSlashCommand,
   AgyModelOption,
   AgyThoughtLevelOption,
+  AgyTierInfo,
   AskQuestionItem,
   AskQuestionPrompt,
   PlanStep,
@@ -23,6 +25,9 @@ export interface AcpOptions {
   commandsWaitMs?: number;
   getConfig?: () => { model?: string; thoughtLevel?: string };
   onAvailableCommands?: (commands: AgentSlashCommand[]) => void;
+  onConfigOptions?: (configOptions: JsonObject[]) => void;
+  onSessionInfo?: (info: { title: string }) => void;
+  onTier?: (tier: AgyTierInfo) => void;
   onRawMessage?: (
     message: JsonObject,
     meta: { sessionId?: string; method?: string; sessionUpdate?: string },
@@ -38,6 +43,7 @@ export interface AcpOptions {
 export interface AcpProbeResult {
   defaultModel?: string;
   defaultThoughtLevel?: string;
+  tier?: AgyTierInfo;
   models: AgyModelOption[];
   commands: AgentSlashCommand[];
 }
@@ -156,7 +162,37 @@ const DEFAULT_THOUGHT_LABELS: Record<string, string> = {
 };
 const CANONICAL_THOUGHT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 
+export function extractAcpTier(sessionResult: JsonObject): AgyTierInfo | undefined {
+  const tier = object(object(object(sessionResult._meta).antigravity).tier);
+  const id = firstString(tier.id).trim();
+  const name = firstString(tier.name).trim();
+  if (!id || !name) return undefined;
+  const upgradeUri = firstString(tier.upgradeUri).trim() || undefined;
+  return {
+    id,
+    name,
+    ...(upgradeUri ? { upgradeUri } : {}),
+  };
+}
+
+export function extractAcpAutoReview(rawMeta: unknown): AcpAutoReview | undefined {
+  const ar = object(object(object(rawMeta).antigravity).autoReview);
+  const decision = firstString(ar.decision).trim();
+  if (!decision) return undefined;
+  const mode = firstString(ar.mode).trim() || undefined;
+  const trigger = object(ar.trigger);
+  const triggerType = firstString(trigger.type).trim() || undefined;
+  const triggerDetail = firstString(trigger.detail).trim() || undefined;
+  return {
+    decision,
+    ...(mode ? { mode } : {}),
+    ...(triggerType ? { triggerType } : {}),
+    ...(triggerDetail ? { triggerDetail } : {}),
+  };
+}
+
 export function extractAcpModels(sessionResult: JsonObject): Omit<AcpProbeResult, 'commands'> {
+  const tier = extractAcpTier(sessionResult);
   const configList = Array.isArray(sessionResult.configOptions)
     ? sessionResult.configOptions.map(object)
     : [];
@@ -212,7 +248,12 @@ export function extractAcpModels(sessionResult: JsonObject): Omit<AcpProbeResult
       }
       models.push({ value, name, thoughtLevels });
     }
-    return { defaultModel, defaultThoughtLevel, models };
+    return {
+      defaultModel,
+      defaultThoughtLevel,
+      ...(tier ? { tier } : {}),
+      models,
+    };
   }
 
   const fallbackModels: AgyModelOption[] = availableModels
@@ -226,8 +267,52 @@ export function extractAcpModels(sessionResult: JsonObject): Omit<AcpProbeResult
   return {
     defaultModel: firstString(rawModelsObj.currentModelId) || fallbackModels[0]?.value,
     defaultThoughtLevel,
+    ...(tier ? { tier } : {}),
     models: fallbackModels,
   };
+}
+
+export function mergeAcpConfigOptions<T extends Omit<AcpProbeResult, 'commands'>>(
+  existing: T,
+  configOptions: readonly JsonObject[],
+): T {
+  const modelConfig = configOptions.find((item) => item.id === 'model' || item.category === 'model');
+  if (!modelConfig || !Array.isArray(modelConfig.options) || modelConfig.options.length === 0) {
+    return existing;
+  }
+  const thoughtConfig = configOptions.find(
+    (item) => item.id === 'thought_level' || item.category === 'thought_level',
+  );
+  const currentModelValue = firstString(modelConfig.currentValue);
+  const currentThoughtOptions: AgyThoughtLevelOption[] = [];
+  if (thoughtConfig && Array.isArray(thoughtConfig.options)) {
+    for (const rawOpt of thoughtConfig.options) {
+      const opt = object(rawOpt);
+      const value = firstString(opt.value);
+      const name = firstString(opt.name, DEFAULT_THOUGHT_LABELS[value], value);
+      if (value) {
+        currentThoughtOptions.push({ value, name });
+      }
+    }
+  }
+
+  const existingByValue = new Map(existing.models.map((m) => [m.value, m]));
+  const models: AgyModelOption[] = [];
+  for (const rawOpt of modelConfig.options) {
+    const opt = object(rawOpt);
+    const value = firstString(opt.value);
+    if (!value) continue;
+    const prev = existingByValue.get(value);
+    const name = firstString(opt.name, prev?.name, value);
+    let thoughtLevels: AgyThoughtLevelOption[];
+    if (value === currentModelValue) {
+      thoughtLevels = thoughtConfig ? currentThoughtOptions : [];
+    } else {
+      thoughtLevels = prev?.thoughtLevels ?? [];
+    }
+    models.push({ value, name, thoughtLevels });
+  }
+  return models.length > 0 ? { ...existing, models } : existing;
 }
 
 export function supportedThoughtValues(configOptions: JsonObject[] | undefined): Set<string> | undefined {
@@ -303,6 +388,14 @@ export function extractPlanSteps(update: JsonObject): PlanStep[] | null {
   return steps.length > 0 ? steps : null;
 }
 
+export function extractEnterPlanReason(update: JsonObject): string {
+  const rawInput = object(update.rawInput);
+  if (typeof rawInput.reason === 'string') return rawInput.reason;
+  const args = object(update.args);
+  if (typeof args.reason === 'string') return args.reason;
+  return '';
+}
+
 export function extractExitPlan(update: JsonObject): string {
   const rawInput = object(update.rawInput);
   if (typeof rawInput.plan === 'string') return rawInput.plan;
@@ -336,6 +429,39 @@ export function formatDiffPreview(item: JsonObject): string {
   return diffLines.join('\n');
 }
 
+function formatAcpContentBlock(block: JsonObject): string {
+  if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+    return block.text;
+  }
+  if (block.type === 'diff') {
+    return formatDiffPreview(block);
+  }
+  if (block.type === 'resource_link') {
+    const title = firstString(block.title).trim();
+    const uri = firstString(block.uri).trim();
+    const name = firstString(block.name).trim();
+    if (title && (!uri || title.includes(uri))) return title;
+    const label = title || name;
+    if (label && uri) return `[${label}] ${uri}`;
+    return uri || label;
+  }
+  if (block.type === 'resource') {
+    const res = object(block.resource);
+    const uri = firstString(res.uri).trim();
+    const text = typeof res.text === 'string' && res.text.trim() ? res.text : '';
+    if (text && uri) return `[Resource ${uri}]\n${text}`;
+    if (text) return text;
+    if (uri) return `[Resource ${uri}]`;
+  }
+  if (block.type === 'image') {
+    return `[Image: ${firstString(block.mimeType, 'image/*')}]`;
+  }
+  if (block.type === 'audio') {
+    return `[Audio: ${firstString(block.mimeType, 'audio/*')}]`;
+  }
+  return '';
+}
+
 export function extractToolOutput(update: JsonObject): string {
   if (typeof update.rawOutput === 'string' && update.rawOutput.trim()) {
     return update.rawOutput;
@@ -353,15 +479,11 @@ export function extractToolOutput(update: JsonObject): string {
     const parts: string[] = [];
     for (const rawItem of update.content) {
       const item = object(rawItem);
-      if (item.type === 'content') {
-        const inner = object(item.content);
-        if (inner.type === 'text' && typeof inner.text === 'string' && inner.text.trim()) {
-          parts.push(inner.text);
-        }
-      } else if (item.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
-        parts.push(item.text);
-      } else if (item.type === 'diff') {
-        parts.push(formatDiffPreview(item));
+      const formatted = item.type === 'content'
+        ? formatAcpContentBlock(object(item.content))
+        : formatAcpContentBlock(item);
+      if (formatted) {
+        parts.push(formatted);
       }
     }
     if (parts.length > 0) return parts.join('\n');

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AgyUsageSnapshot } from '@l2y/shared';
+import type { AgyTierInfo, AgyUsageSnapshot } from '@l2y/shared';
 import { ArrowLeft, Info, RefreshCw } from 'lucide-react';
 import {
   formatAgyBucketLabel,
@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 
 interface AgyUsageCardProps {
   usage?: AgyUsageSnapshot | null;
+  tier?: AgyTierInfo;
   loading?: boolean;
   error?: string;
   activeModelName?: string;
@@ -29,6 +30,7 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export function AgyUsageCard({
   usage,
+  tier,
   loading = false,
   error,
   activeModelName,
@@ -78,6 +80,15 @@ export function AgyUsageCard({
           <span className="truncate text-[12.5px] font-semibold text-ink-primary">
             Antigravity 额度
           </span>
+          {tier && (
+            <Badge
+              variant="secondary"
+              className="h-auto shrink-0 rounded-full bg-agy-soft px-1.5 py-px text-[10px] leading-[1.4] font-semibold text-agy"
+              title={tier.id}
+            >
+              {tier.name}
+            </Badge>
+          )}
           {usage?.description && (
             <span
               className="inline-flex shrink-0 items-center text-ink-muted"

@@ -31,20 +31,34 @@ test('RoomHub saves ask_question prompt on ChatMessage and /api/rooms/:id/acp-me
   migratedDb.close();
 
   const room = repos.rooms.create({ title: 'QRoom', workspacePath, participants: ['agy'] }, 'default-personal');
+  let runCount = 0;
   adapters.register({
     kind: 'agy',
     healthCheck: async () => ({ kind: 'agy', ok: true }),
     cancel: async () => {},
     run: async ({ task, emit }) => {
-      repos.acpMessages.append({
-        roomId: task.roomId,
-        taskId: task.id,
-        externalSessionId: 'ext-1',
-        direction: 'in',
-        method: 'session/update',
-        sessionUpdate: 'tool_call',
-        payload: { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'tool_call' } } },
-      });
+      runCount += 1;
+      if (runCount === 1) {
+        repos.acpMessages.append({
+          roomId: task.roomId,
+          taskId: task.id,
+          externalSessionId: 'ext-1',
+          direction: 'in',
+          method: 'session/update',
+          sessionUpdate: 'tool_call',
+          payload: { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'tool_call' } } },
+        });
+        emit({
+          type: 'questions_asked',
+          prompt: {
+            toolCallId: 'call_1',
+            questions: [{ question: 'Pick one', options: ['A', 'B'], isMultiSelect: false }],
+          },
+        });
+        emit({ type: 'completed', finalText: 'Pick one\n- [1] A\n- [2] B' });
+        return;
+      }
+      // Replay of the exact same non-generic toolCallId on follow-up turn must be suppressed by RoomHub.
       emit({
         type: 'questions_asked',
         prompt: {
@@ -52,7 +66,7 @@ test('RoomHub saves ask_question prompt on ChatMessage and /api/rooms/:id/acp-me
           questions: [{ question: 'Pick one', options: ['A', 'B'], isMultiSelect: false }],
         },
       });
-      emit({ type: 'completed', finalText: 'Pick one\n- [1] A\n- [2] B' });
+      emit({ type: 'completed', finalText: 'Got your answer: A' });
     },
   });
 
@@ -64,10 +78,20 @@ test('RoomHub saves ask_question prompt on ChatMessage and /api/rooms/:id/acp-me
   const messagesRes = await app.request(`/api/rooms/${room.id}/messages`);
   assert.equal(messagesRes.status, 200);
   const { messages } = await messagesRes.json() as {
-    messages: Array<{ questions?: { toolCallId: string; questions: Array<{ question: string }> } }>;
+    messages: Array<{ content: string; questions?: { toolCallId: string; questions: Array<{ question: string }> } }>;
   };
   assert.equal(messages.at(-1)?.questions?.toolCallId, 'call_1');
   assert.equal(messages.at(-1)?.questions?.questions[0].question, 'Pick one');
+
+  // Follow-up user answer must NOT carry duplicate `call_1` questions onto the post-answer assistant reply.
+  const followUpRes = await request(`rooms/${room.id}/messages`, { content: '@agy 关于「Pick one」：A' });
+  assert.equal(followUpRes.status, 201);
+  await t.waitFor(() => assert.ok(!hub.isRoomBusy(room.id)));
+  const afterFollowUp = await (await app.request(`/api/rooms/${room.id}/messages`)).json() as {
+    messages: Array<{ content: string; questions?: { toolCallId: string } }>;
+  };
+  assert.equal(afterFollowUp.messages.at(-1)?.content, 'Got your answer: A');
+  assert.equal(afterFollowUp.messages.at(-1)?.questions, undefined);
 
   const acpRes = await app.request(`/api/rooms/${room.id}/acp-messages?taskId=${encodeURIComponent(task.id)}`);
   assert.equal(acpRes.status, 200);

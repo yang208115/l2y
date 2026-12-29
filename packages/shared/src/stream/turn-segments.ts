@@ -60,10 +60,12 @@ export function partitionTurnSegments(
 
   const trailing = indexed.slice(lastTextIdx + 1);
   const continuedAfterLastText = trailing.some(({ segment }) => {
-    if (segment.type === 'plan_exit') return true;
+    if (segment.type === 'plan_enter' || segment.type === 'plan_exit') return true;
     if (segment.type === 'reasoning') return segment.content.trim().length > 0;
     if (segment.type === 'tools') {
-      return segment.calls.some((call) => call.toolName !== 'exit_plan_mode');
+      return segment.calls.some(
+        (call) => call.toolName !== 'exit_plan_mode' && call.toolName !== 'enter_plan_mode',
+      );
     }
     return false;
   });
@@ -113,7 +115,9 @@ export function partitionTurnSegments(
         meaningfulBlockCount++;
       }
     } else if (segment.type === 'tools') {
-      const visibleCalls = segment.calls.filter((call) => call.toolName !== 'exit_plan_mode');
+      const visibleCalls = segment.calls.filter(
+        (call) => call.toolName !== 'exit_plan_mode' && call.toolName !== 'enter_plan_mode',
+      );
       if (visibleCalls.length > 0) {
         toolCallCount += visibleCalls.length;
         meaningfulBlockCount++;
@@ -127,6 +131,8 @@ export function partitionTurnSegments(
         reasoningDurationMs += segment.durationMs;
         meaningfulBlockCount++;
       }
+    } else if (segment.type === 'plan_enter') {
+      meaningfulBlockCount++;
     } else if (segment.type === 'plan_exit') {
       planCount++;
       meaningfulBlockCount++;

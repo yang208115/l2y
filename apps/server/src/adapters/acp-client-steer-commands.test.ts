@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
+import { advanceDraft, finalizeDraftSegments, startDraft } from '@l2y/shared';
+import { createRepositories } from '../db/repos.js';
+import { initDatabase } from '../db/sqlite.js';
 import { parseAcpAvailableCommands } from './acp-client.js';
-import { AgyAcpAdapter } from './agy-acp.js';
+import { AgyAcpAdapter, applyAgySessionTitleUpdate } from './agy-acp.js';
 import { createTempDir, peer, setup } from './acp-client.test-helpers.js';
 
 test('AgyAcpAdapter.steer sends concurrent session/prompt without cancel for both early-cancel and fast-ACK peers', { timeout: 5000 }, async (t) => {
@@ -450,6 +453,26 @@ test('AgyAcpAdapter handles /compact cleanly without empty response or pre-compa
       .join('');
     assert.equal(textDeltas, completed?.type === 'completed' ? completed.finalText : '');
   }
+
+  // 3. Multi-step /compact <follow-up> strips pre-compaction contextUsed and preserves post-compaction contextUsed
+  {
+    const { ctx, events, adapter } = setup(t, 'compact-followup');
+    ctx.task.prompt = '/compact keep going with the refactor';
+    ctx.task.externalSessionId = 'sid-compact-2';
+    await adapter.run(ctx);
+
+    const usageEvents = events.filter(
+      (e): e is Extract<typeof e, { type: 'usage_updated' }> => e.type === 'usage_updated',
+    );
+    assert.ok(usageEvents.length >= 2);
+    assert.equal('contextUsed' in usageEvents[0].usage, false);
+    assert.equal(usageEvents.at(-1)?.usage.contextUsed, 50671);
+    const completed = events.at(-1);
+    assert.equal(completed?.type, 'completed');
+    if (completed?.type === 'completed') {
+      assert.equal(completed.finalText, 'continued after compact');
+    }
+  }
 });
 
 test('ACP emits tool_end immediately for single-frame terminal tool_call events without leaking running tools', { timeout: 5000 }, async (t) => {
@@ -487,4 +510,141 @@ test('ACP emits tool_end immediately for single-frame terminal tool_call events 
       outputSummary: 'unknown tool: " run_command"',
     },
   ]);
+});
+
+test('ACP handles config_option_update, session_info_update, enter_plan_mode, resource_link, tier, and autoReview', { timeout: 5000 }, async (t) => {
+  const dataDir = createTempDir(t, 'l2y-acp-unseen-db-');
+  const db = initDatabase({
+    host: '127.0.0.1',
+    port: 0,
+    dataDir,
+    dbPath: path.join(dataDir, 'test.db'),
+    artifactsDir: path.join(dataDir, 'artifacts'),
+    defaultModel: 'test',
+    defaultProvider: 'openai',
+  });
+  t.after(() => db.close());
+  const repos = createRepositories(db);
+
+  const sessionTitles: Array<{ roomId: string; title: string; taskPrompt?: string }> = [];
+  const { ctx, events, adapter } = setup(t, 'unseen-acp-updates', {
+    onSessionTitleUpdated: (roomId, title, context) => {
+      sessionTitles.push({ roomId, title, taskPrompt: context?.taskPrompt });
+      applyAgySessionTitleUpdate({
+        rooms: repos.rooms,
+        roomId,
+        rawTitle: title,
+        taskPrompt: context?.taskPrompt,
+      });
+    },
+  });
+
+  const room = repos.rooms.create(
+    { title: '新对话', workspacePath: ctx.task.workspacePath, participants: ['agy'] },
+    'default-personal',
+  );
+  ctx.task.roomId = room.id;
+
+  // Prime initial cached capabilities (and verify _meta.antigravity.tier extraction)
+  const initialCaps = await adapter.getCapabilities({ cwd: ctx.task.workspacePath });
+  assert.deepEqual(initialCaps.tier, {
+    id: 'g1-ultra-tier',
+    name: 'Google AI Ultra',
+  });
+  assert.equal(initialCaps.models.length, 2);
+
+  // Simulate room whose title currently mirrors the first user message
+  ctx.task.prompt = '@agy 你好你是谁';
+  repos.rooms.update(ctx.task.roomId, { title: '你好你是谁' }, { titleSource: 'first_message' });
+
+  const telemetryModels: Array<{ model?: string; provider?: string }> = [];
+  ctx.telemetry = {
+    markRequestStart: () => {},
+    markModelActivity: () => {},
+    setModel: (model, provider) => {
+      telemetryModels.push({ model, provider });
+    },
+  };
+
+  const approvalPayloads: Array<Record<string, unknown>> = [];
+  ctx.requestApproval = async (req) => {
+    approvalPayloads.push(req.payload);
+    return true;
+  };
+
+  await adapter.run(ctx);
+
+  // 1. session_info_update ignores initial prompt echo and upgrades room title to 'ai' on summarized title
+  assert.equal(sessionTitles.length, 2);
+  assert.equal(repos.rooms.getById(ctx.task.roomId)?.title, '完善 ACP 事件适配');
+  assert.equal(repos.rooms.getTitleSource(ctx.task.roomId), 'ai');
+
+  // Manual room title is never overwritten by subsequent session_info_update
+  repos.rooms.update(ctx.task.roomId, { title: '主人自定义标题' }, { titleSource: 'manual' });
+  const manualSkipped = applyAgySessionTitleUpdate({
+    rooms: repos.rooms,
+    roomId: ctx.task.roomId,
+    rawTitle: '另一个自动标题',
+  });
+  assert.equal(manualSkipped, undefined);
+  assert.equal(repos.rooms.getById(ctx.task.roomId)?.title, '主人自定义标题');
+
+  // 2. config_option_update updates cached model catalog without wiping non-active model thoughtLevels, and updates telemetry model
+  const updatedCaps = adapter.getCachedCapabilities(ctx.task.workspacePath);
+  assert.ok(updatedCaps);
+  assert.deepEqual(
+    updatedCaps.models.map((m) => ({
+      value: m.value,
+      name: m.name,
+      thoughtCount: m.thoughtLevels.length,
+    })),
+    [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon', thoughtCount: 3 },
+      { value: 'claude-opus-5-5', name: 'Claude Opus 5.5', thoughtCount: 3 },
+      { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', thoughtCount: 0 },
+    ],
+  );
+  assert.deepEqual(telemetryModels.at(-1), {
+    model: 'Orchestrator (Neon)',
+    provider: 'google',
+  });
+
+  // 3. enter_plan_mode is intercepted as plan_entered (not tool_start/tool_end) and produces plan_enter segment
+  const planEntered = events.filter((e) => e.type === 'plan_entered');
+  assert.deepEqual(planEntered, [
+    {
+      type: 'plan_entered',
+      toolCallId: 'call_enter_plan_1',
+      reason: 'Need to design ACP event handlers first.',
+    },
+  ]);
+  assert.equal(
+    events.some((e) => (e.type === 'tool_start' || e.type === 'tool_end') && e.toolName === 'enter_plan_mode'),
+    false,
+  );
+
+  let draft = startDraft(ctx.task);
+  for (const evt of events) {
+    draft = advanceDraft(draft, evt, 1000);
+  }
+  const finalized = finalizeDraftSegments(draft, 'All handled!', 1100);
+  assert.deepEqual(finalized?.map((s) => s.type), ['plan_enter', 'tools', 'text']);
+
+  // 4. resource_link content block in tool_call_update is extracted as tool output
+  const mcpEnd = events.find(
+    (e): e is Extract<typeof e, { type: 'tool_end' }> =>
+      e.type === 'tool_end' && e.toolCallId === 'call_mcp_link',
+  );
+  assert.ok(mcpEnd);
+  assert.equal(mcpEnd.outputSummary, 'Output stored at file:///tmp/mcp-out.txt');
+
+  // 5. _meta.antigravity.autoReview + updated mode ('plan') are attached to approval request payload
+  assert.equal(approvalPayloads.length, 1);
+  assert.equal(approvalPayloads[0].mode, 'plan');
+  assert.deepEqual(approvalPayloads[0]._autoReview, {
+    decision: 'escalated',
+    mode: 'accept-edits',
+    triggerType: 'default_grant',
+    triggerDetail: 'write_file(/)',
+  });
 });

@@ -11,7 +11,9 @@ import {
 import { firstString, object, type JsonObject } from '../process.js';
 import type { AdapterRunContext } from '../types.js';
 import {
+  extractAcpAutoReview,
   extractAskQuestions,
+  extractEnterPlanReason,
   extractExitPlan,
   extractPlanSteps,
   extractToolOutput,
@@ -26,7 +28,10 @@ export interface AcpSessionState {
   options: AcpOptions;
   readonly permissions: Set<RpcId>;
   readonly tools: Map<string, string>;
+  readonly turnToolCalls: Set<string>;
   readonly emittedQuestions: Set<string>;
+  readonly sessionEmittedQuestions: Set<string>;
+  readonly emittedPlanEnters: Map<string, string>;
   readonly emittedPlanExits: Map<string, string>;
   readonly finishedTools: Set<string>;
   turnEpoch: number;
@@ -45,6 +50,7 @@ export interface AcpSessionState {
   commandsResolve?: () => void;
   deniedPermissionTools: string[];
   receivedTextAfterDeny: boolean;
+  onConfigOptionsUpdate?: (configOptions: JsonObject[]) => void;
   send: (message: JsonObject) => void;
 }
 
@@ -73,6 +79,49 @@ export function settleAcpPromptUsage(state: AcpSessionState, result: JsonObject)
   state.settledUsage = state.settledUsage ? addTokenUsage(state.settledUsage, parsed) : parsed;
   state.inFlightTurnUsage = undefined;
   emitAcpUsage(state);
+}
+
+const MAX_SESSION_EMITTED_QUESTIONS = 512;
+
+function rememberSessionQuestion(state: AcpSessionState, toolCallId: string): void {
+  // Fallback IDs are shared by unrelated questions across turns.
+  if (!toolCallId || toolCallId === 'ask_question' || toolCallId === 'codex_ask_question') return;
+  state.sessionEmittedQuestions.add(toolCallId);
+  if (state.sessionEmittedQuestions.size > MAX_SESSION_EMITTED_QUESTIONS) {
+    const oldest = state.sessionEmittedQuestions.values().next().value;
+    if (oldest !== undefined) {
+      state.sessionEmittedQuestions.delete(oldest);
+    }
+  }
+}
+
+function isTerminalToolStatus(status: string): boolean {
+  return status === 'completed' || status === 'failed' || status === 'finished';
+}
+
+function handleEnterPlanMode(
+  state: AcpSessionState,
+  update: JsonObject,
+  toolCallId: string,
+  toolName: string,
+  rawName: string,
+): boolean {
+  if (
+    toolName !== 'enter_plan_mode' &&
+    rawName !== 'enter_plan_mode' &&
+    !(toolCallId && state.emittedPlanEnters.has(toolCallId))
+  ) {
+    return false;
+  }
+  const id = toolCallId || `plan_enter_${state.emittedPlanEnters.size + 1}`;
+  const reason = extractEnterPlanReason(update);
+  const prev = state.emittedPlanEnters.get(id);
+  state.mode = 'plan';
+  if (prev === undefined || (reason && reason !== prev)) {
+    state.emittedPlanEnters.set(id, reason);
+    state.ctx.emit({ type: 'plan_entered', toolCallId: id, reason });
+  }
+  return true;
 }
 
 function handleExitPlanMode(
@@ -124,6 +173,24 @@ function resolveCallSubagent(
   return resolved ?? fallback;
 }
 
+function applyConfigOptionUpdate(state: AcpSessionState, update: JsonObject): void {
+  if (!Array.isArray(update.configOptions)) return;
+  const configOptions = update.configOptions.map(object);
+  const modeConfig = configOptions.find((item) => item.id === 'mode' || item.category === 'mode');
+  const nextMode = firstString(modeConfig?.currentValue).trim();
+  if (nextMode) {
+    state.mode = nextMode;
+  }
+  state.onConfigOptionsUpdate?.(configOptions);
+  state.options.onConfigOptions?.(configOptions);
+}
+
+function applySessionInfoUpdate(state: AcpSessionState, update: JsonObject): void {
+  const title = firstString(update.title).trim();
+  if (!title) return;
+  state.options.onSessionInfo?.({ title });
+}
+
 export function handleAcpSessionUpdate(
   state: AcpSessionState,
   update: JsonObject,
@@ -140,6 +207,10 @@ export function handleAcpSessionUpdate(
       state.options.onAvailableCommands?.(state.availableCommands);
     } else if (update.sessionUpdate === 'current_mode_update') {
       state.mode = firstString(update.currentModeId, state.mode);
+    } else if (update.sessionUpdate === 'config_option_update') {
+      applyConfigOptionUpdate(state, update);
+    } else if (update.sessionUpdate === 'session_info_update') {
+      applySessionInfoUpdate(state, update);
     } else if (
       (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
       && toolCallId
@@ -161,6 +232,12 @@ export function handleAcpSessionUpdate(
     }
     case 'current_mode_update':
       state.mode = firstString(update.currentModeId, state.mode);
+      break;
+    case 'config_option_update':
+      applyConfigOptionUpdate(state, update);
+      break;
+    case 'session_info_update':
+      applySessionInfoUpdate(state, update);
       break;
     case 'usage_update': {
       if (typeof update.used === 'number' && Number.isFinite(update.used) && update.used > 0) {
@@ -215,11 +292,19 @@ export function handleAcpSessionUpdate(
       break;
     }
     case 'tool_call': {
+      if (toolCallId) {
+        state.turnToolCalls.add(toolCallId);
+      }
       const rawName = firstString(update.name);
       if (toolName === 'ask_question' || rawName === 'ask_question') {
         const prompt = extractAskQuestions(update, toolCallId);
-        if (prompt && !state.emittedQuestions.has(prompt.toolCallId)) {
+        if (
+          prompt
+          && !state.emittedQuestions.has(prompt.toolCallId)
+          && !state.sessionEmittedQuestions.has(prompt.toolCallId)
+        ) {
           state.emittedQuestions.add(prompt.toolCallId);
+          rememberSessionQuestion(state, prompt.toolCallId);
           state.ctx.emit({ type: 'questions_asked', prompt });
         }
         break;
@@ -234,13 +319,14 @@ export function handleAcpSessionUpdate(
         if (focus) state.ctx.emit({ type: 'status', status: 'running', detail: focus });
         break;
       }
+      if (handleEnterPlanMode(state, update, toolCallId, toolName, rawName)) break;
       if (handleExitPlanMode(state, update, toolCallId, toolName, rawName)) break;
       if (toolCallId && state.finishedTools.has(toolCallId)) break;
       const finish = (subagent: SubagentOrigin | undefined): void => {
         if (state.turnEpoch !== expectedEpoch) return;
         if (toolCallId && state.finishedTools.has(toolCallId)) return;
         const status = firstString(update.status);
-        const isTerminal = ['completed', 'failed', 'finished'].includes(status);
+        const isTerminal = isTerminalToolStatus(status);
         if (toolCallId && !isTerminal) {
           state.tools.set(toolCallId, toolName);
         }
@@ -287,12 +373,24 @@ export function handleAcpSessionUpdate(
       break;
     }
     case 'tool_call_update': {
+      if (toolCallId && state.sessionEmittedQuestions.has(toolCallId)) {
+        break;
+      }
       const rawName = firstString(update.name);
       if (toolName === 'ask_question' || rawName === 'ask_question') {
-        const prompt = extractAskQuestions(update, toolCallId);
-        if (prompt && !state.emittedQuestions.has(prompt.toolCallId)) {
-          state.emittedQuestions.add(prompt.toolCallId);
-          state.ctx.emit({ type: 'questions_asked', prompt });
+        const status = firstString(update.status);
+        const startedInCurrentTurn = !toolCallId || state.turnToolCalls.has(toolCallId);
+        if (!isTerminalToolStatus(status) && startedInCurrentTurn) {
+          const prompt = extractAskQuestions(update, toolCallId);
+          if (
+            prompt
+            && !state.emittedQuestions.has(prompt.toolCallId)
+            && !state.sessionEmittedQuestions.has(prompt.toolCallId)
+          ) {
+            state.emittedQuestions.add(prompt.toolCallId);
+            rememberSessionQuestion(state, prompt.toolCallId);
+            state.ctx.emit({ type: 'questions_asked', prompt });
+          }
         }
         break;
       }
@@ -306,13 +404,14 @@ export function handleAcpSessionUpdate(
         if (focus) state.ctx.emit({ type: 'status', status: 'running', detail: focus });
         break;
       }
+      if (handleEnterPlanMode(state, update, toolCallId, toolName, rawName)) break;
       if (handleExitPlanMode(state, update, toolCallId, toolName, rawName)) break;
       if (toolCallId && state.finishedTools.has(toolCallId)) break;
       const finish = (subagent: SubagentOrigin | undefined): void => {
         if (state.turnEpoch !== expectedEpoch) return;
         if (toolCallId && state.finishedTools.has(toolCallId)) return;
         const status = firstString(update.status);
-        if (!['completed', 'failed', 'finished'].includes(status)) {
+        if (!isTerminalToolStatus(status)) {
           const liveOutput = extractToolOutput(update);
           if (liveOutput) {
             state.ctx.emit({
@@ -372,6 +471,7 @@ export async function handleAcpPermissionRequest(
   const toolOptions = Array.isArray(params.options) ? params.options.map(object) : [];
   const toolName = firstString(tool.name, tool.kind, tool.title, 'tool');
   const toolCallId = firstString(tool.toolCallId);
+  const autoReview = extractAcpAutoReview(params._meta) ?? extractAcpAutoReview(tool._meta);
   let selected = '';
   try {
     if (options?.waitPrior) {
@@ -407,6 +507,7 @@ export async function handleAcpPermissionRequest(
             toolCall: tool,
             options: toolOptions,
             mode,
+            ...(autoReview ? { _autoReview: autoReview } : {}),
             ...(subagent ? { _subagent: subagent } : {}),
           },
         });

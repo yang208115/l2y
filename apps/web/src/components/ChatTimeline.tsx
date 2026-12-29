@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   planTranslationKey,
   type AgentKind,
@@ -21,6 +21,7 @@ import {
   resolveCopyableAnswerText,
   type ChatTimelineProps,
 } from './chat-timeline/helpers.js';
+import { buildPrimaryQuestionOwnerMap } from './chat-timeline/questionDedup.js';
 import { useTimelineScroll } from './chat-timeline/useTimelineScroll.js';
 
 export function ChatTimeline({
@@ -124,6 +125,12 @@ export function ChatTimeline({
     [onPreviewLocalFile],
   );
 
+  const questionOwners = useMemo(() => buildPrimaryQuestionOwnerMap(messages), [messages]);
+  const effectiveStreaming = useMemo(
+    () => (streaming ? questionOwners.forDraft(streaming) : null),
+    [streaming, questionOwners],
+  );
+
   const {
     timelineRef,
     sectionRefs,
@@ -138,7 +145,7 @@ export function ChatTimeline({
     jumpToTurn,
   } = useTimelineScroll({
     messages,
-    streaming,
+    streaming: effectiveStreaming,
     jumpToTurnRequest,
   });
 
@@ -171,7 +178,8 @@ export function ChatTimeline({
               }}
             >
               {turn.items.map(({ message: msg, flatIndex }) => {
-                const answered = msg.questions
+                const effectiveQuestions = questionOwners.forMessage(msg);
+                const answered = effectiveQuestions
                   ? messages.slice(flatIndex + 1).some((m) => m.senderType === 'user')
                   : false;
                 const replyTarget: AgentKind | undefined =
@@ -238,7 +246,7 @@ export function ChatTimeline({
                           reasoningDurationMs={msg.reasoningDurationMs}
                           toolCalls={msg.toolCalls}
                           content={msg.content}
-                          questions={msg.questions}
+                          questions={effectiveQuestions}
                           dark={dark}
                           workspacePath={workspacePath}
                           agent={replyTarget}
@@ -258,9 +266,9 @@ export function ChatTimeline({
                           onOpenTeamwork={onOpenTeamwork}
                           onPreviewLocalFile={onPreviewLocalFile}
                         />
-                        {msg.questions && (
+                        {effectiveQuestions && (
                           <QuestionCard
-                            prompt={msg.questions}
+                            prompt={effectiveQuestions}
                             answered={answered}
                             disabled={busy}
                             onSubmit={
@@ -280,10 +288,10 @@ export function ChatTimeline({
                   </article>
                 );
               })}
-              {streaming && turnIdx === turns.length - 1 && (
+              {effectiveStreaming && turnIdx === turns.length - 1 && (
                 <LiveAnswer
-                  key={streaming.taskId}
-                  draft={streaming}
+                  key={effectiveStreaming.taskId}
+                  draft={effectiveStreaming}
                   persona={persona}
                   dark={dark}
                   workspacePath={workspacePath}
@@ -293,7 +301,7 @@ export function ChatTimeline({
                   onInspectToolCall={(call) =>
                     setActiveToolCall({
                       toolCallId: call.toolCallId,
-                      taskId: streaming.taskId,
+                      taskId: effectiveStreaming.taskId,
                       fallback: call,
                     })
                   }
@@ -303,10 +311,10 @@ export function ChatTimeline({
               )}
             </section>
           ))}
-          {turns.length === 0 && streaming && (
+          {turns.length === 0 && effectiveStreaming && (
             <LiveAnswer
-              key={streaming.taskId}
-              draft={streaming}
+              key={effectiveStreaming.taskId}
+              draft={effectiveStreaming}
               persona={persona}
               dark={dark}
               workspacePath={workspacePath}
@@ -316,7 +324,7 @@ export function ChatTimeline({
               onInspectToolCall={(call) =>
                 setActiveToolCall({
                   toolCallId: call.toolCallId,
-                  taskId: streaming.taskId,
+                  taskId: effectiveStreaming.taskId,
                   fallback: call,
                 })
               }

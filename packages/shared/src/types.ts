@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type {
+  AcpAutoReviewSchema,
   AcpMessageRecordSchema,
   AddWorkspaceInputSchema,
   AgentEventSchema,
@@ -16,6 +17,7 @@ import type {
   AgyQuotaGroupSchema,
   AgyQuotaWindowSchema,
   AgyThoughtLevelOptionSchema,
+  AgyTierInfoSchema,
   AgyUsageSnapshotSchema,
   CodexCapabilitiesSchema,
   SlashCommandCategorySchema,
@@ -359,6 +361,8 @@ export type SlashCommandCategory = z.infer<typeof SlashCommandCategorySchema>;
 export type AgentSlashCommand = z.infer<typeof AgentSlashCommandSchema>;
 export type AgyThoughtLevelOption = z.infer<typeof AgyThoughtLevelOptionSchema>;
 export type AgyModelOption = z.infer<typeof AgyModelOptionSchema>;
+export type AgyTierInfo = z.infer<typeof AgyTierInfoSchema>;
+export type AcpAutoReview = z.infer<typeof AcpAutoReviewSchema>;
 export type AgyCapabilities = z.infer<typeof AgyCapabilitiesSchema>;
 export type AgyQuotaWindow = z.infer<typeof AgyQuotaWindowSchema>;
 export type AgyQuotaBucket = z.infer<typeof AgyQuotaBucketSchema>;

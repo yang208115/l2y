@@ -58,12 +58,26 @@ export const AgyModelOptionSchema = z.object({
   thoughtLevels: z.array(AgyThoughtLevelOptionSchema),
 });
 
+export const AgyTierInfoSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  upgradeUri: z.string().optional(),
+});
+
+export const AcpAutoReviewSchema = z.object({
+  decision: z.string().min(1),
+  mode: z.string().optional(),
+  triggerType: z.string().optional(),
+  triggerDetail: z.string().optional(),
+});
+
 export const AgyCapabilitiesSchema = z.object({
   available: z.boolean(),
   defaultModel: z.string().optional(),
   defaultThoughtLevel: z.string().optional(),
   selectedModel: z.string().optional(),
   selectedThoughtLevel: z.string().optional(),
+  tier: AgyTierInfoSchema.optional(),
   models: z.array(AgyModelOptionSchema),
   commands: z.array(AgentSlashCommandSchema).default([]),
   error: z.string().optional(),
@@ -164,6 +178,11 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('questions_asked'),
     prompt: AskQuestionPromptSchema,
+  }),
+  z.object({
+    type: z.literal('plan_entered'),
+    toolCallId: z.string().min(1),
+    reason: z.string(),
   }),
   z.object({
     type: z.literal('plan_exited'),
