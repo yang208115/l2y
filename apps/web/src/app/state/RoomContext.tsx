@@ -21,7 +21,12 @@ import type {
   TranslateMessageInput,
   Workspace,
 } from '@l2y/shared';
-import { listRoomShares, listRooms, listWorkspaces } from '../../api/client.js';
+import {
+  listRoomShares,
+  listRooms,
+  listWorkspaces,
+  subscribeCatalogEvents,
+} from '../../api/client.js';
 import {
   resolveChatRouteViewState,
   resolvePluginSourceRoomState,
@@ -292,6 +297,71 @@ export function RoomProvider({ children }: { children: ReactNode }) {
       loadSeqRef.current += 1;
     };
   }, [reloadRooms]);
+
+  const catalogHandlersRef = useRef({
+    upsertRoomState,
+    replaceRoom,
+    removeRoomState,
+    upsertWorkspaceState,
+    removeWorkspaceState,
+    syncTracker,
+    nav,
+    reloadRooms,
+  });
+  catalogHandlersRef.current = {
+    upsertRoomState,
+    replaceRoom,
+    removeRoomState,
+    upsertWorkspaceState,
+    removeWorkspaceState,
+    syncTracker,
+    nav,
+    reloadRooms,
+  };
+
+  useEffect(() => {
+    const unsubscribe = subscribeCatalogEvents(
+      (event) => {
+        const h = catalogHandlersRef.current;
+        switch (event.type) {
+          case 'room_created':
+            h.upsertRoomState(event.room);
+            break;
+          case 'room_updated':
+            if (h.syncTracker.isRoomDeleted(event.room.id)) return;
+            if (roomsRef.current.some((r) => r.id === event.room.id)) {
+              h.replaceRoom(event.room);
+            } else {
+              h.upsertRoomState(event.room);
+            }
+            break;
+          case 'room_deleted':
+            h.removeRoomState(event.roomId);
+            h.nav.markRoomDeleted(event.roomId);
+            break;
+          case 'workspace_upserted':
+            h.upsertWorkspaceState(event.workspace);
+            break;
+          case 'workspace_deleted':
+            h.removeWorkspaceState(event.path);
+            break;
+          default:
+            break;
+        }
+      },
+      () => {
+        void catalogHandlersRef.current.reloadRooms();
+      },
+    );
+    const onOnline = () => {
+      void catalogHandlersRef.current.reloadRooms();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
 
   const room = routeRoomId ? rooms.find((r) => r.id === routeRoomId) : undefined;
   const pluginContextRoom = pluginRoomId ? rooms.find((r) => r.id === pluginRoomId) : undefined;

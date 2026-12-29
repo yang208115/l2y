@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { AddWorkspaceInputSchema } from '@l2y/shared';
+import type { RoomEventBus } from '../core/events.js';
 import type { Repositories } from '../db/repos.js';
 
 /**
@@ -21,7 +22,7 @@ export function resolveWorkspacePath(raw: string): string {
 /**
  * Creates HTTP routes for managing persisted local workspaces.
  */
-export function createWorkspaceRoutes(repos: Repositories): Hono {
+export function createWorkspaceRoutes(repos: Repositories, bus?: RoomEventBus): Hono {
   const app = new Hono();
 
   app.get('/', (c) => {
@@ -36,6 +37,7 @@ export function createWorkspaceRoutes(repos: Repositories): Hono {
       return c.json({ error: `Workspace directory does not exist: ${resolved}` }, 400);
     }
     const workspace = repos.workspaces.upsert(resolved);
+    bus?.emitCatalog({ type: 'workspace_upserted', workspace });
     return c.json({ workspace }, 201);
   });
 
@@ -63,6 +65,7 @@ export function createWorkspaceRoutes(repos: Repositories): Hono {
     if (!deleted) {
       return c.json({ error: 'Workspace not found' }, 404);
     }
+    bus?.emitCatalog({ type: 'workspace_deleted', path: resolved });
     return c.json({ ok: true });
   });
 

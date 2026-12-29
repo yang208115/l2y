@@ -3,6 +3,7 @@ import type {
   Artifact,
   AskBtwInput,
   BtwState,
+  CatalogStreamEvent,
   ChatMessage,
   CreateRoomInput,
   EditMessageInput,
@@ -356,6 +357,57 @@ export function subscribeRoomEvents(
   }
   let source = connect();
   return () => {
+    clearTimeout(retry);
+    source.onerror = null;
+    source.close();
+  };
+}
+
+export function subscribeCatalogEvents(
+  onEvent: (event: CatalogStreamEvent) => void,
+  onReconnect?: () => void,
+  onError?: (err: Event) => void,
+): () => void {
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let attempts = 0;
+  let hasOpened = false;
+  let disposed = false;
+
+  function connect(): EventSource {
+    const stream = new EventSource('/api/rooms/events');
+    stream.onopen = () => {
+      attempts = 0;
+      if (hasOpened) {
+        onReconnect?.();
+      } else {
+        hasOpened = true;
+      }
+    };
+    stream.addEventListener('catalog_event', (raw) => {
+      try {
+        const parsed = JSON.parse((raw as MessageEvent).data) as CatalogStreamEvent;
+        onEvent(parsed);
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    });
+    stream.onerror = (event) => {
+      if (disposed) return;
+      if (stream.readyState === EventSource.CLOSED && attempts++ < 20) {
+        retry = setTimeout(() => {
+          if (!disposed) {
+            source = connect();
+          }
+        }, 2000);
+      }
+      onError?.(event);
+    };
+    return stream;
+  }
+
+  let source = connect();
+  return () => {
+    disposed = true;
     clearTimeout(retry);
     source.onerror = null;
     source.close();

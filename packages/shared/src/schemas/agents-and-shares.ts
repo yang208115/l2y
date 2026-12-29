@@ -4,6 +4,7 @@ import {
   RoomSchema,
   SettingValueSourceSchema,
   TaskStatusSchema,
+  WorkspaceSchema,
 } from './common.js';
 import {
   SubagentOriginSchema,
@@ -352,6 +353,33 @@ export const RoomStreamEventSchema = z.discriminatedUnion('type', [
     type: z.literal('teamwork_updated'),
     roomId: z.string(),
     snapshot: TeamworkSnapshotSchema,
+  }),
+]);
+
+export const CatalogStreamEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('connected'),
+    timestamp: z.number().int(),
+  }),
+  z.object({
+    type: z.literal('room_created'),
+    room: RoomSchema,
+  }),
+  z.object({
+    type: z.literal('room_updated'),
+    room: RoomSchema,
+  }),
+  z.object({
+    type: z.literal('room_deleted'),
+    roomId: z.string(),
+  }),
+  z.object({
+    type: z.literal('workspace_upserted'),
+    workspace: WorkspaceSchema,
+  }),
+  z.object({
+    type: z.literal('workspace_deleted'),
+    path: z.string(),
   }),
 ]);
 

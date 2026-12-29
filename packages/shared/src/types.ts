@@ -150,6 +150,7 @@ import type {
   RoomShareSchema,
   RoomShareStatusSchema,
   RoomStreamEventSchema,
+  CatalogStreamEventSchema,
   CreateRoomShareInputSchema,
   UpdateRoomShareInputSchema,
   ShareSettingsStatusSchema,
@@ -382,6 +383,7 @@ export type BtwTurn = z.infer<typeof BtwTurnSchema>;
 export type BtwState = z.infer<typeof BtwStateSchema>;
 export type AskBtwInput = z.infer<typeof AskBtwInputSchema>;
 export type RoomStreamEvent = z.infer<typeof RoomStreamEventSchema>;
+export type CatalogStreamEvent = z.infer<typeof CatalogStreamEventSchema>;
 
 export type ProfileAtomCategory = z.infer<typeof ProfileAtomCategorySchema>;
 export type ProfileCapsule = z.infer<typeof ProfileCapsuleSchema>;

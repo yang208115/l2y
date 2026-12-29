@@ -361,7 +361,7 @@ app.route(
     dataDir: config.dataDir,
   }),
 );
-app.route('/api/workspaces', createWorkspaceRoutes(repos));
+app.route('/api/workspaces', createWorkspaceRoutes(repos, bus));
 app.route('/api/context', createContextRoutes(contextAnalysis));
 app.route('/s', createPublicShareRoutes(shareService));
 app.route('/api/rooms', createRoomShareRoutes(repos, bus, shareService));

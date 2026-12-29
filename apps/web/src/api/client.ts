@@ -46,6 +46,7 @@ export {
   getTeamworkFile,
   stopRoomTeamworkSession,
   subscribeRoomEvents,
+  subscribeCatalogEvents,
 } from './rooms.js';
 
 export {

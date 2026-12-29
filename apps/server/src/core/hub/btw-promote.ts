@@ -211,5 +211,6 @@ export function promoteBtwOp(hub: HubContext, roomId: string, threadId: string):
     throw error;
   }
   dismissBtwOp(hub, roomId, threadId);
+  hub.bus.emitCatalog({ type: 'room_created', room: newRoom });
   return newRoom;
 }

@@ -116,7 +116,64 @@ export function createRoomRoutes(
       fallbackPersonaId,
       fallbackApprovalMode,
     );
+    bus.emitCatalog({ type: 'room_created', room: created });
     return c.json({ room: created }, 201);
+  });
+
+  app.get('/events', (c) => {
+    return streamSSE(c, async (stream) => {
+      let closed = stream.aborted;
+      let heartbeat: NodeJS.Timeout | undefined;
+      let unsubscribe: (() => void) | undefined;
+      let resolveDone: (() => void) | undefined;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      const cleanup = (): void => {
+        if (closed) {
+          resolveDone?.();
+          return;
+        }
+        closed = true;
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = undefined;
+        }
+        unsubscribe?.();
+        unsubscribe = undefined;
+        resolveDone?.();
+      };
+
+      // Register abort listener before any write/await so client disconnects clean up deterministically.
+      stream.onAbort(cleanup);
+
+      const sendEvent = (eventName: string, payload: unknown): void => {
+        if (closed || stream.aborted) return;
+        void stream
+          .writeSSE({
+            event: eventName,
+            data: JSON.stringify(payload),
+          })
+          .catch(cleanup);
+      };
+
+      sendEvent('catalog_event', {
+        type: 'connected',
+        timestamp: Date.now(),
+      });
+
+      unsubscribe = bus.subscribeCatalog((event) => {
+        sendEvent('catalog_event', event);
+      });
+
+      heartbeat = setInterval(() => {
+        if (closed || stream.aborted) return;
+        void stream.writeSSE({ event: 'ping', data: '{}' }).catch(cleanup);
+      }, 20000);
+      heartbeat.unref?.();
+
+      await done;
+    });
   });
 
   app.get('/:id', (c) => {
@@ -171,6 +228,7 @@ export function createRoomRoutes(
     }
     const deleted = repos.rooms.delete(roomId);
     if (!deleted) return c.json({ error: 'Room not found' }, 404);
+    bus.emitCatalog({ type: 'room_deleted', roomId });
     hub.dismissBtw(roomId);
     hub.clearRoomExternalWakes(roomId);
     analyzer.clearRoomSnapshot(roomId);
