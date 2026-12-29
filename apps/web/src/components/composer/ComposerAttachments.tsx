@@ -16,9 +16,9 @@ export function ComposerWelcomeHero({
   onBind: () => void;
 }) {
   return (
-    <div className="relative z-[1] mb-0 flex items-end justify-between gap-5 px-1.5 max-[640px]:flex-col-reverse max-[640px]:items-center max-[640px]:gap-2.5 max-[640px]:px-0">
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 pb-6 text-left max-[640px]:items-center max-[640px]:pb-[18px] max-[640px]:text-center">
-        <h1 className="m-0 text-[clamp(24px,2.8vw,32px)] font-[650] leading-[1.18] tracking-[-0.028em] text-ink-primary">
+    <div className="relative z-[1] mb-0 flex items-end justify-between gap-5 px-1.5 max-[640px]:flex-col-reverse max-[640px]:items-center max-[640px]:gap-1.5 max-[640px]:px-0">
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 pb-6 text-left max-[640px]:items-center max-[640px]:gap-1.5 max-[640px]:pb-3.5 max-[640px]:text-center">
+        <h1 className="m-0 text-[clamp(21px,2.8vw,32px)] font-[650] leading-[1.18] tracking-[-0.028em] text-ink-primary">
           {bound ? '工作区已就绪' : '今天想聊点什么？'}
         </h1>
         <p className="m-0 text-[13.5px] leading-[1.5] text-ink-secondary">
@@ -48,7 +48,7 @@ export function ComposerWelcomeHero({
         </div>
       </div>
       <div
-        className="pointer-events-none relative -mb-4 mr-[clamp(2px,1.5%,16px)] aspect-[640/720] w-[clamp(168px,28%,218px)] shrink-0 select-none before:absolute before:inset-[10%_-12%_4%_-12%] before:z-0 before:rounded-full before:blur-[8px] before:content-[''] before:[background:light-dark(radial-gradient(ellipse_68%_62%_at_52%_54%,rgba(214,185,142,0.24)_0%,rgba(142,199,232,0.13)_48%,transparent_74%),radial-gradient(ellipse_68%_62%_at_52%_52%,rgba(142,199,232,0.17)_0%,rgba(212,155,106,0.11)_46%,transparent_74%))] max-[640px]:-mb-1.5 max-[640px]:mr-0 max-[640px]:w-[156px]"
+        className="pointer-events-none relative -mb-4 mr-[clamp(2px,1.5%,16px)] aspect-[640/720] w-[clamp(168px,28%,218px)] shrink-0 select-none before:absolute before:inset-[10%_-12%_4%_-12%] before:z-0 before:rounded-full before:blur-[8px] before:content-[''] before:[background:light-dark(radial-gradient(ellipse_68%_62%_at_52%_54%,rgba(214,185,142,0.24)_0%,rgba(142,199,232,0.13)_48%,transparent_74%),radial-gradient(ellipse_68%_62%_at_52%_52%,rgba(142,199,232,0.17)_0%,rgba(212,155,106,0.11)_46%,transparent_74%))] max-[640px]:-mb-1 max-[640px]:mr-0 max-[640px]:w-[128px]"
         aria-hidden="true"
       >
         <img

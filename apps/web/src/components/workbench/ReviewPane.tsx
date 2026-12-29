@@ -124,12 +124,18 @@ export function ReviewPane({
   onOpenFile,
 }: Props) {
   const [scope, setScope] = useState<GitDiffScope>('all');
-  const [viewMode, setViewMode] = useState<'split' | 'unified'>('split');
+  const [viewMode, setViewMode] = useState<'split' | 'unified'>(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches
+      ? 'unified'
+      : 'split',
+  );
   const [data, setData] = useState<WorkbenchGitDiffResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
-  const [showFileRail, setShowFileRail] = useState(true);
+  const [showFileRail, setShowFileRail] = useState(
+    () => typeof window === 'undefined' || !window.matchMedia('(max-width: 640px)').matches,
+  );
   const [activePath, setActivePath] = useState<string>('');
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
 
@@ -169,6 +175,9 @@ export function ReviewPane({
     setCollapsedFiles((prev) => (prev[filePath] ? { ...prev, [filePath]: false } : prev));
     const el = cardRefs.current[filePath];
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (window.matchMedia('(max-width: 640px)').matches) {
+      setShowFileRail(false);
+    }
   }
 
   if (!workspacePath.trim()) {
@@ -329,7 +338,7 @@ export function ReviewPane({
           </p>
         </div>
       ) : (
-        <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-6 [scrollbar-gutter:stable]">
             {data?.files.map((file) => (
               <DiffFileCard
@@ -349,10 +358,17 @@ export function ReviewPane({
           </div>
 
           {showFileRail && data && data.files.length > 0 && (
-            <aside
-              className="flex min-h-0 w-[214px] shrink-0 flex-col border-s border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_35%,var(--wb-bg))] @max-[500px]/workbench:w-[172px]"
-              aria-label="Changed files"
-            >
+            <>
+              <button
+                type="button"
+                aria-label="关闭变更文件列表"
+                className="hidden @max-[600px]/workbench:absolute @max-[600px]/workbench:inset-0 @max-[600px]/workbench:z-10 @max-[600px]/workbench:block @max-[600px]/workbench:rounded-none @max-[600px]/workbench:bg-black/35"
+                onClick={() => setShowFileRail(false)}
+              />
+              <aside
+                className="flex min-h-0 w-[214px] shrink-0 flex-col border-s border-[var(--wb-border)] bg-[color-mix(in_srgb,var(--wb-surface)_35%,var(--wb-bg))] @max-[600px]/workbench:absolute @max-[600px]/workbench:inset-y-0 @max-[600px]/workbench:end-0 @max-[600px]/workbench:z-20 @max-[600px]/workbench:w-[min(244px,80%)] @max-[600px]/workbench:bg-[var(--wb-surface)] @max-[600px]/workbench:shadow-2xl"
+                aria-label="Changed files"
+              >
               <div className="px-3 pt-2.5 pb-1.5 text-[11.5px] font-semibold text-[var(--wb-muted)]">
                 Changed Files ({data.files.length})
               </div>
@@ -390,7 +406,8 @@ export function ReviewPane({
                   );
                 })}
               </div>
-            </aside>
+              </aside>
+            </>
           )}
         </div>
       )}

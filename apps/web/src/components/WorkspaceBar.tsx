@@ -15,6 +15,7 @@ import {
   PanelLeftOpen,
   PanelRight,
   Pencil,
+  Plus,
   Share2,
   SlidersHorizontal,
   Sparkles,
@@ -42,6 +43,7 @@ interface Props {
   onOpenUtilityAiSettings?: () => void;
   onOpenCollaborators: () => void;
   onOpenSessionSettings: () => void;
+  onNewChat?: () => void;
   onOpenShare?: () => void;
   hasActiveShare?: boolean;
   teamwork?: TeamworkSnapshot | null;
@@ -66,6 +68,7 @@ export function WorkspaceBar({
   onOpenUtilityAiSettings,
   onOpenCollaborators,
   onOpenSessionSettings,
+  onNewChat,
   onOpenShare,
   hasActiveShare = false,
   teamwork = null,
@@ -106,7 +109,7 @@ export function WorkspaceBar({
   }
 
   return (
-    <header className="flex h-[58px] min-w-0 shrink-0 items-center gap-[10px] overflow-clip bg-canvas/92 px-6 backdrop-blur-[8px] @max-[960px]/chatcol:gap-1.5 @max-[960px]/chatcol:px-[14px] max-[780px]:gap-1.5 max-[780px]:px-3">
+    <header className="flex min-h-[58px] min-w-0 shrink-0 items-center gap-[10px] overflow-clip bg-canvas/92 px-6 pt-[env(safe-area-inset-top)] backdrop-blur-[8px] @max-[960px]/chatcol:gap-1.5 @max-[960px]/chatcol:px-[14px] max-[780px]:min-h-[48px] max-[780px]:gap-1 max-[780px]:px-2.5 max-[640px]:min-h-[44px]">
       {collapsed && (
         <button
           type="button"
@@ -122,7 +125,7 @@ export function WorkspaceBar({
       {editing && room ? (
         <input
           ref={inputRef}
-          className="h-8 w-[min(320px,44vw)] rounded-[8px] border border-brand bg-surface px-[10px] text-[14px] font-semibold text-ink-primary outline-none"
+          className="h-8 w-[min(320px,44vw)] rounded-[8px] border border-brand bg-surface px-[10px] text-[14px] font-semibold text-ink-primary outline-none max-[780px]:min-w-0 max-[780px]:flex-1 max-[780px]:text-[16px]"
           aria-label="会话标题"
           maxLength={120}
           value={draft}
@@ -140,10 +143,10 @@ export function WorkspaceBar({
           }}
         />
       ) : (
-        <div className="flex min-w-16 max-w-[360px] flex-[0_1_auto] items-center gap-1">
+        <div className="flex min-w-12 max-w-[360px] flex-[0_1_auto] items-center gap-0.5 @max-[640px]/chatcol:flex-1 max-[780px]:max-w-none max-[780px]:flex-1">
           <button
             type="button"
-            className="group/title h-8 min-w-0 max-w-full justify-start rounded-[8px] px-[9px] text-[14px] font-semibold whitespace-nowrap text-ink-primary hover:not-disabled:bg-subtle"
+            className="group/title h-8 min-w-0 max-w-full justify-start rounded-[8px] px-[9px] text-[14px] font-semibold whitespace-nowrap text-ink-primary hover:not-disabled:bg-subtle @max-[540px]/chatcol:px-1.5"
             disabled={!room || saving}
             title={room ? '重命名会话' : path ? '新会话' : '新对话'}
             onClick={() => {
@@ -156,14 +159,17 @@ export function WorkspaceBar({
             {room && (
               <Pencil
                 size={12}
-                className="text-ink-muted opacity-0 transition-opacity duration-[140ms] ease-out group-hover/title:opacity-100 group-focus-visible/title:opacity-100"
+                className="text-ink-muted opacity-0 transition-opacity duration-[140ms] ease-out group-hover/title:opacity-100 group-focus-visible/title:opacity-100 @max-[640px]/chatcol:hidden [@media(hover:none)]:hidden"
               />
             )}
           </button>
           {room && onGenerateTitle && (utilityAiConfigured || generatingTitle || manualGeneratingTitle) && (
             <button
               type="button"
-              className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] text-ink-muted transition-[background-color,color] duration-[140ms] ease-out hover:not-disabled:bg-subtle hover:not-disabled:text-brand-ink disabled:cursor-wait disabled:opacity-70"
+              className={cn(
+                'inline-flex size-[26px] shrink-0 items-center justify-center rounded-[7px] text-ink-muted transition-[background-color,color] duration-[140ms] ease-out hover:not-disabled:bg-subtle hover:not-disabled:text-brand-ink disabled:cursor-wait disabled:opacity-70',
+                !(generatingTitle || manualGeneratingTitle) && '@max-[560px]/chatcol:hidden max-[640px]:hidden',
+              )}
               disabled={generatingTitle || manualGeneratingTitle}
               title={generatingTitle || manualGeneratingTitle ? '正在结合上下文生成会话标题...' : '使用辅助 AI 结合上下文生成会话标题'}
               aria-label="生成会话标题"
@@ -189,6 +195,7 @@ export function WorkspaceBar({
         type="button"
         className={cn(
           'h-[30px] min-w-8 max-w-[280px] flex-[0_1_auto] rounded-[8px] border px-[11px] text-[12.5px] font-[550] whitespace-nowrap @max-[960px]/chatcol:max-w-[150px] @max-[680px]/chatcol:max-w-[112px] @max-[540px]/chatcol:px-2',
+          room && '@max-[480px]/chatcol:hidden',
           path
             ? 'border-[color-mix(in_srgb,var(--accent)_22%,transparent)] bg-brand-soft font-mono text-brand-ink hover:bg-[color-mix(in_srgb,var(--accent)_16%,var(--bg-surface))]'
             : 'border-transparent bg-subtle text-ink-secondary hover:border-border-strong hover:bg-brand-soft hover:text-brand-ink',
@@ -212,7 +219,7 @@ export function WorkspaceBar({
       {path && (
         <button
           type="button"
-          className="h-[30px] shrink-0 gap-[6px] rounded-[8px] bg-subtle px-[10px] text-[12px] whitespace-nowrap text-ink-secondary hover:bg-hover hover:text-ink-primary"
+          className="h-[30px] shrink-0 gap-[6px] rounded-[8px] bg-subtle px-[10px] text-[12px] whitespace-nowrap text-ink-secondary hover:bg-hover hover:text-ink-primary @max-[480px]/chatcol:hidden"
           title="查看协作者状态"
           onClick={onOpenCollaborators}
         >
@@ -231,6 +238,18 @@ export function WorkspaceBar({
         </button>
       )}
 
+      {onNewChat && (
+        <button
+          type="button"
+          className="hidden size-8 shrink-0 rounded-[8px] border border-border bg-surface p-0 text-ink-secondary hover:border-border-strong hover:text-ink-primary max-[780px]:inline-flex"
+          title={path ? '在当前工作区新建会话' : '新建对话'}
+          aria-label="新建会话"
+          onClick={onNewChat}
+        >
+          <Plus size={16} />
+        </button>
+      )}
+
       {path && (
         <ApprovalModeMenu
           mode={approvalMode}
@@ -240,11 +259,11 @@ export function WorkspaceBar({
         />
       )}
 
-      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-2 @max-[640px]/chatcol:gap-1 max-[780px]:ml-0 max-[780px]:gap-1">
         {onOpenTeamwork && teamwork && (teamwork.hasTeamwork || teamwork.keepAlive.state === 'background_teamwork') && (
           <button
             type="button"
-            className="inline-flex h-7 cursor-pointer items-center gap-[5px] rounded-full border border-[color-mix(in_srgb,var(--accent)_30%,var(--border-subtle))] bg-brand/10 px-[9px] text-[12px] font-[550] whitespace-nowrap text-brand-ink hover:bg-brand/16"
+            className="inline-flex h-7 cursor-pointer items-center gap-[5px] rounded-full border border-[color-mix(in_srgb,var(--accent)_30%,var(--border-subtle))] bg-brand/10 px-[9px] text-[12px] font-[550] whitespace-nowrap text-brand-ink hover:bg-brand/16 @max-[560px]/chatcol:px-2"
             title="打开 Teamwork 子智能体交流与拓扑面板"
             onClick={onOpenTeamwork}
           >
@@ -259,7 +278,8 @@ export function WorkspaceBar({
             />
             <Users size={13.5} aria-hidden="true" />
             <span>
-              Teamwork {teamwork.aliveSubagentCount}/{Math.max(0, teamwork.agents.length - 1)}
+              <span className="@max-[560px]/chatcol:hidden">Teamwork </span>
+              {teamwork.aliveSubagentCount}/{Math.max(0, teamwork.agents.length - 1)}
             </span>
           </button>
         )}
@@ -268,7 +288,7 @@ export function WorkspaceBar({
           <button
             type="button"
             className={cn(
-              'h-8 shrink-0 rounded-[8px] border bg-surface px-[11px] text-[12.5px] font-[550] whitespace-nowrap hover:border-border-strong hover:text-ink-primary @max-[960px]/chatcol:px-[9px]',
+              'h-8 shrink-0 rounded-[8px] border bg-surface px-[11px] text-[12.5px] font-[550] whitespace-nowrap hover:border-border-strong hover:text-ink-primary @max-[960px]/chatcol:size-8 @max-[960px]/chatcol:px-0 max-[780px]:hidden',
               hasActiveShare
                 ? 'border-[color-mix(in_srgb,var(--accent)_30%,var(--border-subtle))] text-brand-ink'
                 : 'border-border text-ink-secondary',
@@ -284,7 +304,7 @@ export function WorkspaceBar({
 
         <button
           type="button"
-          className="h-8 shrink-0 rounded-[8px] border border-border bg-surface px-[11px] text-[12.5px] font-[550] whitespace-nowrap text-ink-secondary hover:border-border-strong hover:text-ink-primary @max-[960px]/chatcol:px-[9px]"
+          className="h-8 shrink-0 rounded-[8px] border border-border bg-surface px-[11px] text-[12.5px] font-[550] whitespace-nowrap text-ink-secondary hover:border-border-strong hover:text-ink-primary @max-[960px]/chatcol:size-8 @max-[960px]/chatcol:px-0"
           title="会话设置（外部会话 ID 与 Token 统计）"
           aria-label="会话设置"
           onClick={onOpenSessionSettings}
@@ -509,7 +529,7 @@ export function WorkspaceModal({
                 <button
                   key={dir.path}
                   type="button"
-                  className="w-full justify-start rounded-[8px] px-2 py-[6px] text-left text-[12.5px] text-ink-primary hover:bg-subtle data-[selected=true]:bg-brand-soft data-[selected=true]:text-brand-ink"
+                  className="w-full justify-start rounded-[8px] px-2 py-[6px] text-left text-[12.5px] text-ink-primary hover:bg-subtle data-[selected=true]:bg-brand-soft data-[selected=true]:text-brand-ink [@media(pointer:coarse)]:py-2"
                   data-selected={path.trim() === dir.path}
                   disabled={loadingDirs}
                   onClick={() => void browseTo(dir.path, showHidden, true)}

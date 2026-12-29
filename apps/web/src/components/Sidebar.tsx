@@ -118,7 +118,7 @@ function CollapsibleSessionList({
               to="/chat/$roomId"
               params={{ roomId: room.id }}
               aria-current={isCurrent ? 'page' : undefined}
-              className="flex min-w-0 flex-1 flex-col items-stretch justify-center gap-0.5 rounded-[9px] py-2 pr-[10px] pl-3 text-left text-inherit no-underline transition-[background-color,color,border-color,box-shadow] duration-[140ms] ease-out"
+              className="flex min-w-0 flex-1 flex-col items-stretch justify-center gap-0.5 rounded-[9px] py-2 pr-[10px] pl-3 text-left text-inherit no-underline transition-[background-color,color,border-color,box-shadow] duration-[140ms] ease-out [@media(pointer:coarse)]:py-2.5"
               title={room.title}
               onClick={(event) => {
                 if (isUnmodifiedPrimaryClick(event)) {
@@ -284,7 +284,7 @@ export function Sidebar(props: Props) {
 
   return (
     <aside
-      className="flex w-[274px] shrink-0 flex-col border-r border-border bg-rail px-[14px] pt-4 pb-[14px] max-[780px]:fixed max-[780px]:inset-y-0 max-[780px]:left-0 max-[780px]:z-20 max-[780px]:max-w-[85vw] max-[780px]:shadow-l2y-dialog"
+      className="flex w-[274px] shrink-0 flex-col overscroll-contain border-r border-border bg-rail px-[14px] pt-4 pb-[14px] max-[780px]:fixed max-[780px]:inset-y-0 max-[780px]:left-0 max-[780px]:z-[45] max-[780px]:w-[min(288px,86vw)] max-[780px]:max-w-[86vw] max-[780px]:pt-[max(14px,env(safe-area-inset-top))] max-[780px]:pb-[max(14px,env(safe-area-inset-bottom))] max-[780px]:pl-[max(14px,env(safe-area-inset-left))] max-[780px]:shadow-l2y-dialog"
       aria-label="会话导航"
     >
       <header className="flex items-center gap-[10px] px-[6px] pt-1 pb-[14px]">
@@ -308,7 +308,10 @@ export function Sidebar(props: Props) {
             props.isDraft &&
               'border-[color-mix(in_srgb,var(--accent)_45%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-soft)_50%,var(--bg-surface))]',
           )}
-          onClick={() => props.onNewChat(activeWorkspacePath)}
+          onClick={() => {
+            props.onNewChat(activeWorkspacePath);
+            props.onNavigateComplete();
+          }}
         >
           <Plus size={16} />
           <span>新对话</span>
@@ -318,7 +321,10 @@ export function Sidebar(props: Props) {
           className="h-9 shrink-0 gap-[5px] rounded-[10px] border border-border bg-surface px-[10px] text-[12.5px] font-[550] text-ink-secondary hover:not-disabled:border-border-strong hover:not-disabled:text-brand-ink"
           title="添加本地工作区"
           aria-label="添加本地工作区"
-          onClick={props.onAddWorkspace}
+          onClick={() => {
+            props.onAddWorkspace();
+            props.onNavigateComplete();
+          }}
         >
           <FolderPlus size={15} />
           <span>工作区</span>
@@ -366,7 +372,7 @@ export function Sidebar(props: Props) {
           />
           <input
             type="search"
-            className="h-8 w-full rounded-[8px] border border-border bg-surface/75 pr-7 pl-[30px] text-[12.5px] text-ink-primary placeholder:text-ink-muted focus:border-brand focus:bg-surface focus:outline-none"
+            className="h-8 w-full rounded-[8px] border border-border bg-surface/75 pr-7 pl-[30px] text-[12.5px] text-ink-primary placeholder:text-ink-muted focus:border-brand focus:bg-surface focus:outline-none max-[780px]:h-9 max-[780px]:text-[16px]"
             aria-label="搜索会话或工作区"
             placeholder="搜索会话或工作区..."
             value={query}
@@ -435,7 +441,10 @@ export function Sidebar(props: Props) {
             <button
               type="button"
               className="h-[34px] w-full justify-start rounded-[8px] border border-dashed border-border-strong bg-transparent px-[10px] text-[12px] font-medium text-ink-muted hover:border-brand hover:bg-[color-mix(in_srgb,var(--accent-soft)_35%,transparent)] hover:text-brand-ink"
-              onClick={props.onAddWorkspace}
+              onClick={() => {
+                props.onAddWorkspace();
+                props.onNavigateComplete();
+              }}
             >
               <FolderPlus size={14} />
               <span>添加本地工作区</span>
@@ -478,17 +487,20 @@ export function Sidebar(props: Props) {
                   <div className="flex shrink-0 items-center gap-[1px]">
                     <button
                       type="button"
-                      className="size-6 rounded-[6px] text-ink-muted opacity-[0.72] group-hover/wsrow:opacity-100 group-focus-within/wsrow:opacity-100 hover:bg-[color-mix(in_srgb,var(--bg-surface)_80%,var(--bg-hover))] hover:text-ink-primary"
+                      className="size-6 rounded-[6px] text-ink-muted opacity-[0.72] group-hover/wsrow:opacity-100 group-focus-within/wsrow:opacity-100 hover:bg-[color-mix(in_srgb,var(--bg-surface)_80%,var(--bg-hover))] hover:text-ink-primary [@media(pointer:coarse)]:size-7 [@media(pointer:coarse)]:opacity-100"
                       title={`在 ${group.label} 中新建会话`}
                       aria-label={`在 ${group.label} 中新建会话`}
-                      onClick={() => props.onNewChat(group.path)}
+                      onClick={() => {
+                        props.onNewChat(group.path);
+                        props.onNavigateComplete();
+                      }}
                     >
                       <Plus size={13} />
                     </button>
                     {group.totalRooms === 0 && (
                       <button
                         type="button"
-                        className="size-6 rounded-[6px] text-ink-muted opacity-[0.72] group-hover/wsrow:opacity-100 group-focus-within/wsrow:opacity-100 hover:bg-danger-soft hover:text-danger"
+                        className="size-6 rounded-[6px] text-ink-muted opacity-[0.72] group-hover/wsrow:opacity-100 group-focus-within/wsrow:opacity-100 hover:bg-danger-soft hover:text-danger [@media(pointer:coarse)]:size-7 [@media(pointer:coarse)]:opacity-100"
                         title="移除空工作区"
                         aria-label={`移除空工作区 ${group.label}`}
                         onClick={() => props.onRemoveWorkspace(group.path)}
@@ -540,7 +552,10 @@ export function Sidebar(props: Props) {
                       <button
                         type="button"
                         className="w-full justify-start gap-[5px] rounded-[8px] px-[10px] py-[6px] text-left text-[12px] text-ink-muted hover:bg-hover hover:text-brand-ink"
-                        onClick={() => props.onNewChat(group.path)}
+                        onClick={() => {
+                          props.onNewChat(group.path);
+                          props.onNavigateComplete();
+                        }}
                       >
                         <Plus size={12} />
                         <span>在此工作区开始对话</span>
@@ -561,10 +576,13 @@ export function Sidebar(props: Props) {
             </span>
             <button
               type="button"
-              className="size-[22px] rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary"
+              className="size-[22px] rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink-primary [@media(pointer:coarse)]:size-7"
               title="新建独立对话"
               aria-label="新建独立对话"
-              onClick={() => props.onNewChat('')}
+              onClick={() => {
+                props.onNewChat('');
+                props.onNavigateComplete();
+              }}
             >
               <Plus size={13} />
             </button>
@@ -609,7 +627,10 @@ export function Sidebar(props: Props) {
         <button
           type="button"
           className="h-[34px] flex-1 justify-start px-[10px] text-[13px] font-[550] text-ink-secondary hover:bg-hover hover:text-ink-primary"
-          onClick={props.onSettings}
+          onClick={() => {
+            props.onSettings();
+            props.onNavigateComplete();
+          }}
         >
           <Settings size={15} />
           <span>设置</span>

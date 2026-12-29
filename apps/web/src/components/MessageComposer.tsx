@@ -95,6 +95,16 @@ export function MessageComposer({
   const [acDismissed, setAcDismissed] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
   const [acBelowCount, setAcBelowCount] = useState(0);
+  const [compactMobile, setCompactMobile] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 640px)');
+    const onChange = () => setCompactMobile(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const {
     fileInputRef,
@@ -247,10 +257,12 @@ export function MessageComposer({
     }
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
-  }, [content, empty]);
+  }, [content, empty, compactMobile]);
 
   useLayoutEffect(() => {
-    if (!busy) boxRef.current?.focus();
+    if (!busy && !window.matchMedia('(pointer: coarse)').matches) {
+      boxRef.current?.focus();
+    }
   }, [busy]);
 
   useEffect(() => {
@@ -358,8 +370,9 @@ export function MessageComposer({
   return (
     <div
       className={cn(
-        'shrink-0 px-7 pb-[18px] pt-2.5 max-[780px]:px-3.5 max-[780px]:pb-[max(env(safe-area-inset-bottom),14px)] max-[780px]:pt-2 @max-[680px]/chatcol:px-4 @max-[680px]/chatcol:pb-3.5 @max-[680px]/chatcol:pt-2',
-        empty && 'flex min-h-0 flex-1 overflow-y-auto pb-[8vh] pt-6',
+        'shrink-0 px-7 pb-[18px] pt-2.5 max-[780px]:px-2.5 max-[780px]:pb-[max(env(safe-area-inset-bottom),8px)] max-[780px]:pt-1 max-[640px]:px-2 max-[640px]:pb-[max(env(safe-area-inset-bottom),6px)] @max-[680px]/chatcol:px-3 @max-[680px]/chatcol:pb-2.5 @max-[680px]/chatcol:pt-1.5',
+        empty &&
+          'flex min-h-0 flex-1 overflow-y-auto pb-[8vh] pt-6 max-[780px]:pb-[max(env(safe-area-inset-bottom),16px)] max-[780px]:pt-3',
       )}
     >
       <div className={cn('mx-auto w-full max-w-[780px]', empty && 'my-auto')}>
@@ -387,7 +400,7 @@ export function MessageComposer({
 
         <form
           ref={formRef}
-          className="relative z-[2] rounded-[20px] border border-border bg-surface px-[17px] pb-3 pt-[15px] shadow-l2y-composer transition-[border-color,box-shadow] duration-[140ms] ease-[ease] focus-within:border-border-strong data-[dragging=true]:border-brand data-[dragging=true]:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--bg-surface))] data-[dragging=true]:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_18%,transparent)]"
+          className="relative z-[2] rounded-[20px] border border-border bg-surface px-[17px] pb-3 pt-[15px] shadow-l2y-composer transition-[border-color,box-shadow] duration-[140ms] ease-[ease] focus-within:border-border-strong data-[dragging=true]:border-brand data-[dragging=true]:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--bg-surface))] data-[dragging=true]:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent)_18%,transparent)] max-[640px]:rounded-[16px] max-[640px]:px-2.5 max-[640px]:pb-1.5 max-[640px]:pt-2"
           data-dragging={dragging ? 'true' : undefined}
           onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
@@ -445,22 +458,30 @@ export function MessageComposer({
             id={inputId}
             ref={boxRef}
             className={cn(
-              'block h-auto w-full resize-none border-0 bg-transparent text-[14.5px] leading-[1.58] text-ink-primary outline-none placeholder:text-ink-muted [field-sizing:content] [max-block-size:11lh] max-[780px]:text-[16px]',
-              empty ? '[min-block-size:3.4lh]' : '[min-block-size:2.6lh]',
+              'block h-auto w-full resize-none border-0 bg-transparent text-[14.5px] leading-[1.58] text-ink-primary outline-none placeholder:text-ink-muted [field-sizing:content] [max-block-size:11lh] max-[780px]:text-[16px] max-[640px]:leading-[1.45] max-[640px]:[max-block-size:7lh]',
+              empty
+                ? '[min-block-size:3.4lh] max-[640px]:[min-block-size:2.2lh]'
+                : '[min-block-size:2.6lh] max-[640px]:[min-block-size:1.45lh]',
             )}
-            rows={2}
+            rows={compactMobile && !empty ? 1 : 2}
             value={content}
             readOnly={busy}
             placeholder={
-              isRunning && onEnqueue
-                ? 'Agent 正在处理中，输入消息将在当前任务完成后自动发送...'
-                : bound
-                  ? activeAgent === 'codex'
-                    ? '给 @codex 发消息（支持 /指令、$技能 或 @智能体 快捷补全）...'
-                    : `给 @${activeAgent} 发消息（支持 /指令 或 @智能体 快捷补全）...`
-                  : enabledPluginAgents.length > 0
-                    ? '随便问点什么，输入 / 调用技能、@ 召唤插件智能体，支持 Ctrl+V 粘贴文件...'
-                    : '随便问点什么，输入 / 调用技能，支持 Ctrl+V 粘贴文件...'
+              compactMobile
+                ? isRunning && onEnqueue
+                  ? '输入消息排队发送...'
+                  : bound
+                    ? `发消息给 @${activeAgent}（/ 指令）`
+                    : '发消息（输入 / 调用技能）'
+                : isRunning && onEnqueue
+                  ? 'Agent 正在处理中，输入消息将在当前任务完成后自动发送...'
+                  : bound
+                    ? activeAgent === 'codex'
+                      ? '给 @codex 发消息（支持 /指令、$技能 或 @智能体 快捷补全）...'
+                      : `给 @${activeAgent} 发消息（支持 /指令 或 @智能体 快捷补全）...`
+                    : enabledPluginAgents.length > 0
+                      ? '随便问点什么，输入 / 调用技能、@ 召唤插件智能体，支持 Ctrl+V 粘贴文件...'
+                      : '随便问点什么，输入 / 调用技能，支持 Ctrl+V 粘贴文件...'
             }
             onPaste={handlePaste}
             onChange={(e) => {
@@ -506,7 +527,12 @@ export function MessageComposer({
               if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
                 e.preventDefault();
                 if (!busy) stash();
-              } else if (e.key === 'Enter' && !e.shiftKey && (!isRunning || onEnqueue || Boolean(btwSubmission))) {
+              } else if (
+                e.key === 'Enter' &&
+                !e.shiftKey &&
+                (!window.matchMedia('(pointer: coarse)').matches || e.ctrlKey || e.metaKey) &&
+                (!isRunning || onEnqueue || Boolean(btwSubmission))
+              ) {
                 e.preventDefault();
                 formRef.current?.requestSubmit();
               }
@@ -566,8 +592,18 @@ export function MessageComposer({
           />
         </form>
 
-        <div className="mt-[7px] flex flex-wrap items-center justify-between gap-2 px-1 text-[11.5px] text-ink-muted">
-          <span>
+        <div
+          className={cn(
+            'mt-[7px] flex flex-wrap items-center justify-between gap-2 px-1 text-[11.5px] text-ink-muted max-[640px]:mt-1',
+            !hint &&
+              !btwSubmission &&
+              !activeSlashInvocation &&
+              !builtInMention &&
+              !activePluginMention &&
+              'max-[640px]:hidden',
+          )}
+        >
+          <span className={cn(!hint && 'max-[640px]:hidden')}>
             {hint ||
               (isRunning && onEnqueue
                 ? 'Enter 加入排队（当前任务完成后自动发送），Shift+Enter 换行，输入 / 选技能、@ 选智能体'
@@ -594,7 +630,7 @@ export function MessageComposer({
               <button
                 type="button"
                 className={cn(
-                  'h-[22px] gap-1 rounded-[6px] border px-2 text-[11.5px] font-[550]',
+                  'h-[22px] gap-1 rounded-[6px] border px-2 text-[11.5px] font-[550] max-[640px]:hidden',
                   approvalMode === 'ai_guard'
                     ? 'border-[color-mix(in_srgb,var(--accent)_32%,transparent)] bg-brand-soft text-brand-ink hover:not-disabled:bg-[color-mix(in_srgb,var(--accent)_16%,var(--accent-soft))]'
                     : 'border-warn-border bg-warn-soft text-warn hover:not-disabled:bg-[color-mix(in_srgb,var(--warn)_18%,var(--warn-soft))]',

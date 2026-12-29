@@ -115,7 +115,11 @@ export function ArtifactsPane({
   const [importedPath, setImportedPath] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
-  const [diffViewMode, setDiffViewMode] = useState<'split' | 'unified'>('split');
+  const [diffViewMode, setDiffViewMode] = useState<'split' | 'unified'>(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches
+      ? 'unified'
+      : 'split',
+  );
   const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
   const fileCardRefs = useRef<Record<string, HTMLElement | null>>({});
 

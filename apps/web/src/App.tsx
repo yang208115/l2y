@@ -51,7 +51,7 @@ function AppSidebar() {
     <>
       <button
         type="button"
-        className="hidden max-[780px]:fixed max-[780px]:inset-0 max-[780px]:z-[15] max-[780px]:block max-[780px]:rounded-none max-[780px]:bg-[rgba(12,16,15,0.45)]"
+        className="hidden max-[780px]:fixed max-[780px]:inset-0 max-[780px]:z-[40] max-[780px]:block max-[780px]:rounded-none max-[780px]:bg-[rgba(12,16,15,0.45)] max-[780px]:backdrop-blur-[1.5px]"
         aria-label="关闭侧边栏"
         onClick={collapseSidebar}
       />
@@ -102,7 +102,7 @@ function AppErrorBanner() {
   return (
     <div
       role="alert"
-      className="flex items-center justify-between gap-3 border-b border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-danger-soft px-[22px] py-2 text-[13px] text-danger [overflow-wrap:anywhere]"
+      className="flex items-center justify-between gap-3 border-b border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-danger-soft px-[22px] py-2 text-[13px] text-danger [overflow-wrap:anywhere] max-[780px]:px-3.5"
     >
       <span>{error}</span>
       <div className="inline-flex shrink-0 items-center gap-2">

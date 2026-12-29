@@ -40,6 +40,7 @@ export function SessionView() {
     updateParticipants,
     changeApprovalMode,
     replaceRoom,
+    startDraft,
     send,
     generateCurrentRoomTitle,
     handleTranslateMessage,
@@ -208,6 +209,7 @@ export function SessionView() {
             onOpenUtilityAiSettings={() => openSettings('Utility AI')}
             onOpenCollaborators={() => openSettings('Collaborators')}
             onOpenSessionSettings={() => setSessionSettingsTarget('default')}
+            onNewChat={() => startDraft(workspacePath)}
             onOpenShare={openShareModal}
             hasActiveShare={hasActiveShare}
             teamwork={teamwork}
@@ -228,7 +230,7 @@ export function SessionView() {
           {!connected && loaded && (
             <div
               role="status"
-              className="flex items-center justify-between gap-3 border-b border-border bg-subtle px-[22px] py-2 text-[13px] [overflow-wrap:anywhere]"
+              className="flex items-center justify-between gap-3 border-b border-border bg-subtle px-[22px] py-2 text-[13px] [overflow-wrap:anywhere] max-[780px]:px-3.5"
             >
               <span>正在重新连接会话流...</span>
             </div>

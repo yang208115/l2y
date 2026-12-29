@@ -263,6 +263,7 @@ export function SessionSpeedPopover({
             type="button"
             className={cn(
               'inline-flex h-7 items-center gap-[5px] rounded-full border border-transparent bg-transparent px-2.5 text-[12px] font-[550] whitespace-nowrap tabular-nums text-ink-muted transition-[background-color,border-color,color] duration-150',
+              !triggerHasData && '@max-[540px]/chatcol:px-1.5',
               'hover:bg-subtle hover:text-ink-primary data-[open=true]:bg-subtle data-[open=true]:text-ink-primary',
               triggerHasData && [
                 'border-[light-dark(rgba(61,122,90,0.34),rgba(52,211,153,0.32))] bg-[light-dark(rgba(61,122,90,0.13),rgba(52,211,153,0.12))] text-[light-dark(#256442,#6ee7b7)]',
@@ -279,7 +280,13 @@ export function SessionSpeedPopover({
         }
       >
         <Gauge size={13.5} className="shrink-0" aria-hidden="true" />
-        <span className={cn('leading-none', triggerIsEstimate && 'opacity-85 motion-safe:animate-pulse')}>
+        <span
+          className={cn(
+            'leading-none',
+            triggerIsEstimate && 'opacity-85 motion-safe:animate-pulse',
+            !triggerHasData && '@max-[540px]/chatcol:hidden',
+          )}
+        >
           {triggerText}
         </span>
       </PopoverTrigger>

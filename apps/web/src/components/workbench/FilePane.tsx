@@ -41,7 +41,9 @@ export function FilePane({
   const [treeByDir, setTreeByDir] = useState<Record<string, WorkbenchTreeEntry[]>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
-  const [showTree, setShowTree] = useState(true);
+  const [showTree, setShowTree] = useState(
+    () => typeof window === 'undefined' || !window.matchMedia('(max-width: 640px)').matches,
+  );
 
   const [openTabs, setOpenTabs] = useState<OpenFileTabState[]>([]);
   const [activePath, setActivePath] = useState<string>('');
@@ -288,6 +290,8 @@ export function FilePane({
           entries.find((e) => e.kind === 'file');
         if (preferred) {
           void openFile(preferred.path, { inWorkspace: true, pushHistory: true });
+        } else if (window.matchMedia('(max-width: 640px)').matches) {
+          setShowTree(true);
         }
       }
     });
@@ -647,7 +651,7 @@ export function FilePane({
         />
       )}
 
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <div className="relative flex min-h-0 min-w-0 flex-1">
         <FileEditorStage
           hasWorkspace={hasWorkspace}
           currentTab={currentTab}
@@ -678,18 +682,31 @@ export function FilePane({
         />
 
         {hasWorkspace && showTree && (
-          <FileTreeSidebar
-            workspacePath={workspacePath}
-            workspaceName={workspaceName}
-            rootExpanded={rootExpanded}
-            treeByDir={treeByDir}
-            expandedDirs={expandedDirs}
-            loadingDirs={loadingDirs}
-            selectedPath={currentTab?.path}
-            onToggleRoot={() => setRootExpanded((prev) => !prev)}
-            onToggleFolder={toggleFolder}
-            onSelectFile={(path) => void openFile(path, { inWorkspace: true, pushHistory: true })}
-          />
+          <>
+            <button
+              type="button"
+              aria-label="关闭目录文件树"
+              className="hidden @max-[600px]/workbench:absolute @max-[600px]/workbench:inset-0 @max-[600px]/workbench:z-10 @max-[600px]/workbench:block @max-[600px]/workbench:rounded-none @max-[600px]/workbench:bg-black/35"
+              onClick={() => setShowTree(false)}
+            />
+            <FileTreeSidebar
+              workspacePath={workspacePath}
+              workspaceName={workspaceName}
+              rootExpanded={rootExpanded}
+              treeByDir={treeByDir}
+              expandedDirs={expandedDirs}
+              loadingDirs={loadingDirs}
+              selectedPath={currentTab?.path}
+              onToggleRoot={() => setRootExpanded((prev) => !prev)}
+              onToggleFolder={toggleFolder}
+              onSelectFile={(path) => {
+                void openFile(path, { inWorkspace: true, pushHistory: true });
+                if (window.matchMedia('(max-width: 640px)').matches) {
+                  setShowTree(false);
+                }
+              }}
+            />
+          </>
         )}
       </div>
     </div>

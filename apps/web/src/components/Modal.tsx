@@ -107,18 +107,22 @@ export function Modal({
       ) : (
         <div className="dialog-shell">
           <header className="dialog-head">
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h1 id={titleId} className="dialog-title">
                 {title}
               </h1>
               {subtitle && <p className="dialog-subtitle">{subtitle}</p>}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {headerExtra}
-              <button type="button" className="icon-btn" title="关闭" aria-label="关闭" onClick={onClose}>
-                <X size={17} />
-              </button>
-            </div>
+            {headerExtra && <div className="dialog-head-extra">{headerExtra}</div>}
+            <button
+              type="button"
+              className="icon-btn shrink-0"
+              title="关闭"
+              aria-label="关闭"
+              onClick={onClose}
+            >
+              <X size={17} />
+            </button>
           </header>
           {children}
         </div>

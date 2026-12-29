@@ -91,7 +91,7 @@ export function AutocompletePopover({
       {acItems.length > 0 ? (
         <div
           ref={acListRef}
-          className="flex max-h-[260px] flex-col gap-[1px] overflow-y-auto p-1"
+          className="flex max-h-[260px] flex-col gap-[1px] overflow-y-auto overscroll-contain p-1 max-[600px]:max-h-[min(220px,42dvh)]"
           role="listbox"
           aria-label="可用命令列表"
           onScroll={onScrollList}
@@ -105,14 +105,12 @@ export function AutocompletePopover({
                 type="button"
                 role="option"
                 aria-selected={active}
-                className="flex w-full items-center justify-start gap-3 rounded-[7px] px-2 py-[5px] text-left text-[12.5px] text-ink-primary hover:bg-subtle data-[active=true]:bg-subtle"
+                className="flex w-full items-center justify-start gap-3 rounded-[7px] px-2 py-[5px] text-left text-[12.5px] text-ink-primary hover:bg-subtle data-[active=true]:bg-subtle max-[600px]:flex-col max-[600px]:items-start max-[600px]:gap-0.5 max-[600px]:py-2"
                 data-active={active ? 'true' : undefined}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  onSelect(item.value);
-                }}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onSelect(item.value)}
               >
-                <span className="flex min-w-[168px] max-w-[48%] shrink-0 items-center gap-1.5">
+                <span className="flex min-w-[168px] max-w-[48%] shrink-0 items-center gap-1.5 max-[600px]:w-full max-[600px]:max-w-full max-[600px]:min-w-0">
                   <span
                     className="w-2.5 shrink-0 text-center font-mono font-bold text-brand-ink"
                     aria-hidden="true"
@@ -145,7 +143,7 @@ export function AutocompletePopover({
                   )}
                 </span>
                 <span
-                  className="min-w-0 flex-1 truncate text-[12px] text-ink-muted"
+                  className="min-w-0 flex-1 truncate text-[12px] text-ink-muted max-[600px]:w-full max-[600px]:pl-4"
                   title={item.subtitle}
                 >
                   {item.subtitle || ''}
@@ -172,7 +170,7 @@ export function AutocompletePopover({
         <span className="font-mono text-[11px] text-ink-muted">
           {acBelowCount > 0 ? `↓ 还有 ${acBelowCount} 项` : `共 ${acItems.length} 项`}
         </span>
-        <span className="text-[11px] text-ink-muted">
+        <span className="text-[11px] text-ink-muted max-[560px]:hidden">
           ↑↓ 选择 · Tab / Enter 补全 · Esc 关闭
         </span>
       </div>

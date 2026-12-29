@@ -210,7 +210,7 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
           <button
             ref={triggerRef}
             type="button"
-            className="inline-flex h-7 max-w-[240px] min-w-0 items-center gap-[7px] rounded-[7px] px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary"
+            className="inline-flex h-7 max-w-[240px] min-w-0 items-center gap-[7px] rounded-[7px] px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary @max-[600px]/chatcol:h-[26px] @max-[600px]/chatcol:gap-1 @max-[600px]/chatcol:px-1.5 max-[640px]:h-[26px] max-[640px]:gap-1 max-[640px]:px-1.5"
             title={triggerTitle}
           />
         }
@@ -220,7 +220,7 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
           <Gauge
             size={13}
             className={cn(
-              'shrink-0',
+              'shrink-0 @max-[600px]/chatcol:hidden max-[640px]:hidden',
               quotaSummary?.level === 'ok'
                 ? 'text-good'
                 : quotaSummary?.level === 'warn'
@@ -232,7 +232,7 @@ export function AgentModelPicker(props: AgentModelPickerProps) {
             aria-hidden="true"
           />
         )}
-        <ChevronDown size={13} />
+        <ChevronDown size={13} className="shrink-0" />
       </PopoverTrigger>
 
       <PopoverContent

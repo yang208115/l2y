@@ -73,6 +73,18 @@ interface ComposerToolbarProps {
   canSubmit: boolean;
 }
 
+const MOBILE_AGENT_SHORT: Record<AgentKind, string> = {
+  personal: 'P',
+  codex: 'C',
+  agy: 'A',
+};
+
+const AGENT_TITLES: Record<AgentKind, string> = {
+  personal: '个人助手 (@personal)',
+  codex: 'Codex (@codex)',
+  agy: 'Antigravity (@agy)',
+};
+
 export function ComposerToolbar({
   bound,
   participants,
@@ -128,34 +140,48 @@ export function ComposerToolbar({
   const codexModel = codexCaps?.models.find((model) => model.value === codexModelId);
   const codexEfforts = codexModel?.supportedReasoningEfforts ?? [];
   return (
-    <div className="mt-2.5 flex items-center justify-between gap-2.5 pt-1.5 @max-[540px]/chatcol:flex-wrap @max-[540px]/chatcol:gap-y-1.5">
+    <div className="mt-2.5 flex items-center justify-between gap-2.5 pt-1.5 max-[640px]:mt-1 max-[640px]:gap-1.5 max-[640px]:pt-0.5 @max-[600px]/chatcol:mt-1 @max-[600px]/chatcol:gap-1.5 @max-[600px]/chatcol:pt-0.5">
       {bound ? (
-        <div className="inline-flex items-center gap-0.5 rounded-[9px] bg-subtle p-0.5" role="group" aria-label="目标智能体">
+        <div
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-[9px] bg-subtle p-0.5"
+          role="group"
+          aria-label="目标智能体"
+        >
           {participants.map((kind) => (
             <button
               key={kind}
               type="button"
               className={cn(
-                'h-[26px] rounded-[7px] px-[9px] text-[12px] font-semibold text-ink-muted hover:not-disabled:text-ink-primary aria-pressed:bg-surface aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.06)]',
+                'h-[26px] rounded-[7px] px-[9px] text-[12px] font-semibold text-ink-muted hover:not-disabled:text-ink-primary aria-pressed:bg-surface aria-pressed:shadow-[0_1px_2px_rgba(0,0,0,0.06)] @max-[600px]/chatcol:h-6 @max-[600px]/chatcol:min-w-6 @max-[600px]/chatcol:px-1.5 @max-[600px]/chatcol:text-[11.5px] max-[780px]:h-6 max-[780px]:min-w-6 max-[780px]:px-1.5 max-[780px]:text-[11.5px]',
                 kind === 'personal' && 'aria-pressed:text-brand-ink',
                 kind === 'codex' && 'aria-pressed:text-codex',
                 kind === 'agy' && 'aria-pressed:text-agy',
               )}
               data-agent={kind}
+              title={AGENT_TITLES[kind]}
+              aria-label={AGENT_TITLES[kind]}
               aria-pressed={activeAgent === kind}
               onClick={() => onSelectAgent(kind)}
             >
-              @{kind}
+              <span className="@max-[600px]/chatcol:hidden max-[780px]:hidden">@{kind}</span>
+              <span className="hidden @max-[600px]/chatcol:inline max-[780px]:inline">
+                {MOBILE_AGENT_SHORT[kind]}
+              </span>
             </button>
           ))}
         </div>
       ) : (
-        <span className="agent-tag" data-agent="personal">
-          @personal
+        <span
+          className="agent-tag shrink-0"
+          data-agent="personal"
+          title={AGENT_TITLES.personal}
+        >
+          <span className="@max-[600px]/chatcol:hidden max-[780px]:hidden">@personal</span>
+          <span className="hidden @max-[600px]/chatcol:inline max-[780px]:inline">P</span>
         </span>
       )}
 
-      <div className="inline-flex min-w-0 items-center gap-1.5">
+      <div className="ml-auto inline-flex min-w-0 items-center gap-1.5 @max-[600px]/chatcol:ml-0 @max-[600px]/chatcol:flex-1 @max-[600px]/chatcol:gap-1 max-[640px]:ml-0 max-[640px]:flex-1 max-[640px]:gap-1">
         {activeAgent === 'personal' && (
           <>
             {persona && onChangeReasoningEffort && (
@@ -232,29 +258,33 @@ export function ComposerToolbar({
           </>
         )}
 
-        <ContextUsagePopover
-          roomId={room?.id}
-          workspacePath={workspacePath}
-          personaId={persona?.id ?? room?.defaultPersonaId ?? defaultPersonaId}
-          activeAgent={activeAgent}
-          participants={participants}
-          refreshSeq={contextRefreshSeq}
-          onOpenSessionStats={onOpenSessionSettings}
-        />
+        <div className="inline-flex shrink-0 items-center gap-1.5 @max-[640px]/chatcol:hidden max-[780px]:hidden">
+          <ContextUsagePopover
+            roomId={room?.id}
+            workspacePath={workspacePath}
+            personaId={persona?.id ?? room?.defaultPersonaId ?? defaultPersonaId}
+            activeAgent={activeAgent}
+            participants={participants}
+            refreshSeq={contextRefreshSeq}
+            onOpenSessionStats={onOpenSessionSettings}
+          />
 
-        <SessionSpeedPopover
-          roomId={room?.id}
-          activeAgent={activeAgent}
-          runningAgent={runningAgent}
-          participants={participants}
-          refreshSeq={statsRefreshSeq ?? contextRefreshSeq}
-          liveSpeed={liveSpeed}
-          onOpenMoreStats={onOpenSessionSettings}
-        />
+          <SessionSpeedPopover
+            roomId={room?.id}
+            activeAgent={activeAgent}
+            runningAgent={runningAgent}
+            participants={participants}
+            refreshSeq={statsRefreshSeq ?? contextRefreshSeq}
+            liveSpeed={liveSpeed}
+            onOpenMoreStats={onOpenSessionSettings}
+          />
+        </div>
+      </div>
 
+      <div className="inline-flex shrink-0 items-center gap-1.5 max-[640px]:gap-1 @max-[600px]/chatcol:gap-1">
         <button
           type="button"
-          className="h-7 rounded-[7px] px-2 text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary"
+          className="h-7 rounded-[7px] px-2 text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary max-[640px]:px-1.5"
           title="添加本地文件（支持 Ctrl+V 粘贴或拖拽）"
           aria-label="添加本地文件"
           disabled={busy}
@@ -267,7 +297,7 @@ export function ComposerToolbar({
         {artifacts.length > 0 && (
           <button
             type="button"
-            className="h-7 rounded-[7px] px-2 text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary"
+            className="h-7 rounded-[7px] px-2 text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary max-[640px]:px-1.5"
             title="引用会话产物"
             aria-expanded={picker}
             onClick={onTogglePicker}
@@ -280,19 +310,19 @@ export function ComposerToolbar({
         {onCancel && (
           <button
             type="button"
-            className="size-[34px] shrink-0 rounded-full bg-danger text-on-brand hover:not-disabled:bg-[color-mix(in_srgb,var(--danger)_85%,#000)]"
+            className="size-[34px] shrink-0 rounded-full bg-danger text-on-brand hover:not-disabled:bg-[color-mix(in_srgb,var(--danger)_85%,#000)] max-[640px]:size-[30px]"
             title="停止任务"
             aria-label="停止任务"
             disabled={cancelling}
             onClick={onHandleCancel}
           >
-            <Square size={14} fill="currentColor" />
+            <Square size={13} fill="currentColor" />
           </button>
         )}
         {(!onCancel || hasEnqueue || hasBtwSubmission) && (
           <button
             type="submit"
-            className="size-[34px] shrink-0 rounded-full bg-brand text-on-brand hover:not-disabled:bg-brand-strong"
+            className="size-[34px] shrink-0 rounded-full bg-brand text-on-brand hover:not-disabled:bg-brand-strong max-[640px]:size-[30px]"
             title={
               hasBtwSubmission
                 ? '发送 /btw 旁路提问（不打断当前任务）'
@@ -309,7 +339,7 @@ export function ComposerToolbar({
             }
             disabled={busy || !canSubmit}
           >
-            <ArrowUp size={17} strokeWidth={2.4} />
+            <ArrowUp size={16} strokeWidth={2.4} />
           </button>
         )}
       </div>

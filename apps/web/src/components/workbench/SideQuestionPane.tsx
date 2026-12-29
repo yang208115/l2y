@@ -347,7 +347,7 @@ export function SideQuestionPane({
 
   useEffect(() => {
     if (!visible) return;
-    if (!thread) {
+    if (!thread && !window.matchMedia('(pointer: coarse)').matches) {
       textareaRef.current?.focus();
     }
   }, [visible, thread]);
@@ -411,7 +411,11 @@ export function SideQuestionPane({
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      (!window.matchMedia('(pointer: coarse)').matches || e.ctrlKey || e.metaKey)
+    ) {
       e.preventDefault();
       void handleSubmit();
     }
@@ -497,7 +501,7 @@ export function SideQuestionPane({
           followRef.current = atBottom;
         }}
       >
-        <div className="mx-auto flex w-full max-w-[740px] flex-col gap-[26px] px-7 pt-6 pb-5">
+        <div className="mx-auto flex w-full max-w-[740px] flex-col gap-[26px] px-7 pt-6 pb-5 max-[640px]:gap-5 max-[640px]:px-3.5 max-[640px]:pt-4 max-[640px]:pb-4">
           {turns.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 px-5 pt-16 pb-8 text-center">
               <div className="mb-1 inline-flex size-[42px] items-center justify-center rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] text-[var(--wb-ink-secondary)]" aria-hidden="true">
@@ -628,7 +632,7 @@ export function SideQuestionPane({
         </div>
       </div>
 
-      <div className="shrink-0 px-5 pt-2 pb-4">
+      <div className="shrink-0 px-5 pt-2 pb-4 max-[640px]:px-3 max-[640px]:pb-3">
         <form
           className="relative mx-auto flex w-full max-w-[740px] flex-col gap-2 rounded-[18px] border border-[var(--wb-border-strong)] bg-[var(--wb-surface)] px-3.5 pt-3 pb-2.5 shadow-[0_4px_20px_rgba(0,0,0,0.12)] transition-[border-color,box-shadow] duration-160 ease-out focus-within:border-[color-mix(in_srgb,#f59e0b_48%,var(--wb-border-strong))] focus-within:shadow-[0_-1px_12px_color-mix(in_srgb,#f59e0b_14%,transparent),0_6px_24px_rgba(0,0,0,0.16)] data-[running=true]:border-[color-mix(in_srgb,#fb7185_52%,var(--wb-border-strong))] data-[running=true]:shadow-[0_-2px_16px_color-mix(in_srgb,#f59e0b_20%,transparent),0_2px_16px_color-mix(in_srgb,#ec4899_16%,transparent)] forced-colors:border forced-colors:border-[CanvasText]"
           data-running={isRunning ? 'true' : undefined}
@@ -640,7 +644,7 @@ export function SideQuestionPane({
           <textarea
             id={inputId}
             ref={textareaRef}
-            className="min-h-6 max-h-[148px] w-full resize-none border-0 bg-transparent p-0 font-[inherit] text-[13.5px] leading-normal text-[var(--wb-ink)] outline-none placeholder:text-[var(--wb-muted)]"
+            className="min-h-6 max-h-[148px] w-full resize-none border-0 bg-transparent p-0 font-[inherit] text-[13.5px] leading-normal text-[var(--wb-ink)] outline-none placeholder:text-[var(--wb-muted)] max-[780px]:text-[16px]"
             rows={1}
             value={draft}
             readOnly={submitting}

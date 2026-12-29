@@ -88,6 +88,18 @@ export function TurnJumpRail({
   useEffect(() => clearCloseTimer, []);
 
   useEffect(() => {
+    if (!open) return;
+    const onOutsidePointer = (e: PointerEvent) => {
+      if (railRef.current && !railRef.current.contains(e.target as Node)) {
+        clearCloseTimer();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onOutsidePointer);
+    return () => window.removeEventListener('pointerdown', onOutsidePointer);
+  }, [open]);
+
+  useEffect(() => {
     if (!open || !activeTurnId || !listRef.current) return;
     const activeEl = listRef.current.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(activeTurnId)}"]`);
     activeEl?.scrollIntoView({ block: 'nearest' });

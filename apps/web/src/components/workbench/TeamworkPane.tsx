@@ -408,7 +408,7 @@ export function TeamworkPane({
         />
 
         <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--wb-bg)]">
-          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--wb-border)] bg-[var(--wb-bg)] px-3.5">
+          <div className="flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[var(--wb-border)] bg-[var(--wb-bg)] px-3.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <div
               className="inline-flex shrink-0 items-center gap-0.5 rounded-[8px] bg-[var(--wb-elevated)] p-0.5"
               role="tablist"

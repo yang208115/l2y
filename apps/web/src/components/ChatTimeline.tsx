@@ -161,21 +161,21 @@ export function ChatTimeline({
     >
       <div
         ref={timelineRef}
-        className="flex-1 overflow-y-auto overscroll-contain px-7 pb-6 pt-[26px] max-[780px]:px-3.5 max-[780px]:py-4 @max-[680px]/chatcol:px-4 @max-[680px]/chatcol:py-5 @min-[640px]/timeline:@max-[880px]/timeline:data-[has-rail=true]:pl-12 @max-[639px]/timeline:data-[has-rail=true]:pl-3.5"
+        className="flex-1 overflow-y-auto overscroll-contain px-7 pb-6 pt-[26px] max-[780px]:px-3.5 max-[780px]:py-3 max-[640px]:px-3 max-[640px]:py-2.5 @max-[680px]/chatcol:px-3.5 @max-[680px]/chatcol:py-3.5 @min-[640px]/timeline:@max-[880px]/timeline:data-[has-rail=true]:pl-12 @max-[639px]/timeline:data-[has-rail=true]:pl-3"
         data-has-rail={turns.length > 0 ? 'true' : undefined}
         role="region"
         aria-label="会话消息记录"
         tabIndex={0}
         onScroll={({ currentTarget }) => handleScroll(currentTarget)}
       >
-        <div className="mx-auto flex max-w-[780px] flex-col gap-[26px]">
+        <div className="mx-auto flex max-w-[780px] flex-col gap-[26px] max-[640px]:gap-4">
           {turns.map((turn, turnIdx) => (
             <section
               key={turn.id}
               id={turn.anchorId}
               data-turn-id={turn.id}
               tabIndex={-1}
-              className="flex scroll-mt-5 flex-col gap-[26px] rounded-[14px] focus:outline-none data-[highlighted=true]:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] data-[highlighted=true]:shadow-[0_0_0_6px_color-mix(in_srgb,var(--accent-soft)_55%,transparent)] motion-safe:transition-[background-color,box-shadow] motion-safe:duration-[350ms] motion-safe:ease-[ease]"
+              className="flex scroll-mt-5 flex-col gap-[26px] rounded-[14px] focus:outline-none data-[highlighted=true]:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] data-[highlighted=true]:shadow-[0_0_0_6px_color-mix(in_srgb,var(--accent-soft)_55%,transparent)] motion-safe:transition-[background-color,box-shadow] motion-safe:duration-[350ms] motion-safe:ease-[ease] max-[640px]:gap-4"
               data-highlighted={highlightedTurnId === turn.id ? 'true' : undefined}
               ref={(node) => {
                 if (node) sectionRefs.current.set(turn.id, node);
@@ -200,7 +200,7 @@ export function ChatTimeline({
                   <article
                     key={msg.id}
                     className={cn(
-                      'group/msg text-[15px] leading-[1.72] [overflow-wrap:anywhere]',
+                      'group/msg text-[15px] leading-[1.72] [overflow-wrap:anywhere] max-[640px]:text-[14px] max-[640px]:leading-[1.6]',
                       msg.senderType === 'user' && 'flex flex-col items-end gap-1',
                       msg.senderType === 'system' &&
                         'rounded-[10px] border border-[color-mix(in_srgb,var(--danger)_24%,transparent)] bg-danger-soft px-3.5 py-2.5 text-[13.5px] text-danger',
@@ -236,7 +236,7 @@ export function ChatTimeline({
                       <div role="alert">{msg.content}</div>
                     ) : (
                       <div
-                        className="group/turn relative border-l-2 border-l-border pl-4 data-[agent=agy]:border-l-[color-mix(in_srgb,var(--agy)_48%,transparent)] data-[agent=codex]:border-l-[color-mix(in_srgb,var(--codex)_45%,transparent)] data-[agent=external]:border-l-[light-dark(color-mix(in_srgb,#1d6f6a_46%,transparent),color-mix(in_srgb,#58bfb7_52%,transparent))] data-[agent=personal]:border-l-[color-mix(in_srgb,var(--accent)_38%,transparent)]"
+                        className="group/turn relative border-l-2 border-l-border pl-4 data-[agent=agy]:border-l-[color-mix(in_srgb,var(--agy)_48%,transparent)] data-[agent=codex]:border-l-[color-mix(in_srgb,var(--codex)_45%,transparent)] data-[agent=external]:border-l-[light-dark(color-mix(in_srgb,#1d6f6a_46%,transparent),color-mix(in_srgb,#58bfb7_52%,transparent))] data-[agent=personal]:border-l-[color-mix(in_srgb,var(--accent)_38%,transparent)] max-[640px]:border-l-0 max-[640px]:pl-0"
                         data-agent={msg.senderType}
                       >
                         <Author

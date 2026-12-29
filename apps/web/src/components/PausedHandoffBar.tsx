@@ -48,7 +48,7 @@ export function PausedHandoffBar({
 
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-[color-mix(in_srgb,var(--warn-soft)_55%,var(--bg-surface))] px-[22px] py-2 text-[12.5px]"
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-[color-mix(in_srgb,var(--warn-soft)_55%,var(--bg-surface))] px-[22px] py-2 text-[12.5px] max-[780px]:px-3.5"
       role="region"
       aria-label="已暂停的 Agent 接力"
     >

@@ -82,7 +82,9 @@ export function WorkbenchLauncher({
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    if (!window.matchMedia('(pointer: coarse)').matches) {
+      inputRef.current?.focus();
+    }
   }, []);
 
   useEffect(() => {
@@ -135,7 +137,7 @@ export function WorkbenchLauncher({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto overscroll-contain px-7 pt-[46px] pb-7">
+    <div className="flex-1 overflow-y-auto overscroll-contain px-7 pt-[46px] pb-7 max-[640px]:px-4 max-[640px]:pt-6 max-[640px]:pb-5">
       <div className="mx-auto w-full max-w-[470px]">
         <div className="flex items-center gap-1.5">
           <form
@@ -149,7 +151,7 @@ export function WorkbenchLauncher({
             <input
               ref={inputRef}
               type="text"
-              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--wb-ink)] outline-none placeholder:text-[var(--wb-muted)]"
+              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--wb-ink)] outline-none placeholder:text-[var(--wb-muted)] max-[780px]:text-[16px]"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search tools or files"
@@ -190,12 +192,12 @@ export function WorkbenchLauncher({
           </div>
         </div>
 
-        <nav className="mt-3.5 flex flex-col gap-0.5 ps-1.5 pe-8" aria-label="Workbench tools">
+        <nav className="mt-3.5 flex flex-col gap-0.5 ps-1.5 pe-8 max-[640px]:pe-1.5" aria-label="Workbench tools">
           {builtinItems.map((item) => (
             <button
               key={item.kind}
               type="button"
-              className="group inline-flex h-[34px] w-full items-center justify-start gap-[11px] rounded-[8px] px-2.5 text-[13px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)]"
+              className="group inline-flex h-[34px] w-full items-center justify-start gap-[11px] rounded-[8px] px-2.5 text-[13px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] [@media(pointer:coarse)]:h-10"
               onClick={() => onSelectTool(item.kind)}
             >
               <ToolIcon

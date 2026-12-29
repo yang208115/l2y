@@ -133,11 +133,11 @@ export function ApprovalBanner({
 
   return (
     <div
-      className="approval-dock shrink-0 px-7 pt-2.5 max-[780px]:px-3.5 max-[780px]:pt-2"
+      className="approval-dock shrink-0 px-7 pt-2.5 max-[780px]:px-3 max-[780px]:pt-1.5"
       role="region"
       aria-label="待审批的工具调用"
     >
-      <div className="mx-auto flex max-h-[36vh] max-w-[780px] flex-col gap-2.5 overflow-y-auto">
+      <div className="mx-auto flex max-h-[38dvh] max-w-[780px] flex-col gap-2.5 overflow-y-auto overscroll-contain">
         {approvals.map((item) => {
           const guard = readSafetyGuardVerdict(item.payload);
           const subagent = readSubagentOrigin(item.payload);
@@ -153,7 +153,7 @@ export function ApprovalBanner({
           return (
           <section
             key={item.id}
-            className="flex flex-col gap-2 rounded-[12px] border border-warn-border border-l-4 border-l-warn bg-surface px-4 py-3.5"
+            className="flex flex-col gap-2 rounded-[12px] border border-warn-border border-l-4 border-l-warn bg-surface px-4 py-3.5 max-[640px]:px-3 max-[640px]:py-3"
           >
             <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-[650] text-ink-primary">
               <ShieldAlert size={16} className="text-warn" />

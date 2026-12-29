@@ -43,9 +43,9 @@ export function UserMessageRow({
   return (
     <>
       {editingId === msg.id ? (
-        <div className="flex w-[min(82%,620px)] flex-col gap-2 rounded-[14px] border border-border-strong bg-surface px-3 py-2.5 shadow-l2y-composer">
+        <div className="flex w-[min(82%,620px)] flex-col gap-2 rounded-[14px] border border-border-strong bg-surface px-3 py-2.5 shadow-l2y-composer max-[640px]:w-full">
           <textarea
-            className="max-h-[260px] min-h-12 w-full resize-y border-0 bg-transparent font-[inherit] text-[14.5px] leading-[1.6] text-ink-primary outline-none"
+            className="max-h-[260px] min-h-12 w-full resize-y border-0 bg-transparent font-[inherit] text-[14.5px] leading-[1.6] text-ink-primary outline-none max-[780px]:text-[16px]"
             value={editDraft}
             autoFocus
             disabled={actingId === msg.id}
@@ -90,13 +90,13 @@ export function UserMessageRow({
         </div>
       ) : (
         msg.content.trim() && (
-          <div className="max-w-[min(76%,600px)] whitespace-pre-wrap rounded-[16px_16px_4px_16px] border border-[color-mix(in_srgb,var(--accent)_14%,var(--border-subtle))] bg-user-surface px-4 py-[11px] leading-[1.62] text-ink-primary">
+          <div className="max-w-[min(76%,600px)] whitespace-pre-wrap rounded-[16px_16px_4px_16px] border border-[color-mix(in_srgb,var(--accent)_14%,var(--border-subtle))] bg-user-surface px-4 py-[11px] leading-[1.62] text-ink-primary max-[640px]:max-w-[88%] max-[640px]:px-3.5 max-[640px]:py-2.5">
             {msg.content}
           </div>
         )
       )}
       {msg.artifactIds.length > 0 && (
-        <div className="flex max-w-[min(76%,600px)] flex-wrap justify-end gap-2">
+        <div className="flex max-w-[min(76%,600px)] flex-wrap justify-end gap-2 max-[640px]:max-w-[88%]">
           {msg.artifactIds.map((id) => {
             const artifact = artifacts.find((item) => item.id === id);
             if (!artifact) {
@@ -156,11 +156,11 @@ export function UserMessageRow({
           >
             {formatRelativeTime(msg.createdAt, clockNow)}
           </span>
-          <div className="inline-flex items-center gap-0.5 opacity-[0.72] transition-opacity duration-[140ms] ease-[ease] group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[active=true]/footer:opacity-100">
+          <div className="inline-flex items-center gap-0.5 opacity-[0.72] transition-opacity duration-[140ms] ease-[ease] group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 group-data-[active=true]/footer:opacity-100 [@media(pointer:coarse)]:gap-1.5 [@media(pointer:coarse)]:opacity-100">
             {msg.content.trim() && (
               <button
                 type="button"
-                className="inline-flex size-6 items-center justify-center rounded-[6px] p-0 text-ink-muted transition-[background-color,color] duration-[120ms] ease-[ease] hover:not-disabled:bg-subtle hover:not-disabled:text-ink-primary disabled:cursor-not-allowed disabled:opacity-35 data-[copied=true]:text-good"
+                className="inline-flex size-6 items-center justify-center rounded-[6px] p-0 text-ink-muted transition-[background-color,color] duration-[120ms] ease-[ease] hover:not-disabled:bg-subtle hover:not-disabled:text-ink-primary disabled:cursor-not-allowed disabled:opacity-35 data-[copied=true]:text-good [@media(pointer:coarse)]:size-7"
                 data-copied={copiedUserId === msg.id ? 'true' : undefined}
                 title={copiedUserId === msg.id ? '已复制' : '复制消息'}
                 aria-label="复制消息"
@@ -172,7 +172,7 @@ export function UserMessageRow({
             {hasRollback && (
               <button
                 type="button"
-                className="inline-flex size-6 items-center justify-center rounded-[6px] p-0 text-ink-muted transition-[background-color,color] duration-[120ms] ease-[ease] hover:not-disabled:bg-subtle hover:not-disabled:text-ink-primary disabled:cursor-not-allowed disabled:opacity-35"
+                className="inline-flex size-6 items-center justify-center rounded-[6px] p-0 text-ink-muted transition-[background-color,color] duration-[120ms] ease-[ease] hover:not-disabled:bg-subtle hover:not-disabled:text-ink-primary disabled:cursor-not-allowed disabled:opacity-35 [@media(pointer:coarse)]:size-7"
                 title="撤回到输入框（移除此轮及后续回复）"
                 aria-label="撤回到输入框"
                 disabled={busy || actingId !== undefined}
@@ -184,7 +184,7 @@ export function UserMessageRow({
             {hasEdit && (
               <button
                 type="button"
-                className="inline-flex size-6 items-center justify-center rounded-[6px] p-0 text-ink-muted transition-[background-color,color] duration-[120ms] ease-[ease] hover:not-disabled:bg-subtle hover:not-disabled:text-ink-primary disabled:cursor-not-allowed disabled:opacity-35"
+                className="inline-flex size-6 items-center justify-center rounded-[6px] p-0 text-ink-muted transition-[background-color,color] duration-[120ms] ease-[ease] hover:not-disabled:bg-subtle hover:not-disabled:text-ink-primary disabled:cursor-not-allowed disabled:opacity-35 [@media(pointer:coarse)]:size-7"
                 title="编辑并重发（从此消息重新开始）"
                 aria-label="编辑并重发"
                 disabled={busy || actingId !== undefined}
@@ -219,7 +219,7 @@ export function AssistantArtifactGallery({
   return (
     <>
       {imageArtifacts.length > 0 && (
-        <div className="mt-2.5 grid grid-cols-[repeat(auto-fill,minmax(180px,260px))] gap-2.5">
+        <div className="mt-2.5 grid grid-cols-[repeat(auto-fill,minmax(180px,260px))] gap-2.5 max-[540px]:grid-cols-[repeat(auto-fill,minmax(160px,1fr))]">
           {imageArtifacts.map((artifact) => (
             <div
               key={artifact.id}

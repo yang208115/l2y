@@ -126,7 +126,7 @@ export function WorkbenchTopChrome({
                   </button>
                   <button
                     type="button"
-                    className="absolute end-1 inline-flex size-4 items-center justify-center rounded-full p-0 text-[var(--wb-muted)] opacity-0 group-hover:opacity-85 group-focus-within:opacity-85 group-data-[selected=true]:opacity-85 hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] hover:opacity-100!"
+                    className="absolute end-1 inline-flex size-4 items-center justify-center rounded-full p-0 text-[var(--wb-muted)] opacity-0 group-hover:opacity-85 group-focus-within:opacity-85 group-data-[selected=true]:opacity-85 hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] hover:opacity-100! [@media(hover:none)]:opacity-85 [@media(pointer:coarse)]:size-5"
                     title={`关闭 ${tab.title}`}
                     aria-label={`关闭 ${tab.title}`}
                     onClick={(e) => {
@@ -156,7 +156,7 @@ export function WorkbenchTopChrome({
       <div className="inline-flex shrink-0 items-center gap-0.5">
         <button
           type="button"
-          className="wb-icon-btn"
+          className="wb-icon-btn max-[960px]:hidden"
           title={maximized ? '还原侧边栏宽度' : '最大化工作台侧边栏'}
           aria-label={maximized ? '还原侧边栏宽度' : '最大化工作台侧边栏'}
           onClick={onToggleMaximize}
@@ -165,12 +165,14 @@ export function WorkbenchTopChrome({
         </button>
         <button
           type="button"
-          className="wb-icon-btn"
+          className="wb-icon-btn max-[960px]:inline-flex max-[960px]:w-auto max-[960px]:gap-1 max-[960px]:px-2 max-[960px]:text-[12px] max-[960px]:font-medium max-[960px]:text-[var(--wb-ink-secondary)]"
           title="收起右侧工作台"
           aria-label="收起右侧工作台"
           onClick={onClose}
         >
-          <PanelRight size={15} />
+          <PanelRight size={15} className="max-[960px]:hidden" />
+          <X size={14} className="hidden max-[960px]:inline" />
+          <span className="hidden max-[960px]:inline">返回对话</span>
         </button>
       </div>
     </header>

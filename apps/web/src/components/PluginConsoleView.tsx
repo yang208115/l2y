@@ -626,8 +626,8 @@ export function PluginConsoleView({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-4 py-2.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-4 pt-[max(10px,env(safe-area-inset-top))] pb-2.5 max-[780px]:px-3">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {collapsed && (
             <button
               type="button"
@@ -639,10 +639,14 @@ export function PluginConsoleView({
               <PanelLeftOpen size={17} />
             </button>
           )}
-          <strong className="text-[14px] text-ink-primary">插件控制台</strong>
+          <strong className="shrink-0 text-[14px] text-ink-primary">插件控制台</strong>
 
           {plugins.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="运行时插件切换">
+            <div
+              className="flex max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              role="tablist"
+              aria-label="运行时插件切换"
+            >
               {plugins.map((plugin) => {
                 const selected = plugin.id === activePlugin?.id;
                 return (
@@ -652,7 +656,7 @@ export function PluginConsoleView({
                     role="tab"
                     aria-selected={selected}
                     className={cn(
-                      'inline-flex items-center gap-1.5 rounded-full border border-border bg-subtle px-2.5 py-1 text-[12px] font-semibold text-ink-secondary',
+                      'inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-subtle px-2.5 py-1 text-[12px] font-semibold whitespace-nowrap text-ink-secondary',
                       selected &&
                         'border-[color-mix(in_srgb,var(--accent)_45%,transparent)] bg-brand-soft text-brand-ink',
                     )}
@@ -750,7 +754,7 @@ export function PluginConsoleView({
           </span>
           <input
             type="text"
-            className="rounded-[7px] border border-border-strong bg-canvas px-2 py-1 font-mono text-[12px] text-ink-primary"
+            className="rounded-[7px] border border-border-strong bg-canvas px-2 py-1 font-mono text-[12px] text-ink-primary max-[780px]:text-[16px]"
             value={ingressHost}
             placeholder="0.0.0.0"
             aria-label="外部入口监听地址"
@@ -758,7 +762,7 @@ export function PluginConsoleView({
           />
           <input
             type="number"
-            className="w-24 rounded-[7px] border border-border-strong bg-canvas px-2 py-1 font-mono text-[12px] text-ink-primary"
+            className="w-24 rounded-[7px] border border-border-strong bg-canvas px-2 py-1 font-mono text-[12px] text-ink-primary max-[780px]:text-[16px]"
             min={1}
             max={65535}
             value={ingressPort}

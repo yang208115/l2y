@@ -30,7 +30,7 @@ export function QuickOpenPanel({
         <Search size={13} className="text-[var(--wb-muted)]" />
         <input
           type="text"
-          className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-[var(--wb-ink)] outline-none"
+          className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-[var(--wb-ink)] outline-none max-[780px]:text-[16px]"
           autoFocus
           value={quickQuery}
           onChange={(e) => onQueryChange(e.target.value)}
@@ -111,7 +111,7 @@ export function FileTreeSidebar({
           <div key={entry.path}>
             <button
               type="button"
-              className="inline-flex h-[25px] w-full items-center justify-start gap-1.5 rounded-none pe-2 text-[12.5px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] data-[selected=true]:bg-[light-dark(#e3dbc9,#242930)] data-[selected=true]:font-[550] data-[selected=true]:text-[var(--wb-ink)] data-[selected=true]:shadow-[inset_2px_0_0_var(--wb-focus-blue)]"
+              className="inline-flex h-[25px] w-full items-center justify-start gap-1.5 rounded-none pe-2 text-[12.5px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] data-[selected=true]:bg-[light-dark(#e3dbc9,#242930)] data-[selected=true]:font-[550] data-[selected=true]:text-[var(--wb-ink)] data-[selected=true]:shadow-[inset_2px_0_0_var(--wb-focus-blue)] [@media(pointer:coarse)]:h-8"
               style={{ paddingInlineStart: `${paddingLeft}px` }}
               aria-expanded={open}
               title={entry.path}
@@ -137,7 +137,7 @@ export function FileTreeSidebar({
         <button
           key={entry.path}
           type="button"
-          className="inline-flex h-[25px] w-full items-center justify-start gap-1.5 rounded-none pe-2 text-[12.5px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] data-[selected=true]:bg-[light-dark(#e3dbc9,#242930)] data-[selected=true]:font-[550] data-[selected=true]:text-[var(--wb-ink)] data-[selected=true]:shadow-[inset_2px_0_0_var(--wb-focus-blue)]"
+          className="inline-flex h-[25px] w-full items-center justify-start gap-1.5 rounded-none pe-2 text-[12.5px] font-[450] text-[var(--wb-ink-secondary)] hover:bg-[var(--wb-hover)] hover:text-[var(--wb-ink)] data-[selected=true]:bg-[light-dark(#e3dbc9,#242930)] data-[selected=true]:font-[550] data-[selected=true]:text-[var(--wb-ink)] data-[selected=true]:shadow-[inset_2px_0_0_var(--wb-focus-blue)] [@media(pointer:coarse)]:h-8"
           data-selected={isSelected ? 'true' : undefined}
           style={{ paddingInlineStart: `${paddingLeft + 15}px` }}
           title={entry.path}
@@ -152,7 +152,7 @@ export function FileTreeSidebar({
 
   return (
     <aside
-      className="flex min-h-0 w-[220px] shrink-0 flex-col border-s border-[var(--wb-border)] bg-[light-dark(#f5f0e6,#131518)] @max-[500px]/workbench:w-[172px]"
+      className="flex min-h-0 w-[220px] shrink-0 flex-col border-s border-[var(--wb-border)] bg-[light-dark(#f5f0e6,#131518)] @max-[600px]/workbench:absolute @max-[600px]/workbench:inset-y-0 @max-[600px]/workbench:end-0 @max-[600px]/workbench:z-20 @max-[600px]/workbench:w-[min(244px,80%)] @max-[600px]/workbench:shadow-2xl"
       aria-label="Workspace file tree"
     >
       <button

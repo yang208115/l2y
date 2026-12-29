@@ -245,7 +245,7 @@ function XtermSessionView({
             term.write(payload.scrollback);
           }
           sendResize();
-          if (activeRef.current) {
+          if (activeRef.current && !window.matchMedia('(pointer: coarse)').matches) {
             term.focus();
           }
         } else if (payload.type === 'output' && payload.data) {
@@ -311,7 +311,9 @@ function XtermSessionView({
           /* Ignore layout fit error. */
         }
       }
-      term.focus();
+      if (!window.matchMedia('(pointer: coarse)').matches) {
+        term.focus();
+      }
     });
     return () => cancelAnimationFrame(raf);
   }, [active]);
@@ -416,7 +418,9 @@ export function TerminalPane({
   const [sessions, setSessions] = useState<WorkbenchTerminalSession[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [selectedKind, setSelectedKind] = useState<'terminal' | 'task'>('terminal');
-  const [showRail, setShowRail] = useState(true);
+  const [showRail, setShowRail] = useState(
+    () => typeof window === 'undefined' || !window.matchMedia('(max-width: 640px)').matches,
+  );
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const initWorkspaceRef = useRef<string | null>(null);
@@ -557,7 +561,7 @@ export function TerminalPane({
         </div>
       </header>
 
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <div className="relative flex min-h-0 min-w-0 flex-1">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[#111113]">
           {error ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
@@ -612,10 +616,17 @@ export function TerminalPane({
 
         {/* Right session & background task rail matching Image 3 */}
         {showRail && (
-          <aside
-            className="flex w-[234px] shrink-0 flex-col gap-3.5 overflow-y-auto overscroll-contain border-s border-[#202026] bg-[#121215] px-2 pt-2.5 pb-3.5 @max-[500px]/workbench:w-[172px]"
-            aria-label="Terminals and background tasks"
-          >
+          <>
+            <button
+              type="button"
+              aria-label="关闭终端与后台任务列表"
+              className="hidden @max-[600px]/workbench:absolute @max-[600px]/workbench:inset-0 @max-[600px]/workbench:z-10 @max-[600px]/workbench:block @max-[600px]/workbench:rounded-none @max-[600px]/workbench:bg-black/45"
+              onClick={() => setShowRail(false)}
+            />
+            <aside
+              className="flex w-[234px] shrink-0 flex-col gap-3.5 overflow-y-auto overscroll-contain border-s border-[#202026] bg-[#121215] px-2 pt-2.5 pb-3.5 @max-[600px]/workbench:absolute @max-[600px]/workbench:inset-y-0 @max-[600px]/workbench:end-0 @max-[600px]/workbench:z-20 @max-[600px]/workbench:w-[min(244px,80%)] @max-[600px]/workbench:shadow-2xl"
+              aria-label="Terminals and background tasks"
+            >
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between ps-2 pe-1 text-[11.5px] font-medium text-[#7c7c88]">
                 <span>Terminals</span>
@@ -648,6 +659,9 @@ export function TerminalPane({
                         onClick={() => {
                           setSelectedKind('terminal');
                           setSelectedId(session.id);
+                          if (window.matchMedia('(max-width: 640px)').matches) {
+                            setShowRail(false);
+                          }
                         }}
                       >
                         <SquareTerminal size={14} className="shrink-0 opacity-80" />
@@ -655,7 +669,7 @@ export function TerminalPane({
                       </button>
                       <button
                         type="button"
-                        className="absolute end-[5px] inline-flex size-[18px] items-center justify-center rounded-[5px] p-0 text-[#8b8b97] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[#32323b] hover:text-white"
+                        className="absolute end-[5px] inline-flex size-[18px] items-center justify-center rounded-[5px] p-0 text-[#8b8b97] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[#32323b] hover:text-white [@media(hover:none)]:opacity-85 [@media(pointer:coarse)]:size-6"
                         title={`关闭 ${session.title}`}
                         aria-label={`关闭 ${session.title}`}
                         onClick={(e) => {
@@ -695,6 +709,9 @@ export function TerminalPane({
                           onClick={() => {
                             setSelectedKind('task');
                             setSelectedId(task.id);
+                            if (window.matchMedia('(max-width: 640px)').matches) {
+                              setShowRail(false);
+                            }
                           }}
                         >
                           {task.status === 'running' ? (
@@ -710,7 +727,8 @@ export function TerminalPane({
                 )}
               </div>
             </div>
-          </aside>
+            </aside>
+          </>
         )}
       </div>
     </div>

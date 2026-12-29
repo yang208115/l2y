@@ -117,6 +117,79 @@ dialog.session-settings-modal[open] {
   margin-bottom: 18px;
 }
 
+.dialog-head-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  dialog {
+    width: min(500px, 95vw);
+    max-height: 92dvh;
+    border-radius: 16px;
+  }
+
+  dialog.settings,
+  dialog.session-settings-modal,
+  dialog.plan-modal,
+  dialog.plan-modal.plan-modal-wide,
+  dialog.tool-call-modal {
+    width: 100vw;
+    max-width: 100vw;
+    margin: auto 0 0 0;
+    border-radius: 18px 18px 0 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+  }
+
+  dialog.settings {
+    height: 94dvh;
+    max-height: 94dvh;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  dialog.session-settings-modal,
+  dialog.plan-modal,
+  dialog.tool-call-modal {
+    max-height: 92dvh;
+  }
+
+  dialog.drawer {
+    width: 100vw;
+    border-radius: 0;
+    border-left: 0;
+  }
+
+  .dialog-shell {
+    padding: 16px 16px max(18px, env(safe-area-inset-bottom));
+  }
+
+  dialog.plan-modal .dialog-shell,
+  dialog.tool-call-modal .dialog-shell,
+  dialog.session-settings-modal .dialog-shell {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .dialog-head {
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  dialog:is(.plan-modal, .tool-call-modal) .dialog-head {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+
+  dialog:is(.plan-modal, .tool-call-modal) .dialog-head-extra {
+    order: 3;
+    flex-basis: 100%;
+  }
+}
+
 .dialog-title {
   font-size: 17px;
   font-weight: 650;

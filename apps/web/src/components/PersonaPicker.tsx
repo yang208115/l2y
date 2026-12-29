@@ -64,15 +64,17 @@ export function PersonaPicker({
           <button
             ref={triggerRef}
             type="button"
-            className="inline-flex h-7 max-w-[270px] min-w-0 items-center gap-1.5 rounded-[7px] px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary"
+            className="inline-flex h-7 max-w-[270px] min-w-0 items-center gap-1.5 rounded-[7px] px-[9px] text-[12px] text-ink-secondary hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary @max-[600px]/chatcol:h-[26px] @max-[600px]/chatcol:gap-1 @max-[600px]/chatcol:px-1.5 max-[640px]:h-[26px] max-[640px]:gap-1 max-[640px]:px-1.5"
             disabled={disabled}
             title="快速切换人设与模型"
           />
         }
       >
-        <Avatar persona={activePersona} size={18} />
-        <span className="truncate font-medium">{activePersona?.name || '个人助手'}</span>
-        <span className="truncate text-ink-muted">· {activePersona?.model || '配置模型'}</span>
+        <Avatar persona={activePersona} size={17} />
+        <span className="min-w-0 truncate font-medium">{activePersona?.name || '个人助手'}</span>
+        <span className="min-w-0 truncate text-ink-muted @max-[600px]/chatcol:hidden max-[640px]:hidden">
+          · {activePersona?.model || '配置模型'}
+        </span>
         <ChevronDown size={13} className="shrink-0" />
       </PopoverTrigger>
 

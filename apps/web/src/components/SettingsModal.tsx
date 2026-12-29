@@ -107,6 +107,7 @@ export function SettingsModal({
   }, [options.defaultId]);
 
   useEffect(() => {
+    if (window.matchMedia('(pointer: coarse)').matches) return;
     const raf = window.requestAnimationFrame(() => {
       searchInputRef.current?.focus();
     });
@@ -280,7 +281,6 @@ export function SettingsModal({
               <input
                 ref={searchInputRef}
                 type="search"
-                autoFocus
                 aria-label="搜索设置"
                 placeholder="搜索设置..."
                 value={searchQuery}

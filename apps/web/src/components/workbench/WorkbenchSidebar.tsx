@@ -461,7 +461,7 @@ export function WorkbenchSidebar({
         'group/panel @container/workbench relative flex h-full min-w-[360px] max-w-[max(360px,calc(100%-420px))] shrink-0 flex-col border-s border-[var(--wb-border)] bg-[var(--wb-bg)] text-[var(--wb-ink)]',
         'data-[maximized=true]:flex-1 data-[maximized=true]:basis-full data-[maximized=true]:w-full! data-[maximized=true]:max-w-full data-[maximized=true]:border-s-0',
         'data-[resizing=true]:select-none',
-        'max-[960px]:data-[open=true]:absolute max-[960px]:data-[open=true]:inset-0 max-[960px]:data-[open=true]:z-[25] max-[960px]:data-[open=true]:w-full! max-[960px]:data-[open=true]:max-w-full max-[960px]:data-[open=true]:min-w-0 max-[960px]:data-[open=true]:border-s-0',
+        'max-[960px]:data-[open=true]:absolute max-[960px]:data-[open=true]:inset-0 max-[960px]:data-[open=true]:z-[25] max-[960px]:data-[open=true]:w-full! max-[960px]:data-[open=true]:max-w-full max-[960px]:data-[open=true]:min-w-0 max-[960px]:data-[open=true]:border-s-0 max-[960px]:data-[open=true]:pt-[env(safe-area-inset-top)] max-[960px]:data-[open=true]:pb-[env(safe-area-inset-bottom)]',
         !open && 'hidden',
       )}
       data-open={open ? 'true' : 'false'}

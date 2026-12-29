@@ -508,9 +508,9 @@ export function LiveAnswer({
   }
 
   return (
-    <article className="group/msg text-[15px] leading-[1.72] [overflow-wrap:anywhere]">
+    <article className="group/msg text-[15px] leading-[1.72] [overflow-wrap:anywhere] max-[640px]:text-[14px] max-[640px]:leading-[1.6]">
       <div
-        className="group/turn relative border-l-2 border-l-border pl-4 data-[agent=agy]:border-l-[color-mix(in_srgb,var(--agy)_48%,transparent)] data-[agent=codex]:border-l-[color-mix(in_srgb,var(--codex)_45%,transparent)] data-[agent=external]:border-l-[light-dark(color-mix(in_srgb,#1d6f6a_46%,transparent),color-mix(in_srgb,#58bfb7_52%,transparent))] data-[agent=personal]:border-l-[color-mix(in_srgb,var(--accent)_38%,transparent)]"
+        className="group/turn relative border-l-2 border-l-border pl-4 data-[agent=agy]:border-l-[color-mix(in_srgb,var(--agy)_48%,transparent)] data-[agent=codex]:border-l-[color-mix(in_srgb,var(--codex)_45%,transparent)] data-[agent=external]:border-l-[light-dark(color-mix(in_srgb,#1d6f6a_46%,transparent),color-mix(in_srgb,#58bfb7_52%,transparent))] data-[agent=personal]:border-l-[color-mix(in_srgb,var(--accent)_38%,transparent)] max-[640px]:border-l-0 max-[640px]:pl-0"
         data-agent={draft.agent}
       >
         <Author
@@ -555,19 +555,19 @@ export function LiveAnswer({
         )}
         <StepsChecklist steps={draft.steps} />
         <div
-          className="mt-3 inline-flex items-center gap-2 rounded-full bg-subtle px-[11px] py-[5px] text-[12.5px] tabular-nums text-ink-secondary data-[phase=waiting_approval]:border data-[phase=waiting_approval]:border-warn-border data-[phase=waiting_approval]:bg-warn-soft data-[phase=waiting_approval]:text-warn"
+          className="mt-3 inline-flex max-w-full min-w-0 items-center gap-2 rounded-full bg-subtle px-[11px] py-[5px] text-[12.5px] tabular-nums text-ink-secondary data-[phase=waiting_approval]:border data-[phase=waiting_approval]:border-warn-border data-[phase=waiting_approval]:bg-warn-soft data-[phase=waiting_approval]:text-warn"
           data-phase={phase}
           role="status"
           aria-live="polite"
         >
           <span
-            className="size-[7px] animate-pulse rounded-full bg-brand data-[phase=responding]:bg-good data-[phase=waiting_approval]:bg-warn"
+            className="size-[7px] shrink-0 animate-pulse rounded-full bg-brand data-[phase=responding]:bg-good data-[phase=waiting_approval]:bg-warn"
             data-phase={phase}
             aria-hidden="true"
           />
-          <span>{phaseLabel}</span>
-          <span>{seconds(now - draft.startedAt)}</span>
-          {liveDetail && <span className="muted max-w-[340px] truncate">{liveDetail}</span>}
+          <span className="shrink-0">{phaseLabel}</span>
+          <span className="shrink-0">{seconds(now - draft.startedAt)}</span>
+          {liveDetail && <span className="muted min-w-0 max-w-[340px] flex-1 truncate">{liveDetail}</span>}
         </div>
       </div>
     </article>

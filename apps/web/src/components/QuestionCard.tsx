@@ -195,7 +195,7 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
                       <button
                         key={rawOption}
                         type="button"
-                        className="group/opt w-full items-center justify-start gap-[9px] rounded-[9px] border border-border bg-[color-mix(in_srgb,var(--bg-subtle)_55%,var(--bg-surface))] px-[11px] py-2 text-left text-[13px] font-[450] text-ink-primary hover:not-disabled:border-border-strong hover:not-disabled:bg-hover data-[selected=true]:border-brand data-[selected=true]:bg-brand-soft data-[selected=true]:font-[550] data-[selected=true]:text-ink-primary"
+                        className="group/opt w-full items-center justify-start gap-[9px] rounded-[9px] border border-border bg-[color-mix(in_srgb,var(--bg-subtle)_55%,var(--bg-surface))] px-[11px] py-2 text-left text-[13px] font-[450] text-ink-primary hover:not-disabled:border-border-strong hover:not-disabled:bg-hover data-[selected=true]:border-brand data-[selected=true]:bg-brand-soft data-[selected=true]:font-[550] data-[selected=true]:text-ink-primary [@media(pointer:coarse)]:py-2.5"
                         data-selected={selected}
                         data-multi={item.isMultiSelect}
                         aria-pressed={selected}
@@ -229,7 +229,7 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
 
               <input
                 type="text"
-                className="mt-1.5 h-8 w-full rounded-[8px] border border-border bg-canvas px-2.5 text-[12.5px] text-ink-primary placeholder:text-ink-muted focus:border-brand focus:bg-surface focus:outline-none"
+                className="mt-1.5 h-8 w-full rounded-[8px] border border-border bg-canvas px-2.5 text-[12.5px] text-ink-primary placeholder:text-ink-muted focus:border-brand focus:bg-surface focus:outline-none max-[780px]:h-9 max-[780px]:text-[16px]"
                 placeholder={
                   item.options.length === 0
                     ? '请输入你的回答...'
@@ -247,7 +247,7 @@ export function QuestionCard({ prompt, answered, disabled = false, onSubmit }: P
       </div>
 
       {onSubmit && (
-        <div className="mt-3 flex items-center justify-between gap-2.5 border-t border-border pt-2.5">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 border-t border-border pt-2.5">
           <span className="text-[12px] text-ink-muted">
             {ready ? '已全部作答，可直接发送' : `还有 ${total - answeredCount} 个问题待选择`}
           </span>

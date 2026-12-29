@@ -371,7 +371,7 @@ export function FileEditorStage({
       ) : editing ? (
         <div className="flex min-h-0 min-w-0 flex-1">
           <textarea
-            className="h-full w-full flex-1 resize-none overflow-auto border-0 bg-transparent px-3.5 py-2.5 font-['JetBrainsMono_Nerd_Font','JetBrains_Mono',ui-monospace,monospace] text-[12.5px] leading-[1.55] whitespace-pre text-[var(--wb-ink)] outline-none"
+            className="h-full w-full flex-1 resize-none overflow-auto border-0 bg-transparent px-3.5 py-2.5 font-['JetBrainsMono_Nerd_Font','JetBrains_Mono',ui-monospace,monospace] text-[12.5px] leading-[1.55] whitespace-pre text-[var(--wb-ink)] outline-none max-[780px]:text-[16px]"
             spellCheck={false}
             value={activeText}
             onChange={(e) => onDraftChange(currentTab.path, e.target.value)}
@@ -427,18 +427,20 @@ export function FileEditorStage({
           </div>
 
           {rawLines.length > 8 && (
-            <CodeMinimap
-              lines={rawLines}
-              dark={dark}
-              scrollTop={scrollMetrics.scrollTop}
-              scrollHeight={scrollMetrics.scrollHeight}
-              clientHeight={scrollMetrics.clientHeight}
-              onScrub={(ratio) => {
-                const el = scrollerRef.current;
-                if (!el) return;
-                el.scrollTop = ratio * Math.max(0, el.scrollHeight - el.clientHeight);
-              }}
-            />
+            <div className="contents @max-[600px]/workbench:hidden">
+              <CodeMinimap
+                lines={rawLines}
+                dark={dark}
+                scrollTop={scrollMetrics.scrollTop}
+                scrollHeight={scrollMetrics.scrollHeight}
+                clientHeight={scrollMetrics.clientHeight}
+                onScrub={(ratio) => {
+                  const el = scrollerRef.current;
+                  if (!el) return;
+                  el.scrollTop = ratio * Math.max(0, el.scrollHeight - el.clientHeight);
+                }}
+              />
+            </div>
           )}
         </>
       )}

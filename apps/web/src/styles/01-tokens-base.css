@@ -71,6 +71,12 @@
     height: 100%;
   }
 
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     margin: 0;
     background: var(--bg-canvas);
@@ -79,6 +85,7 @@
     font-size: 14px;
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+    overscroll-behavior-y: none;
   }
 
   pre,
@@ -91,6 +98,23 @@
   summary,
   select {
     cursor: pointer;
+  }
+
+  button,
+  summary,
+  select,
+  a,
+  label,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  @media (max-width: 780px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: max(16px, 1em);
+    }
   }
 
   button {

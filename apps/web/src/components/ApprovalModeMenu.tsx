@@ -309,7 +309,7 @@ export function ApprovalModeMenu({
         id={triggerId}
         ref={triggerRef}
         type="button"
-        className="group/trigger h-[30px] shrink-0 gap-[6px] rounded-[8px] border border-transparent bg-subtle px-[10px] text-[12px] font-[550] whitespace-nowrap text-ink-secondary hover:not-disabled:bg-hover hover:not-disabled:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand aria-expanded:border-border-strong aria-expanded:shadow-[0_0_0_2px_color-mix(in_srgb,var(--accent)_16%,transparent)] data-[mode=ai_guard]:border-[color-mix(in_srgb,var(--accent)_32%,transparent)] data-[mode=ai_guard]:bg-brand-soft data-[mode=ai_guard]:text-brand-ink data-[mode=ai_guard]:hover:not-disabled:bg-[color-mix(in_srgb,var(--accent)_16%,var(--accent-soft))] data-[mode=auto]:border-warn-border data-[mode=auto]:bg-warn-soft data-[mode=auto]:text-warn data-[mode=auto]:hover:not-disabled:bg-[color-mix(in_srgb,var(--warn)_18%,var(--warn-soft))] data-[mode=manual]:border-transparent data-[mode=manual]:bg-subtle data-[mode=manual]:text-ink-secondary data-[mode=manual]:hover:not-disabled:bg-hover data-[mode=manual]:hover:not-disabled:text-ink-primary"
+        className="group/trigger h-[30px] shrink-0 gap-[6px] rounded-[8px] border border-transparent bg-subtle px-[10px] text-[12px] font-[550] whitespace-nowrap text-ink-secondary hover:not-disabled:bg-hover hover:not-disabled:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand aria-expanded:border-border-strong aria-expanded:shadow-[0_0_0_2px_color-mix(in_srgb,var(--accent)_16%,transparent)] data-[mode=ai_guard]:border-[color-mix(in_srgb,var(--accent)_32%,transparent)] data-[mode=ai_guard]:bg-brand-soft data-[mode=ai_guard]:text-brand-ink data-[mode=ai_guard]:hover:not-disabled:bg-[color-mix(in_srgb,var(--accent)_16%,var(--accent-soft))] data-[mode=auto]:border-warn-border data-[mode=auto]:bg-warn-soft data-[mode=auto]:text-warn data-[mode=auto]:hover:not-disabled:bg-[color-mix(in_srgb,var(--warn)_18%,var(--warn-soft))] data-[mode=manual]:border-transparent data-[mode=manual]:bg-subtle data-[mode=manual]:text-ink-secondary data-[mode=manual]:hover:not-disabled:bg-hover data-[mode=manual]:hover:not-disabled:text-ink-primary @max-[540px]/chatcol:size-8 @max-[540px]/chatcol:px-0 max-[640px]:size-8 max-[640px]:px-0"
         data-mode={mode}
         aria-haspopup="menu"
         aria-expanded={expanded}
@@ -328,7 +328,7 @@ export function ApprovalModeMenu({
         </span>
         <ChevronDown
           size={12}
-          className="opacity-[0.72] transition-transform duration-[140ms] ease-out group-aria-expanded/trigger:rotate-180"
+          className="opacity-[0.72] transition-transform duration-[140ms] ease-out group-aria-expanded/trigger:rotate-180 @max-[540px]/chatcol:hidden max-[640px]:hidden"
           aria-hidden="true"
         />
       </button>

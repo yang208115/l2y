@@ -35,7 +35,7 @@ export const GUEST_SHARE_STYLES = `    :root {
         --shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
       }
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body {
       margin: 0;
       padding: 0;
@@ -45,11 +45,14 @@ export const GUEST_SHARE_STYLES = `    :root {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
       font-size: 14px;
       line-height: 1.55;
+      -webkit-text-size-adjust: 100%;
+      overscroll-behavior-y: none;
     }
+    button, summary { touch-action: manipulation; }
     .shell {
       display: flex;
       flex-direction: column;
-      height: 100%;
+      height: 100dvh;
       max-width: 920px;
       margin: 0 auto;
       background: var(--surface);
@@ -63,7 +66,7 @@ export const GUEST_SHARE_STYLES = `    :root {
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 12px 16px;
+      padding: max(12px, env(safe-area-inset-top)) 16px 12px;
       border-bottom: 1px solid var(--border);
       background: var(--surface);
       flex-shrink: 0;
@@ -235,8 +238,13 @@ export const GUEST_SHARE_STYLES = `    :root {
     .composer-wrap {
       border-top: 1px solid var(--border);
       background: var(--surface);
-      padding: 12px 16px;
+      padding: 12px 16px max(12px, env(safe-area-inset-bottom));
       flex-shrink: 0;
+    }
+    @media (max-width: 780px) {
+      .input, .textarea {
+        font-size: 16px;
+      }
     }
     .composer-wrap.dragover {
       background: var(--teal-soft);

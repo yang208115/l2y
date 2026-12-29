@@ -142,7 +142,7 @@ export function ReasoningSlider({
           <button
             type="button"
             className={cn(
-              'inline-flex h-7 items-center gap-[5px] rounded-[7px] px-[9px] text-[12px] font-medium text-ink-secondary transition-[background-color,color] duration-150',
+              'inline-flex h-7 shrink-0 items-center gap-[5px] rounded-[7px] px-[9px] text-[12px] font-medium text-ink-secondary transition-[background-color,color] duration-150 @max-[600px]/chatcol:size-[26px] @max-[600px]/chatcol:justify-center @max-[600px]/chatcol:px-0 max-[640px]:size-[26px] max-[640px]:justify-center max-[640px]:px-0',
               'hover:bg-subtle hover:text-ink-primary aria-expanded:bg-subtle aria-expanded:text-ink-primary',
               Boolean(effort) && effort !== 'ultra' && 'bg-[color-mix(in_srgb,#0a84ff_14%,transparent)] text-[light-dark(#0066cc,#58a6ff)] hover:bg-[color-mix(in_srgb,#0a84ff_14%,transparent)]',
               effort === 'ultra' && 'bg-[color-mix(in_srgb,#8b5cf6_16%,transparent)] text-[light-dark(#6d28d9,#b18bff)] hover:bg-[color-mix(in_srgb,#8b5cf6_16%,transparent)]',
@@ -150,12 +150,13 @@ export function ReasoningSlider({
             data-active={Boolean(effort)}
             data-ultra={effort === 'ultra'}
             disabled={disabled}
-            title={defaultEffort && !effort ? `跟随默认思考强度（${displayLabel}）` : 'Reasoning effort'}
+            aria-label={`思考强度：${displayLabel}`}
+            title={defaultEffort && !effort ? `跟随默认思考强度（${displayLabel}）` : `思考强度：${displayLabel}`}
           />
         }
       >
         <Zap size={13} />
-        <span>{displayLabel}</span>
+        <span className="@max-[600px]/chatcol:hidden max-[640px]:hidden">{displayLabel}</span>
       </PopoverTrigger>
 
       <PopoverContent
